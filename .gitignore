@@ -114,3 +114,7 @@ dist
 .yarn/build-state.yml
 .yarn/install-state.gz
 .pnp.*
+# local dev instance / secrets / raw fixture copies
+.dev/
+node_modules/
+*.log
