@@ -11,13 +11,13 @@ import { parseYaml, splitFrontmatter, replaceFrontmatterFields, renderSummary, p
 import { ensureDemoWorkspaces } from '../src/host/demo-workspaces.js'
 import { resolveWorkspaceRoot } from '../src/host/workspaces.js'
 import { CrewStore } from '../src/host/store.js'
-import { createSeedState } from '../src/host/seed.js'
+import { createTestSeedState as createSeedState } from './support/test-seed.mjs'
 import { createProjectCoordinator } from '../src/host/index.js'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
-const fixtures = join(root, 'fixtures', 'demo-projects')
+const fixtures = join(root, 'tests', 'fixtures')
 
-function tempWorkspace(withFixture = 'bizfin-view') {
+function tempWorkspace(withFixture = 'sample-project') {
   const dir = mkdtempSync(join(tmpdir(), 'dsh-crew-e2-'))
   if (withFixture) cpSync(join(fixtures, withFixture, '.project'), join(dir, '.project'), { recursive: true })
   return dir
@@ -33,16 +33,16 @@ function assertCode(fn, code) {
 test('YAML subset parses frontmatter and project.yaml structures used by the fixtures', () => {
   assert.deepEqual(parseYamlScalar('[a, "b, c", 3]'), ['a', 'b, c', '3'])
   assert.equal(parseYamlScalar('true'), true)
-  const yaml = parseYaml(readFileSync(join(fixtures, 'bizfin-view', '.project', 'project.yaml'), 'utf8'))
-  assert.equal(yaml.name, 'bizfin-view · 业财管理系统')
-  assert.deepEqual(yaml.stack, ['Vue 3', 'Element Plus', 'Vite'])
-  assert.deepEqual(yaml.modules.project.paths, ['src/views/project'])
-  assert.equal(yaml.modules.contract.owner, '优菈')
-  assert.equal(yaml.workspaces[0].name, 'bizfin-view')
-  const fm = splitFrontmatter(readFileSync(join(fixtures, 'bizfin-view', '.project', 'features', 'F-knowledge-index.md'), 'utf8'))
+  const yaml = parseYaml(readFileSync(join(fixtures, 'sample-project', '.project', 'project.yaml'), 'utf8'))
+  assert.equal(yaml.name, '示例项目')
+  assert.deepEqual(yaml.stack, ['Node.js', 'React'])
+  assert.deepEqual(yaml.modules.core.paths, ['src/core'])
+  assert.equal(yaml.modules.data.owner, '宵宫')
+  assert.equal(yaml.workspaces[0].name, 'sample-project')
+  const fm = splitFrontmatter(readFileSync(join(fixtures, 'sample-project', '.project', 'features', 'F-knowledge-index.md'), 'utf8'))
   assert.equal(fm.data.id, 'F-knowledge-index')
   assert.equal(fm.data.status, 'building')
-  assert.deepEqual(fm.data.frontend, ['项目概览中展示 .project 的索引与最近变更'])
+  assert.deepEqual(fm.data.frontend, ['展示 .project 索引与最近变更'])
   assert.equal(fm.data.backend.length, 2)
   assert.ok(fm.body.includes('# 项目知识索引与按需读取'))
   // replaceFrontmatterFields keeps the body and updates/inserts only requested fields
@@ -56,20 +56,20 @@ test('YAML subset parses frontmatter and project.yaml structures used by the fix
 
 test('ProjectKnowledge: overview of fixture project reads manifest, items, files and generated summary', async () => {
   const pk = new ProjectKnowledge()
-  const dir = tempWorkspace('bizfin-view')
+  const dir = tempWorkspace('sample-project')
   const before = await pk.overview(dir)
   assert.equal(before.initialized, true)
-  assert.equal(before.manifest.name, 'bizfin-view · 业财管理系统')
-  assert.deepEqual(before.manifest.stack, ['Vue 3', 'Element Plus', 'Vite'])
+  assert.equal(before.manifest.name, '示例项目')
+  assert.deepEqual(before.manifest.stack, ['Node.js', 'React'])
   assert.equal(before.counts.features, 1)
   assert.equal(before.counts.issues, 1)
   assert.equal(before.counts.plans, 1)
   assert.equal(before.counts.decisions, 1)
   assert.equal(before.counts.tasks, 1)
   assert.equal(before.items.features[0].id, 'F-knowledge-index')
-  assert.equal(before.items.features[0].owner, '银狼')
+  assert.equal(before.items.features[0].owner, '优菈')
   assert.equal(before.items.issues[0].status, 'open')
-  assert.equal(before.items.tasks[0].id, 'task-silver-1')
+  assert.equal(before.items.tasks[0].id, 'task-sample-1')
   assert.equal(before.summaryFile, false, 'fixture has no generated SUMMARY.md until init/sync')
   assert.ok(before.summary.startsWith(SUMMARY_BEGIN) && before.summary.trimEnd().endsWith(SUMMARY_END))
   assert.match(before.summary, /F-knowledge-index 项目知识索引与按需读取/)
@@ -111,7 +111,7 @@ test('ProjectKnowledge: blank workspace init + existing README/project.yaml are 
 
 test('ProjectKnowledge: file read/write, README edit rules, SUMMARY reserved, decisions append-only', async () => {
   const pk = new ProjectKnowledge()
-  const dir = tempWorkspace('bizfin-view')
+  const dir = tempWorkspace('sample-project')
   await pk.ensureInit(dir)
   const readme = await pk.readFile(dir, 'README.md')
   assert.match(readme.content, /摘要块不手改/)
@@ -136,7 +136,7 @@ test('ProjectKnowledge: file read/write, README edit rules, SUMMARY reserved, de
 
 test('ProjectKnowledge: structured ops create/update issue, decision (+supersedes), task and refresh summary', async () => {
   const pk = new ProjectKnowledge()
-  const dir = tempWorkspace('bizfin-view')
+  const dir = tempWorkspace('sample-project')
   await pk.ensureInit(dir)
   const issue = await pk.createIssue(dir, { title: '索引刷新太慢', severity: 'high', module: 'project-knowledge', description: '每次读取都全量扫描' })
   assert.equal(issue.id, 'I-002')
@@ -160,7 +160,7 @@ test('ProjectKnowledge: structured ops create/update issue, decision (+supersede
   assert.match(oldD1.content, /项目知识以 \.project\/ 为唯一真相源/, 'old decision body must be preserved')
   await assertCode(() => pk.appendDecision(dir, { title: '不存在', supersedes: 'D-999' }), 'item_not_found')
 
-  const task = await pk.upsertTask(dir, { title: '补增量索引探针', description: '覆盖 mtime 未变与变更两种情况', assignee: '银狼', status: 'todo', priority: 'high' })
+  const task = await pk.upsertTask(dir, { title: '补增量索引探针', description: '覆盖 mtime 未变与变更两种情况', assignee: '阿澈', status: 'todo', priority: 'high' })
   assert.equal(task.id, 'T-001')
   assert.equal(task.created, true)
   const updatedTask = await pk.upsertTask(dir, { id: 'T-001', status: 'doing', assignee: '优菈' })
@@ -170,10 +170,10 @@ test('ProjectKnowledge: structured ops create/update issue, decision (+supersede
   assert.equal(splitFrontmatter(taskText).data.status, 'doing')
   assert.equal(splitFrontmatter(taskText).data.assignee, '优菈')
   assert.match(taskText, /覆盖 mtime 未变与变更两种情况/)
-  // update existing fixture task by its own id (task-silver-1)
-  const fixtureTask = await pk.upsertTask(dir, { id: 'task-silver-1', status: 'done' })
+  // update existing fixture task by its own id (task-sample-1)
+  const fixtureTask = await pk.upsertTask(dir, { id: 'task-sample-1', status: 'done' })
   assert.equal(fixtureTask.created, false)
-  assert.equal(fixtureTask.file, 'tasks/task-silver-1.md')
+  assert.equal(fixtureTask.file, 'tasks/task-sample-1.md')
 
   const ov = await pk.overview(dir)
   assert.equal(ov.counts.issues, 2)
@@ -189,7 +189,7 @@ test('ProjectKnowledge: structured ops create/update issue, decision (+supersede
 
 test('ProjectKnowledge: traversal, absolute paths and symlink escapes are rejected', async () => {
   const pk = new ProjectKnowledge()
-  const dir = tempWorkspace('bizfin-view')
+  const dir = tempWorkspace('sample-project')
   await pk.ensureInit(dir)
   const outside = mkdtempSync(join(tmpdir(), 'dsh-crew-outside-'))
   writeFileSync(join(outside, 'secret.md'), 'outside secret', 'utf8')
@@ -216,53 +216,42 @@ test('ProjectKnowledge: traversal, absolute paths and symlink escapes are reject
   await assertCode(() => pk.readFile(mkdtempSync(join(tmpdir(), 'dsh-crew-empty-')), 'README.md'), 'project_not_initialized')
 })
 
-test('ensureDemoWorkspaces copies fixtures into isolated workspace root without overwriting user edits', async () => {
+test('ensureDemoWorkspaces has no bundled demo projects and never creates project dirs', async () => {
   const env = { DSH_CREW_WORKSPACES_DIR: mkdtempSync(join(tmpdir(), 'dsh-crew-e2-ws-')) }
   assert.equal(resolveWorkspaceRoot(env), env.DSH_CREW_WORKSPACES_DIR)
   const ready = await ensureDemoWorkspaces(env)
-  assert.equal(ready.length, 2)
-  const biz = join(env.DSH_CREW_WORKSPACES_DIR, 'bizfin-view')
-  const ling = join(env.DSH_CREW_WORKSPACES_DIR, 'linglan')
-  assert.equal(existsSync(join(biz, '.project', 'README.md')), true)
-  assert.equal(existsSync(join(biz, '.project', 'SUMMARY.md')), true)
-  assert.equal(existsSync(join(ling, '.project', 'SUMMARY.md')), true)
-  const pk = new ProjectKnowledge()
-  const ov = await pk.overview(biz)
-  assert.equal(ov.manifest.name, 'bizfin-view · 业财管理系统')
-  // user edit must survive another ensureDemoWorkspaces call (files are never deleted/overwritten)
-  await pk.createIssue(biz, { title: '用户自己新增的问题' })
-  const issueFile = readdirSync(join(biz, '.project', 'issues')).find(n => n.startsWith('I-002'))
-  assert.ok(issueFile)
-  const before = readFileSync(join(biz, '.project', 'issues', issueFile), 'utf8')
-  await ensureDemoWorkspaces(env)
-  assert.equal(readFileSync(join(biz, '.project', 'issues', issueFile), 'utf8'), before)
+  assert.deepEqual(ready, [])
+  assert.deepEqual(readdirSync(env.DSH_CREW_WORKSPACES_DIR), [])
 })
 
 test('coordinator: only room-bound workspaces are accessible; project commands return fresh overview', async () => {
   const env = { DSH_CREW_WORKSPACES_DIR: mkdtempSync(join(tmpdir(), 'dsh-crew-e2-coord-')) }
-  const ready = ensureDemoWorkspaces(env)
+  const pk = new ProjectKnowledge()
+  const workspace = join(env.DSH_CREW_WORKSPACES_DIR, 'general-demo')
+  mkdirSync(workspace, { recursive: true })
+  await pk.ensureInit(workspace, { name: '示例项目' })
   const file = join(env.DSH_CREW_WORKSPACES_DIR, 'state.json')
-  const store = new CrewStore({ file, createSeed: () => createSeedState({ workspaceRoot: env.DSH_CREW_WORKSPACES_DIR }) })
+  const store = new CrewStore({ file, createSeed: () => { const s = createSeedState({ workspaceRoot: env.DSH_CREW_WORKSPACES_DIR }); s.rooms = s.rooms.filter(r => r.id === 'room-general'); return s } })
   await store.snapshot()
-  const coord = createProjectCoordinator(store, new ProjectKnowledge(), ready)
+  const coord = createProjectCoordinator(store, new ProjectKnowledge(), [])
   const projects = await coord.listProjects()
-  assert.equal(projects.length, 2)
-  assert.deepEqual(projects.map(p => p.name).sort(), ['bizfin-view · 业财管理系统', '铃兰 · 网文创作项目'].sort())
-  assert.equal(projects.every(p => p.initialized && p.counts.decisions >= 1), true)
-  const bizPath = projects.find(p => p.name.startsWith('bizfin-view')).workspacePath
-  const ov = await coord.getOverview(bizPath)
+  assert.equal(projects.length, 1)
+  assert.equal(projects[0].name, '示例项目')
+  assert.equal(projects[0].initialized, true)
+  const generalPath = projects[0].workspacePath
+  const ov = await coord.getOverview(generalPath)
   assert.equal(ov.initialized, true)
-  const f = await coord.readFile(bizPath, 'README.md')
+  const f = await coord.readFile(generalPath, 'README.md')
   assert.match(f.file.content, /编辑规则/)
-  const created = await coord.execute('project.createIssue', { path: bizPath, title: '经协调器创建的问题', severity: 'high' })
-  assert.equal(created.result.id, 'I-002')
-  assert.equal(created.project.counts.issues, 2)
-  const summary = await coord.execute('project.syncSummary', { path: bizPath })
+  const created = await coord.execute('project.createIssue', { path: generalPath, title: '经协调器创建的问题', severity: 'high' })
+  assert.equal(created.result.id, 'I-001')
+  assert.equal(created.project.counts.issues, 1)
+  const summary = await coord.execute('project.syncSummary', { path: generalPath })
   assert.equal(summary.result.path, 'SUMMARY.md')
   // an arbitrary path not bound to any room is rejected
   const unbound = mkdtempSync(join(tmpdir(), 'dsh-crew-unbound-'))
   await assertCode(() => coord.getOverview(unbound), 'workspace_not_bound')
   await assertCode(() => coord.execute('project.write', { path: unbound, file: 'README.md', content: 'x' }), 'workspace_not_bound')
   // path traversal through the coordinator is still blocked by the project service
-  await assertCode(() => coord.readFile(bizPath, '../project.yaml'), 'path_escape')
+  await assertCode(() => coord.readFile(generalPath, '../project.yaml'), 'path_escape')
 })

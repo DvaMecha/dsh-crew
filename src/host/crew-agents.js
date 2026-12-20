@@ -1407,7 +1407,7 @@ export class CrewOrchestrator {
         description: '更新 .project/ 下某条目的 frontmatter status（issues: fixed 等；plans: dropped 等；decisions 只允许改状态，正文不变；tasks: todo/doing/blocked/done）。',
         properties: {
           kind: { type: 'string', enum: ['features', 'issues', 'plans', 'decisions', 'tasks'], description: '条目类型' },
-          id: { type: 'string', description: '条目前端 id，例如 I-001 / D-001 / T-001 / task-silver-1' },
+          id: { type: 'string', description: '条目前端 id，例如 I-001 / D-001 / T-001 / task-sample-1' },
           status: { type: 'string', description: '目标状态，例如 fixed / dropped / done / accepted / superseded' },
         },
         required: ['kind', 'id', 'status'],

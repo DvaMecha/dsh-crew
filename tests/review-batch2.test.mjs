@@ -10,10 +10,9 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { ProjectKnowledge } from '../src/host/project.js'
 import { CrewStore } from '../src/host/store.js'
-import { createSeedState } from '../src/host/seed.js'
+import { createTestSeedState as createSeedState } from './support/test-seed.mjs'
 import { createApiHandler, createProjectCoordinator } from '../src/host/index.js'
 import { splitFrontmatter } from '../src/host/project-format.js'
-import { ensureDemoWorkspaces } from '../src/host/demo-workspaces.js'
 
 function tempWorkspace(name = 'ws') {
   const dir = mkdtempSync(join(tmpdir(), `dsh-crew-r02-${name}-`))
@@ -177,42 +176,43 @@ test('R03 Host: room save cannot rebind via demo/arbitrary paths; ordinary save 
   const root = mkdtempSync(join(tmpdir(), 'dsh-crew-r03-'))
   process.env.DSH_CREW_WORKSPACES_DIR = join(root, 'workspaces')
   try {
-    const workspaces = await ensureDemoWorkspaces()
-    const state0 = createSeedState()
+    const workspaces = [join(root, 'workspaces', 'general-demo'), join(root, 'workspaces', 'lab-demo')]
+    const seeder = new ProjectKnowledge()
+    for (const ws of workspaces) { mkdirSync(ws, { recursive: true }); await seeder.ensureInit(ws, { name: '示例工作区' }) }
     const store = new CrewStore({ file: join(root, 'state.json'), createSeed: () => createSeedState() })
     const coordinator = createProjectCoordinator(store, new ProjectKnowledge(), workspaces)
     const handler = createApiHandler(store, { logger: { warn() {} }, projects: coordinator })
     const initial = await store.snapshot()
-    const biz = initial.state.rooms.find(r => r.id === 'room-bizfin')
-    const other = initial.state.rooms.find(r => r.id === 'room-novel')
+    const biz = initial.state.rooms.find(r => r.id === 'room-general')
+    const other = initial.state.rooms.find(r => r.id === 'room-lab')
     assert.ok(biz.workspacePath.includes(root), 'seed binding is in isolated test workspace')
-    assert.notEqual(biz.workspacePath, 'D:\\workspaces\\bizfin-view')
+    assert.notEqual(biz.workspacePath, 'D:\\synthetic\\unregistered-view')
     // Malicious/demo fallback attempt: rebind plus rename must be rejected atomically.
-    const rebind = await callHandler(handler, { body: { command: 'room.update', payload: { roomId: 'room-bizfin', patch: { name: '恶意改名', workspacePath: 'D:\\workspaces\\bizfin-view', projectId: 'proj-bizfin' } } } })
+    const rebind = await callHandler(handler, { body: { command: 'room.update', payload: { roomId: 'room-general', patch: { name: '恶意改名', workspacePath: 'D:\\synthetic\\unregistered-view', projectId: 'proj-general' } } } })
     assert.equal(rebind.status, 403)
     assert.equal(rebind.json.error.code, 'project_binding_not_allowed')
     let snap = await store.snapshot()
-    assert.equal(snap.state.rooms.find(r => r.id === 'room-bizfin').workspacePath, biz.workspacePath)
-    assert.equal(snap.state.rooms.find(r => r.id === 'room-bizfin').name, biz.name)
+    assert.equal(snap.state.rooms.find(r => r.id === 'room-general').workspacePath, biz.workspacePath)
+    assert.equal(snap.state.rooms.find(r => r.id === 'room-general').name, biz.name)
     // Ordinary settings save without binding fields works and keeps binding.
-    const ordinary = await callHandler(handler, { body: { command: 'room.update', payload: { roomId: 'room-bizfin', patch: { name: '只改群名', topic: '新主题', handoffLimit: 4 } } } })
+    const ordinary = await callHandler(handler, { body: { command: 'room.update', payload: { roomId: 'room-general', patch: { name: '只改群名', topic: '新主题', handoffLimit: 4 } } } })
     assert.equal(ordinary.status, 200, JSON.stringify(ordinary.json))
     snap = await store.snapshot()
-    assert.equal(snap.state.rooms.find(r => r.id === 'room-bizfin').name, '只改群名')
-    assert.equal(snap.state.rooms.find(r => r.id === 'room-bizfin').workspacePath, biz.workspacePath)
+    assert.equal(snap.state.rooms.find(r => r.id === 'room-general').name, '只改群名')
+    assert.equal(snap.state.rooms.find(r => r.id === 'room-general').workspacePath, biz.workspacePath)
     // Submitting unchanged binding alongside other edits remains valid (old client shape).
-    const unchanged = await callHandler(handler, { body: { command: 'room.update', payload: { roomId: 'room-bizfin', patch: { name: '普通再次改名', workspacePath: biz.workspacePath, projectId: biz.projectId } } } })
+    const unchanged = await callHandler(handler, { body: { command: 'room.update', payload: { roomId: 'room-general', patch: { name: '普通再次改名', workspacePath: biz.workspacePath, projectId: biz.projectId } } } })
     assert.equal(unchanged.status, 200, JSON.stringify(unchanged.json))
     // Explicit switch to another registered project is allowed with matching id.
-    const switchToOther = await callHandler(handler, { body: { command: 'room.update', payload: { roomId: 'room-bizfin', patch: { workspacePath: other.workspacePath, projectId: other.projectId } } } })
+    const switchToOther = await callHandler(handler, { body: { command: 'room.update', payload: { roomId: 'room-general', patch: { workspacePath: other.workspacePath, projectId: other.projectId } } } })
     assert.equal(switchToOther.status, 200, JSON.stringify(switchToOther.json))
     snap = await store.snapshot()
-    assert.equal(snap.state.rooms.find(r => r.id === 'room-bizfin').workspacePath, other.workspacePath)
+    assert.equal(snap.state.rooms.find(r => r.id === 'room-general').workspacePath, other.workspacePath)
     // Mismatched projectId with another registered path is rejected.
-    const mismatch = await callHandler(handler, { body: { command: 'room.update', payload: { roomId: 'room-bizfin', patch: { workspacePath: biz.workspacePath, projectId: 'wrong-id' } } } })
+    const mismatch = await callHandler(handler, { body: { command: 'room.update', payload: { roomId: 'room-general', patch: { workspacePath: biz.workspacePath, projectId: 'wrong-id' } } } })
     assert.equal(mismatch.status, 403)
     // New room on demo path rejected; on a registered path it succeeds.
-    const badNew = await callHandler(handler, { body: { command: 'room.create', payload: { draft: { name: '坏房间', workspacePath: 'D:\\workspaces\\bizfin-view', projectId: 'proj-bizfin', members: [{ employeeId: 'emp-eula', role: '成员' }] } } } })
+    const badNew = await callHandler(handler, { body: { command: 'room.create', payload: { draft: { name: '坏房间', workspacePath: 'D:\\synthetic\\unregistered-view', projectId: 'proj-general', members: [{ employeeId: 'emp-eula', role: '成员' }] } } } })
     assert.equal(badNew.status, 403)
     const goodNew = await callHandler(handler, { body: { command: 'room.create', payload: { draft: { name: '好房间', workspacePath: other.workspacePath, projectId: other.projectId, members: [{ employeeId: 'emp-eula', role: '成员' }] } } } })
     assert.equal(goodNew.status, 200, JSON.stringify(goodNew.json))
@@ -296,7 +296,7 @@ test('R03 re-review: binding changes fail closed when coordinator is missing/thr
   const make = async () => {
     const store = new CrewStore({ file: stateFile, createSeed: createSeedState })
     const snap = await store.snapshot()
-    return { store, snap, room: snap.state.rooms.find(r => r.id === 'room-bizfin') }
+    return { store, snap, room: snap.state.rooms.find(r => r.id === 'room-general') }
   }
   for (const [label, projects] of [
     ['missing', undefined],
@@ -305,23 +305,23 @@ test('R03 re-review: binding changes fail closed when coordinator is missing/thr
   ]) {
     const { store, room } = await make()
     const handler = createApiHandler(store, { logger: { warn() {} }, projects })
-    const rebind = await callHandler(handler, { body: { command: 'room.update', payload: { roomId: 'room-bizfin', patch: { name: '不应保存', workspacePath: 'Z:/synthetic/unregistered', projectId: 'unregistered-project' } } } })
+    const rebind = await callHandler(handler, { body: { command: 'room.update', payload: { roomId: 'room-general', patch: { name: '不应保存', workspacePath: 'Z:/synthetic/unregistered', projectId: 'unregistered-project' } } } })
     assert.equal(rebind.status, 503, label + ': binding change must fail closed, got ' + JSON.stringify(rebind.json))
     assert.equal(rebind.json.error.code, 'projects_unavailable')
     let snap = await store.snapshot()
-    let current = snap.state.rooms.find(r => r.id === 'room-bizfin')
+    let current = snap.state.rooms.find(r => r.id === 'room-general')
     assert.equal(current.workspacePath, room.workspacePath, label + ': workspace path unchanged')
     assert.equal(current.projectId, room.projectId, label + ': projectId unchanged')
     assert.equal(current.name, room.name, label + ': whole command (including name) rejected atomically')
     // Ordinary settings save (no binding change) still works.
-    const ordinary = await callHandler(handler, { body: { command: 'room.update', payload: { roomId: 'room-bizfin', patch: { name: '普通改名 ' + label, handoffLimit: 5 } } } })
+    const ordinary = await callHandler(handler, { body: { command: 'room.update', payload: { roomId: 'room-general', patch: { name: '普通改名 ' + label, handoffLimit: 5 } } } })
     assert.equal(ordinary.status, 200, label + ': ordinary save should work: ' + JSON.stringify(ordinary.json))
     snap = await store.snapshot()
-    current = snap.state.rooms.find(r => r.id === 'room-bizfin')
+    current = snap.state.rooms.find(r => r.id === 'room-general')
     assert.equal(current.name, '普通改名 ' + label)
     assert.equal(current.workspacePath, room.workspacePath)
     // Old-client shape carrying the UNCHANGED binding alongside other edits is allowed without service.
-    const unchangedShape = await callHandler(handler, { body: { command: 'room.update', payload: { roomId: 'room-bizfin', patch: { name: '兼容改名 ' + label, workspacePath: room.workspacePath, projectId: room.projectId } } } })
+    const unchangedShape = await callHandler(handler, { body: { command: 'room.update', payload: { roomId: 'room-general', patch: { name: '兼容改名 ' + label, workspacePath: room.workspacePath, projectId: room.projectId } } } })
     assert.equal(unchangedShape.status, 200, label + ': unchanged binding shape allowed: ' + JSON.stringify(unchangedShape.json))
     // New room with a binding cannot be created while the project service is unavailable.
     const create = await callHandler(handler, { body: { command: 'room.create', payload: { draft: { name: '新房间', workspacePath: 'Z:/synthetic/new', projectId: 'new-project', members: [{ employeeId: 'emp-eula', role: '成员' }] } } } })

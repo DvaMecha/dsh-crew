@@ -7,7 +7,7 @@ import { existsSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } fro
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { applyCommand, CrewError } from '../src/host/domain.js'
-import { createSeedState } from '../src/host/seed.js'
+import { createTestSeedState as createSeedState } from './support/test-seed.mjs'
 import { CrewStore } from '../src/host/store.js'
 import { DEFAULT_MEMORY_CAPACITY, MemoryStore, memoryCharCount, normalizeMemoryText } from '../src/host/memory.js'
 
@@ -70,16 +70,16 @@ test('MemoryStore mirrors state to per-employee files, prunes deleted employees 
   const state = createSeedState()
   store.syncFromState(state)
   const files = readdirSync(join(dir, 'memories')).sort()
-  assert.deepEqual(files, ['emp-eula.md', 'emp-paimon.md', 'emp-silverwolf.md', 'emp-vivian.md'])
+  assert.deepEqual(files, ['emp-eula.md', 'emp-test-arch.md', 'emp-test-ops.md', 'emp-test-writer.md', 'emp-yoimiya.md'])
   assert.match(readFileSync(join(dir, 'memories', 'emp-eula.md'), 'utf8'), /用户希望用中文沟通/)
-  assert.equal(readFileSync(join(dir, 'memories', 'emp-vivian.md'), 'utf8'), '')
+  assert.equal(readFileSync(join(dir, 'memories', 'emp-test-ops.md'), 'utf8'), '')
   // Update one, delete another, sync again.
   state.employees.find(e => e.id === 'emp-eula').memory = '新的记忆\r\n第二行'
-  state.employees = state.employees.filter(e => e.id !== 'emp-vivian')
+  state.employees = state.employees.filter(e => e.id !== 'emp-test-ops')
   store.syncFromState(state)
   assert.equal(readFileSync(join(dir, 'memories', 'emp-eula.md'), 'utf8'), '新的记忆\n第二行\n')
-  assert.ok(!existsSync(join(dir, 'memories', 'emp-vivian.md')), 'deleted employee memory file pruned')
-  assert.match(readFileSync(join(dir, 'memories', 'emp-silverwolf.md'), 'utf8'), /边界与验收/)
+  assert.ok(!existsSync(join(dir, 'memories', 'emp-test-ops.md')), 'deleted employee memory file pruned')
+  assert.match(readFileSync(join(dir, 'memories', 'emp-test-arch.md'), 'utf8'), /边界与验收/)
   // Path traversal ids are rejected and never touch files outside /memories.
   assert.throws(() => store.write('../escape', 'bad'), /非法的员工 id/)
   assert.ok(!existsSync(join(dir, 'escape.md')))

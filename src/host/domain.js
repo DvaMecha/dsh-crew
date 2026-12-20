@@ -721,7 +721,7 @@ function projectRegister(state, payload) {
   }
   const matchingRoom = state.rooms.find(r => keyOf(r.workspacePath) === key)
   // Dogfood finding: Host realpath on Windows uses backslashes; split on both
-  // separators so the project id is proj-crew-dogfood, not a truncated path.
+  // separators so the project id is proj-crew-sample, not a truncated path.
   const baseName = workspacePath.replace(/[\\/]+$/, '').split(/[\\/]/).filter(Boolean).pop() || '项目工作区'
   let id = matchingRoom && matchingRoom.projectId ? matchingRoom.projectId : ''
   if (!id) {

@@ -1,12 +1,12 @@
 # DSH Crew 开发与代码审查手册
 
 > 面向后续维护者 / 代码审查 AI。产品口径与里程碑状态见 [PLAN.md](PLAN.md)，用户向说明见 [README.md](../README.md)，E7 导入导出格式规范见 [E7-IMPORT-EXPORT.md](E7-IMPORT-EXPORT.md)。
-> 本文件以当前仓库源码为准（E1–E8 + 团队项目/群聊 UI 与跨进程持久化收口），不是未来规划。现行契约按 **§3.2（存储/跨进程）→ §10–§11.2（审查修复与 UI 演进）→ §13（发布前收口）** 理解；§10–§12 中早于后续章节的历史数字/样式/入口描述仅作演进记录，冲突时以最新章节与源码为准。当前测试基线 **101/101**（2026-12-20）。完整验收记录见 `E:\agentool\dsh-crew-E7-Fix-Report.md`。
+> 本文件以当前仓库源码为准（E1–E8 + 团队项目/群聊 UI 与跨进程持久化收口），不是未来规划。现行契约按 **§3.2（存储/跨进程）→ §10–§11.2（审查修复与 UI 演进）→ §13（发布前收口）** 理解；§10–§12 中早于后续章节的历史数字/样式/入口描述仅作演进记录，冲突时以最新章节与源码为准。当前测试基线 **102/102**（2026-12-20）。完整验收记录见本文 §10–§13。
 
 ## 1. 审查者 5 分钟上手
 
 ```powershell
-cd E:\agentool\dsh-crew
+cd dsh-crew
 npm test                 # 单元/结构测试（Node 内置 test runner，约数秒）
 npm run build            # 同步 Host 模块 + 生成 lib/client.js
 # 隔离真实模型实例（不碰日常 12740 / 旧预览）：
@@ -14,7 +14,7 @@ node scripts/stage-app.mjs --out-dir .dev/e7-app
 pwsh -NoProfile -ExecutionPolicy Bypass -File .dev/start-e7.ps1
 ```
 
-隔离预览约定：每个里程碑使用独立 `.dev/<name>-home`（独立 `DSH_HOME`）、独立 profile（`crew-<name>`）、独立端口。`.dev/` 被 `.gitignore` 忽略，内含测试凭据/真实 RS 测试拷贝，**不要把 `.dev/` 内容提交或贴进 issue**。当前最新预览：12749（`.dev/review2-app` / `.dev/review2-home` / `crew-review2`，干净种子数据）与 12750（`.dev/e8-app` / `.dev/e8-home` / `crew-e8`，E8 真项目 dogfood 数据）；启动后 token 看对应 `.dev/logs/*-instance.out.log`。
+隔离预览约定：开发/测试使用独立 `.dev/<name>-home`（独立 `DSH_HOME`）、独立 profile 与独立端口；`.dev/` 被 `.gitignore` 忽略，仅留在本机开发环境，不包含在发布包中。不要把本地测试数据、登录凭据或真实用户项目副本提交或贴进 issue。
 
 关键文件阅读顺序：
 
@@ -33,12 +33,12 @@ src/host/                 Host 侧 ESM 源码（由 scripts/build.mjs 原样复�
   index.js                插件 apply(ctx)、路由、/state /models /projects /session-trace /command
   domain.js               applyCommand(state, command, payload) 纯状态转换 + CrewError
   store.js                CrewStore：state.json、rev、串行 Promise 队列、schema 迁移
-  seed.js                 种子数据（4 员工/2 群聊/5 任务卡/种子消息/空 usage）
+  seed.js                 首发种子：仅 2 位合成演示员工（优菈、宵宫）；无预置房间/任务/消息/项目
   catalog.js              静态模型目录回退（E1/E2 兼容）
   project-format.js       YAML 子集/frontmatter/SUMMARY 确定性生成
   project.js              ProjectKnowledge：.project 安全读写、编辑规则、结构化操作
-  workspaces.js           隔离工作区根路径解析
-  demo-workspaces.js      复制 fixtures/demo-projects 到 DSH_HOME/crew-workspaces
+  workspaces.js           工作区根路径解析（不预置任何演示项目）
+  demo-workspaces.js      兼容空实现：不复制/不创建任何演示项目
   memory.js               MemoryStore：记忆文件原子写/镜像/清理、字符计数与容量常量
   handoff.js              E6 自动接棒常量/限制/AI @提及解析
   context.js              E6 房间增量格式化、确定性压缩预算
@@ -62,7 +62,7 @@ scripts/
   import-rs.mjs           E7 RS 快照白名单读取、预览、可选导入
   dev-instance.ps1        默认 12741 隔离开发实例（仅 crew-dev）
 tests/                    node:test 测试（bundle/host/project/agents/memory/e6/hitl/e7）
-fixtures/                 avatars、demo-projects、rs-legacy-sample（合成 RS 夹具）
+fixtures/                 avatars（优菈、宵宫头像）与 rs-legacy-sample 合成 RS 导入夹具
 lib/                      构建产物（必须与 src 同步；npm test 会检查）
 ```
 
@@ -72,7 +72,7 @@ lib/                      构建产物（必须与 src 同步；npm test 会检�
 
 1. 计算数据目录 `defaultDataDir(env, DSH_HOME)`（支持 `DSH_CREW_DATA_DIR`、`DSH_HOME`）。
 2. 创建 `CrewStore`（`state.json` 种子/恢复）与 `ProjectKnowledge`、`MemoryStore`。
-3. `ensureDemoWorkspaces()` 异步复制 `fixtures/demo-projects` 到 `DSH_HOME/crew-workspaces`（只在缺失时写，不覆盖已有）。
+3. `ensureDemoWorkspaces()` 为兼容保留的空实现：首发版不复制、不创建任何演示项目；项目工作区由用户通过目录选择器显式添加。
 4. 创建 `CrewOrchestrator({ctx, store, pk, memory, dataDir, logger})`。
 5. 在根 `ctx` 注册监听：
    - `session/event`：把正在运行的 Crew 员工工具调用写入房间临时 status；
@@ -89,7 +89,7 @@ lib/                      构建产物（必须与 src 同步；npm test 会检�
 - 损坏恢复：`#loadInitial` 解析失败时在状态锁内把坏文件备份为 `state.json.corrupt-<ts>.bak` 然后 `createSeedState()`；运行中 `snapshot`/命令遇到损坏抛 `state_unreadable`（503）而不静默覆盖。
 
 - **迁移**（`store.normalizeLoaded`）：
-  - v1→v2：把 E1 种子里的 `D:/workspaces/bizfin-view` / 旧 demo 绝对路径迁移到隔离 `crew-workspaces`；
+  - v1→v2：仅把旧状态 schema 版本升到 v2，不再创建或改绑任何演示项目/工作区；项目只来自用户显式添加。
   - E4→E5：员工 `memory` 数组合并为 `\n` 文本、`memoryCapacity` 默认 4000、`memoryUpdatedAt`；
   - E5→E6：房间 `autoHandoff` 默认 true、`handoffLimit` 默认 6；`usage` 零值结构；
   - E6→E6.5：房间 `hitlTimeoutSec` 默认 120、`permissionPreset` 默认 '';
@@ -213,12 +213,12 @@ lib/                      构建产物（必须与 src 同步；npm test 会检�
 | 员工/房间/任务/消息/usage/faults | `<dataDir>/state.json` | 是 | 原子写、rev、串行队列；`state.json` 的大小受 4MB 命令体限制和导入上限约束 |
 | Employee Session 绑定/cursor | `<dataDir>/agent-bindings.json` | 是 | 重启 resume 同一 DSH Session 的关键 |
 | 员工长期记忆文件 | `<dataDir>/memories/<employeeId>.md` | 是 | state 有镜像；正规写入双写；人工直接改文件会被 state 镜像覆盖 |
-| 演示项目知识 | `DSH_HOME/crew-workspaces/<project>/.project/` | 是 | 首次从 fixtures 复制，不触碰真实项目目录 |
+| 项目知识 | 用户通过目录选择器添加的项目工作区下的 `.project/`（开发测试可位于 `DSH_HOME/crew-workspaces/`） | 是 | 首发版不预置项目；只读写用户显式添加/绑定的目录 |
 | DSH Session 日志 | DSH 自己的 `DSH_HOME/sessions/` | 是 | 由 DSH 管理；`/session-trace` 读它 |
 | 运行时 active turns / HITL pending | 进程内（orchestrator） | 否 | 重启丢失；不会自动授权/回答 |
 | 临时 status 消息 | 进程内 state.messages（不落盘） | 否 | 每次 state 写入前过滤 |
 
-`<dataDir>` = `DSH_CREW_DATA_DIR` 设置时其值，否则 `<DSH_HOME>/dsh-crew`；`DSH_HOME` 默认 `~/.dsh`。`.dev/` 下所有 home/app/logs/screenshots/exports/test-tools 都被 `.gitignore` 忽略；不要把 `.dev/seed`（真实 RS 拷贝）或 `.dev/*-home/.credentials.yaml` 带入提交。
+`<dataDir>` = `DSH_CREW_DATA_DIR` 设置时其值，否则 `<DSH_HOME>/dsh-crew`；`DSH_HOME` 默认 `~/.dsh`。开发测试产物都位于被忽略的 `.dev/` 下，不属于发布内容；不要把测试凭据、真实用户数据或测试项目副本放进 tracked 文件或发布包。
 
 ## 5. 测试体系与当前证据
 
@@ -227,7 +227,7 @@ lib/                      构建产物（必须与 src 同步；npm test 会检�
 - `tests/project.test.mjs`：YAML/frontmatter/SUMMARY、init 不覆盖、读写规则、结构化操作、路径/符号链接安全、coordinator workspace 绑定。
 - `tests/agents.test.mjs`：E3/E4/E5/E6/E6.5 编排全链路（fake Agent registry；真实模型另在 `.dev` 实例验证）：模型目录/故障重试、persona/技能/工具作用域、真实回复落盘、队列/取消、session 持久化/重启 resume、trace、上下文增量、记忆容量/文件、自动接棒/防循环/上限/usage、approval/question answerer/权限预设在 Session 应用、写入工具拒绝不改状态。
 - `tests/memory.test.mjs`、`tests/e6.test.mjs`、`tests/hitl.test.mjs`、`tests/e7.test.mjs`：对应里程碑纯函数与边界。
-- 当前 `npm test` **101/101 通过**（原 55 项 + 首轮代码审查修复新增/扩展 30 项 + 复核修复新增 5 项 + E8 新增 7 项（4 原有 + 3 备份审查回归）+ 跨进程 state 并发 4 项（2 原有 + 2 锁审查回归）：`tests/concurrency.test.mjs`）。§10–§12 中出现的 90/90、94/94、96/96 等数字是当时里程碑基线，不是当前数字。重复跑发现/修复的 flake 教训：fake agent 行为队列在取消前未消费会造成下一轮挂起（测试已在重试前重置 behaviors）；HITL/等待空闲轮询使用宽松上限（waitIdle 8s、waitSystem/waitPending 3s）避免并行测试负载下假超时，断言不变。审查修复另有隔离 Edge 浏览器证据脚本（`.dev/test-tools/review-*.mjs` 与复核脚本 `review-recheck-*.mjs`，不随 npm test 运行）。
+- 当前 `npm test` **102/102 通过**（原 55 项 + 首轮代码审查修复新增/扩展 30 项 + 复核修复新增 5 项 + E8 新增 7 项 + 跨进程 state 并发 4 项 + 首发种子/测试夹具拆分 1 项）。§10–§12 中出现的 90/90、94/94、96/96、101/101 等数字是当时里程碑基线，不是当前数字。重复跑发现/修复的 flake 教训：fake agent 行为队列在取消前未消费会造成下一轮挂起（测试已在重试前重置 behaviors）；HITL/等待空闲轮询使用宽松上限（waitIdle 8s、waitSystem/waitPending 3s）避免并行测试负载下假超时，断言不变。审查修复另有隔离 Edge 浏览器证据脚本（`.dev/test-tools/review-*.mjs` 与复核脚本 `review-recheck-*.mjs`，不随 npm test 运行）。
 - 本地真实模型/UI 验证脚本在 `.dev/test-tools/`（不随插件发布）：`e3-*`/`e5-*`/`e6-*`/`hitl-*`/`e7-*`；每个里程碑的预览端口/token 见 README 与 PLAN。审查代码不需要运行真实模型；跑 `npm test` + `npm run build` 即可。若需真机：复制 `.dev/e7-home` 之类隔离 profile，**不要改日常 12740**。
 
 ## 6. E7 导入导出审查重点
@@ -254,7 +254,7 @@ lib/                      构建产物（必须与 src 同步；npm test 会检�
 - **模型/权限目录热刷新**：CrewBootstrap 在页面可见时每 3s 轮询 Host `/models`，窗口 focus、页面 visibility 恢复与手动刷新按钮立即刷新；新登录的 DSH 账号模型目录无需刷新页面即可出现。模型故障 runtimeFaults 置灰状态可重试恢复，但不会自动健康检查。
 - **格式实现重复**：Host `employee-format.js` 与客户端 `core.js` 的 E7 助手为保持无打包器而手工镜像，存在漂移风险；改进方向是把纯函数也打包进 client artifact 或让 demo 模式只做最小导入。
 - **RS 头像/元数据**：CLI 读取原始 JPEG 作为 data URL（上限 2MB 字符/约 1.45MB 原图），未做压缩/缩放；仓库种子头像来自已压缩 fixtures；`digital-employees.json` 缺失时姓名回退为 profile slug、职位回退为「旧员工（RS）」，需要在真实导入前确保 copy 里包含 RS 的 `digital-employees.json`。
-- **RS 原始数据只在本地 `.dev/seed`**：真实旧数据从未在测试中写进仓库或日常 profile；正式导入真实 RS 数据仍是需用户确认的单独动作（E8/后续）。
+- **RS 原始数据不随发布**：仓库只包含合成夹具 `fixtures/rs-legacy-sample`；本地测试数据不进仓库、发布包或日常 profile；正式导入真实 RS 数据仍是需用户确认的单独动作。
 - **state.json 体积**：头像以 data URL 存在 state，批量导入大图会让 state 变大（4MB 命令体限制）；工业级应改为文件引用/压缩，当前原型接受。
 - **UI 真实模式验证依赖本机模型凭据**：单元/结构测试使用 fake agent 不耗模型；真实模型测试在 `.dev/e*-home` 隔离凭据下进行，外部审核环境若无可用的 DSH 模型路由，请只跑 `npm test`（不应为审查去配置/泄露真实凭据）。
 - **Dsh 版本耦合**：依赖 `dsh 0.3.0-rc.4` 的 Cordis 服务名/事件/Agent API（未 import DSH npm 包，均为运行时 ctx 调用）；升级 DSH 后重点回归 `agents.create/resume`、`approval/request`、`user-questions/request`、`permissionPresets`、`workspaceRegistry`、`webServer.register` 契约。
@@ -272,12 +272,12 @@ lib/                      构建产物（必须与 src 同步；npm test 会检�
 9. 导出是否只含白名单字段（不含密钥/会话/项目/id）？导入是否兼容旧格式、逐项报告 skipped/warnings、不静默截断记忆、头像/容量有上限？RS CLI 是否只读白名单文件且默认跳过系统员工/不读 USER.md/config/auth/.env/skills？
 10. 新 UI 是否只用允许的 `--dsw-alias-*` token？是否有真实模式/旧 Host 回退/错误提示/空状态？`pendingRequests`、`activeTurns` 的轮询是否会在结束后停止？
 11. 是否更新了 README / PLAN / DETAIL / 本文件 / E7 格式文档与测试证据？
-12. 是否把真实用户数据、凭据、`.dev/seed` 内容或 RS 原始拷贝带进 tracked 文件/测试输出？（应仅存在 gitignored `.dev` 或合成 fixture）
+12. 是否把真实用户数据、凭据、本地测试快照或 RS 原始拷贝带进 tracked 文件/测试输出/发布包？（仓库只允许合成 fixture）
 
 ## 9. 里程碑文件索引（便于按 diff 范围审查）
 
 - E1 Host 持久化：`store.js`、`domain.js`、`seed.js`、`index.js` routes `/state` `/command`；tests `host.test.mjs`、`bundle.test.mjs`。
-- E2 项目知识：`project-format.js`、`project.js`、`workspaces.js`、`demo-workspaces.js`、`projects-host.js`、`fixtures/demo-projects`；tests `project.test.mjs`。
+- E2 项目知识：`project-format.js`、`project.js`、`workspaces.js`、`demo-workspaces.js`（空实现）、`projects-host.js`；tests `project.test.mjs` 使用 `tests/fixtures/sample-project` 合成夹具。
 - E3/E4 真实 Agent/群聊编排：`crew-agents.js`（Agent 生命周期/工具/队列/上下文）、`skills.js`、`memory.js` 关联、`catalog.js`、`index.js /models /session-trace`、client 轮询/状态/轨迹；tests `agents.test.mjs`。
 - E5 记忆文件：`memory.js`、domain `employee.memory.set`、`people.js` 记忆编辑器、`tests/memory.test.mjs`、`tests/agents.test.mjs` 记忆场景。
 - E6 自动接棒/压缩/用量：`handoff.js`、`context.js`、domain room 设置+`usage.record`、`usage.js`、rooms 头部/设置；tests `e6.test.mjs`、`agents.test.mjs` E6 场景。
@@ -286,7 +286,7 @@ lib/                      构建产物（必须与 src 同步；npm test 会检�
 
 ## 10. 代码审查修复后的契约（2026-12-20，R01–R27）
 
-完整逐项证据见仓库外 `E:\agentool\dsh-crew-E7-Fix-Report.md`；此处是审查者需要知道的新不变量/易错点：
+完整逐项证据见本节与 §13；此处是审查者需要知道的新不变量/易错点：
 
 - **构建/CLI**：`import-rs.mjs --dry-run` 与 `--out`/`--api` 互斥，`--api` 需要 `--token`，校验发生在任何读/写/请求之前（R01）。`stage-app.mjs` 只接受 `<root>/.dev/` 的严格后代；目标必须带 `.dsh-crew-stage.json`（`kind:'dsh-crew-staged-app',schemaVersion:1`）才允许替换；先构建到 `.dev/.stage-tmp-*` 成功后原子切换，失败保留旧产物（R11）。新增暂存目录用新名字；无 marker 的旧 `.dev/*-app` 会被拒绝替换（需人工确认后迁移/删除）。
 - **项目知识（`project.js`）**：权威 ID/items/summary 用 `#allKindFiles` 全量读取 kind 目录（不受 600 项/256KB 展示预算限制）；`#scan.files` 仍只作 UI 列表预算，但 `items/counts/summary` 来自权威集合。结构化写入经模块级 `withWorkspaceLock(rootReal)` 串行（跨 `ProjectKnowledge` 实例共享）；新建用 `wx` 独占创建 `#createExclusive` + EEXIST 重试/自定义 ID `item_exists`；摘要由 `#syncSummaryUnlocked` 生成。任务更新只合并显式字段（R02/R20）。`.project` 的符号链接/Windows junction 越界统一 `invalid_project_dir`（R27）。
@@ -316,9 +316,9 @@ lib/                      构建产物（必须与 src 同步；npm test 会检�
 - **测试地图新增**：`tests/review-batch1..5.test.mjs`（分别覆盖 R01/R11、R02/R03 Host/R20/R27、R05/R06/R19、R09 Host contract、R13/R21/R25/R26）；`tests/agents.test.mjs` 已扩至 23 项（R05/R07/R08/R10/R12/R14/R15/R16/R17 等）。旧测试更新：`host.test.mjs` rev/警告文案、`e7.test.mjs --out/--dry-run` 互斥。当前 85/85；浏览器脚本见修复报告 §4.2。
 - **首轮修复后仍保留的边界（其中 R02/R03/R05/R08/R09/R18/R24 的边界已在 §10.1 更新，以 §10.1 为准）**：R06 恢复仅把种子同 ID 记忆 hydrate 回 state，导入员工记忆文件保留但不重建员工记录（无 UI 重挂）；R02 跨进程仅靠 `wx` 保证 ID 唯一，SUMMARY 多进程同时刷新可能后写覆盖（下次同步修正）；R08 升级前无 workspaceKey 旧绑定首次成功 resume 采纳当前工作区；R09 unknown/旧 Host 不脚本不承诺免费；R14 非完成有部分文字会带未完成标记展示但不接棒不清 fault，失败/读取失败写 fault；R24 仅 message.send 自动对账超时，任务/员工保存超时仍手动重试；R22 4MB/8MB 双阈值需与 Host 常量同步；R21 v2 缺 memory/memoryCapacity 明确跳过。
 
-### 10.1 复核报告第二轮修复（2026-12-20，`E:\agentool\dsh-crew-E7-Fix-Verification.md`）
+### 10.1 复核报告第二轮修复（2026-12-20，内部复核记录）
 
-复核裁定 18 闭环、7 部分、2 未闭环；其余 9 项已全部补边界修复，当时 `npm test` **90/90**（历史基线；现行 101/101 见 §5/§13）。旧描述与下面冲突时以本节为准：
+复核裁定 18 闭环、7 部分、2 未闭环；其余 9 项已全部补边界修复，当时 `npm test` **90/90**（历史基线；现行 102/102 见 §5/§13）。旧描述与下面冲突时以本节为准：
 
 - **R11（仍未闭环 → 修复）**：`stage-app.mjs` 的归属证明改为 **v2 marker + 外部注册表 + 精确清单**：
   - v2 marker `.dsh-crew-stage.json` 仅 `{kind,schemaVersion:2,installId,manifestDigest}`；真正授权替换的是仓库 `.dev/.dsh-crew-stage-registry.json` 中按目标相对路径记录的 `{installId,manifestDigest,manifest:[{path,type,size?,sha256?}]}`。仅伪造两字段或 v2 形状 marker、无外部注册表条目一律拒绝，**在创建临时目录/构建之前**。普通数据目录带伪造 marker 不再可被替换。
@@ -340,7 +340,7 @@ lib/                      构建产物（必须与 src 同步；npm test 会检�
   - App `saveTask`/`saveEmployee` 超时/`network_error` 时自动读 `/state` 对账：任务按 `taskId`（编辑）或“发送前不存在的 id + roomId + 标题/说明/负责人/状态/优先级全匹配”确认新建；员工按“发送前不存在的 id + 提交的业务字段全匹配”确认新建、编辑按 id + draft 显式字段 + updatedAt 不早于基线确认。确认已在 Host 落库 → `applyHostResult`、提示响应异常但已确认写入、返回 `{ok:true,taskId/employee}`，不再重复提交；未确认则保留草稿返回 false。
   - `saveTask`/`saveEmployee` 成功（含对账）返回含新 id 与最新 employee 记录的对象；`RoomsView.submitTask` 不再无条件关窗，把结果返回给 `TaskEditorModal`。`TaskEditorModal`/`EmployeeEditor` 跟踪当前 draft ref 与提交快照：若保存期间用户继续修改字段，成功后**不关窗**，保留新输入并显示「保存期间的新修改尚未保存，请再次保存」；同时记住已创建任务/员工的 id 与本地最新基线，下一次保存更新同一实体（不会重复创建）。员工编辑仍按最新基线只提交变化字段并携带 memory 双 token；任务第二次提交传 `savedTaskId`。无新修改才关闭。
   - 回归浏览器 `review-recheck-r24.mjs`（真实预览 + 注入 502/延迟）：任务新建保存期间改说明 → 不关窗、显示提示、首次只建 1 条且为初始说明；再次保存更新同一 id 为最终说明，不重复。员工新建期间改岗位 → 同样保留新输入，第二次保存更新同一员工、无重复。任务与员工各做 commit-then-disconnect（路由先 `fetch` 让 Host 提交，再返回 `network_error` 502）→ 客户端对账确认、关闭编辑器、状态中恰好 1 条、无重复。
-- **第二轮验证汇总**：`npm run build` 通过；当时 `npm test` **90/90 通过**（新增 R11/R02/R03/R05/R08 回归共 5 项；历史基线，现行 101/101 见 §5/§13）；隔离真实预览（`.dev/review2-app`，12749，`.dev/review2-home`/`crew-review2`）Edge 浏览器脚本 `review-recheck-r04/r09/r18/r24.mjs` 全部通过。未运行真实付费模型；R24 在完全无法访问 `/state` 的离线重试下仍可能重复创建（无服务端幂等键，后续可加 requestId 去重）；R08 旧绑定一律新建会话属于保守迁移。
+- **第二轮验证汇总**：`npm run build` 通过；当时 `npm test` **90/90 通过**（新增 R11/R02/R03/R05/R08 回归共 5 项；历史基线，现行 102/102 见 §5/§13）；隔离真实预览（`.dev/review2-app`，12749，`.dev/review2-home`/`crew-review2`）Edge 浏览器脚本 `review-recheck-r04/r09/r18/r24.mjs` 全部通过。未运行真实付费模型；R24 在完全无法访问 `/state` 的离线重试下仍可能重复创建（无服务端幂等键，后续可加 requestId 去重）；R08 旧绑定一律新建会话属于保守迁移。
 - **模型目录热刷新（2026-12-20 用户反馈补充）**：独立隔离 profile 登录 DeepSeek 账号前 `/models` 可为空；登录后 Host `/models` 实时读取 `ctx.modelController.catalog()` 会返回 `deepseek-account` 的账号默认模型（当前安装内置 `deepseek-flash`=DeepSeek-V4.1-Flash 与 `deepseek-v4-pro`=DeepSeek-V4-Pro），但旧客户端只在 Crew 首次挂载时取一次 `/models`，导致已打开的 Crew/员工编辑抽屉停留在“目录为空/没有选项”。现 `CrewBootstrap` 保留初始拉取，在 Host 面板可见期间每 **3s** 轮询 `/models`（页面隐藏时跳过），`window.focus` / `document.visibilitychange` 立即刷新；员工库右上角新增「刷新模型」、编辑抽屉模型绑定旁「刷新模型目录」可立即强制刷新并 toast 确认。刷新调用 `applyLiveCatalog` 并更新 `capabilities.liveCatalog/source` 触发重渲染，不重置 Crew 状态、不关闭抽屉、不丢草稿。新员工抽屉在目录为空时打开、随后登录拿到模型 → 自动选中首个可用账号模型（provider/model 默认 DeepSeek Account / DeepSeek-V4.1-Flash），选项立即出现；已有员工/已保存的未绑定员工不会被目录刷新自动改绑。空目录引导明确提示“请登录 DeepSeek 账号或配置 DSH 模型供应商；登录后账号默认模型会自动出现，也可点刷新模型目录”。浏览器回归 `review-model-refresh.mjs`：模拟目录空→登录后目录出现（不刷新页面/不重开面板）→ provider 选项 DeepSeek Account、模型选项 DeepSeek-V4.1-Flash/DeepSeek-V4-Pro 自动出现，员工库草稿/输入保留；手动刷新按钮 toast「模型目录已刷新」；种子员工绑定恢复可用。
 
 ## 11. 左侧工作区群聊入口（历史第一版；现行以 §11.1 / §11.2 为准）
@@ -354,14 +354,8 @@ lib/                      构建产物（必须与 src 同步；npm test 会检�
   - 视觉：项目行 `folder` SVG + 项目名；房间行 `chat` SVG + 房间名 + 右侧 pill「群聊」；激活房间加 `active`（品牌色左侧条、加粗、aria-current=page）；全部颜色来自已有 DSH 主题 token 白名单。文本用 `textContent`，不把 Host 返回的项目/房间名当 HTML 注入。
   - 点击导航：`selectCrewPanelFromSidebar(ctx)` 调 `ctx.layout.selectPanel('crew')`（客户端 `module.exports.inject` 现为 `['slots','layout']`；若 layout 不可用退回点击 `aria-label="Crew"` 原生侧栏按钮），再 `requestCrewOpenRoom(roomId)` 设置 `crewPendingRoomOpen` 并派发 `crew-open-room` 事件。`App` 内 effect 监听事件（并消费首次挂载前的待打开请求）：Host 模式发 `room.select` 命令，由域状态设置 `activeRoomId` 与 `activeView:'rooms'`；demo 模式直接本地切换。仅当 `ctx.layout.panelInfo.activePanelId==='crew'` 时高亮对应群聊；点击普通 DSH 会话后面板回到 conversation，原生侧栏高亮恢复，Crew 群聊行自动取消高亮。
   - 搜索/折叠：检测 `[data-sidebar-workspace-header] input` 有内容时隐藏本区块（不干扰 DSH 原生搜索结果）；清空后恢复；侧栏折叠成 rail 后容器宽度 <180，本区块隐藏，展开后自动恢复。
-- **验证**：`npm run build` 通过；当时 `npm test` **90/90** 通过（bundle 测试登记了新文件与新 inject 列表；历史基线，现行 101/101 见 §5/§13）。隔离真实预览浏览器脚本 `.dev/test-tools/review-sidebar-rooms.mjs` 全部通过：
-  - 初始左栏原生「工作区 / 默认工作区 / 新会话」保留；项目群聊区在 `[data-sidebar-list-area]` 内：`项目群聊 · 2`、两个项目标题、两行带 chat 图标与「群聊」徽标的房间；
-  - 点击 `bizfin 试点小组` → Crew 主面板打开、Host `activeRoomId=room-bizfin`/`activeView=rooms`、行高亮 `aria-current=page`；Crew 已打开时点 `《铃兰》创作小组` → 同一面板切到 `room-novel`，高亮跟随；
-  - 点击普通 DSH 会话 → 回到原 conversation，`.crew-topbar` 消失、群聊高亮清除、原生工作区正常；
-  - DSH 搜索输入非空时区块 `display:none`，清空恢复；
-  - 通过 Host `room.create` 新建房间后 ≤6s 左栏自动出现新行且计数变 3（无需刷新页面）；
-  - 侧栏折叠 rail 时区块隐藏，展开恢复；pageerror 0。
-  - 截图证据：`.dev/screenshots/sidebar-rooms-2.png`（初始）、`sidebar-rooms-4-bizfin-open.png`（bizfin 群聊激活）、`sidebar-rooms-5-novel-open.png`（切换铃兰）、`sidebar-rooms-6-rail.png`（折叠）。
+- **验证**：`npm run build` 通过；当时 `npm test` **90/90** 通过（bundle 测试登记了新文件与新 inject 列表；历史基线，现行 102/102 见 §5/§13）。隔离真实预览浏览器脚本 `.dev/test-tools/review-sidebar-rooms.mjs` 全部通过：
+  - 初始左栏原生「工作区 / 默认工作区 / 新会话」保留；独立项目/群聊区域不干扰原生导航、搜索隐藏/恢复、rail 折叠/展开与新建房间自动刷新；pageerror 0。
 - **限制/后续**：本轮采用侧栏挂载点注入而非公共 slot，依赖 DSH 的 `data-slot="sidebar.workspaces"`、`data-sidebar-list-area`、`data-sidebar-workspace-header` 等稳定数据属性；DSH 升级若改这些属性需同步更新 `sidebar.js`。Crew 项目群聊作为独立「项目群聊」分区显示在原生工作区树上方，未合并进 DSH 自己的 workspace 节点（两套注册表不同）；暂不支持在左栏拖拽/重命名/归档群聊（仍在 Crew 主面板）。若未来 DSH 暴露原生 workspace row slot，应迁移到 slot 注册。
 
 ### 11.1 团队项目交互升级（2026-12-20，用户反馈）
@@ -373,25 +367,25 @@ lib/                      构建产物（必须与 src 同步；npm test 会检�
   - **在文件夹显示**：Host `project.reveal` → coordinator `revealProject` 先经 `boundWorkspace` 校验已登记/绑定路径，再 `revealFolder` 以单参数调用系统文件管理器（Win `explorer.exe`、mac `open`、Linux `xdg-open`，detached/ignore、不经 shell）；前端 toast「已在文件夹中显示」。单元测试用 fake spawn 校验命令/参数/单参数无注入；未登记路径 403 且不启动任何进程；浏览器测试用路由拦截避免实际弹窗，仅断言 Host 收到的 path。
   - **项目资料库**：`selectCrewPanelFromSidebar` 打开 Crew 主面板并派发 `crew-open-project`（含 workspacePath）；App 切换到 `projects` 视图（Host `view.set`），将 `projectFocus{path,seq}` 传给 `HostProjectsView`，effect 调 `selectProject(focusPath)` 选中该项目的 .project 资料库/初始化页。
 - 「+」新建群聊：派发 `crew-new-room` → App 切到 rooms 视图并设置 `composeRequest{path,seq}` → `RoomsView` 打开 `NewRoomModal` 并传入 `initialProjectPath`，项目下拉预选该团队项目（可继续选成员/填写名称创建）。`crew-notify` 事件让侧栏操作在 Crew 打开时复用既有 toast。
-- 回归：当时 `npm test` 94/94（现行 101/101；新增 E8 测试覆盖 project.rename/reveal helper/未登记拒绝）；浏览器脚本 `.dev/test-tools/review-team-projects.mjs` 通过：结构/样式（图标 sprite、颜色区分、缩进 12px、x=42→54、无 badge）、悬停 folder→chevron 与按钮出现、折叠/展开、重命名落库、项目资料库定位、在文件夹显示命令 path、新建群聊预选项目、原生会话切换、搜索隐藏恢复、新建房间自动出现、rail 隐藏恢复；pageerror 0。截图 `.dev/screenshots/team-projects-1-expanded.png` / `-2-collapsed.png` / `-3-renamed.png` / `-4-library.png`。
+- 回归：当时 `npm test` 94/94（现行 102/102；新增 E8 测试覆盖 project.rename/reveal helper/未登记拒绝）；浏览器脚本 `.dev/test-tools/review-team-projects.mjs` 通过：结构/样式（图标 sprite、颜色区分、缩进 12px、x=42→54、无 badge）、悬停 folder→chevron 与按钮出现、折叠/展开、重命名落库、项目资料库定位、在文件夹显示命令 path、新建群聊预选项目、原生会话切换、搜索隐藏恢复、新建房间自动出现、rail 隐藏恢复；pageerror 0。截图 `.dev/screenshots/team-projects-1-expanded.png` / `-2-collapsed.png` / `-3-renamed.png` / `-4-library.png`。
 - 限制：图标 sprite 与菜单挂载仍依赖 DSH 侧栏稳定 data 属性/图标 id，DSH 升级若改名需同步；重命名项目只改 Crew 项目显示名（`state.projects.name`），不重命名磁盘目录也不改 DSH 原生 workspace 名；「在文件夹显示」在无图形文件管理器的环境可能失败并返回 `reveal_failed`；新建群聊「+」创建仍走原 NewRoomModal 校验。
 
 ### 11.2 群聊 UI 升级（参考 Ravendell Studio，2026-12-20）
 
-- **视觉参考**：对照 `E:\agentool\ravendell-studio` 的 `GroupChatPanel.vue` / `GroupMessageItem.vue` 重构群聊表面：成员头像改为左侧 82px 竖排圆形头像栏（Ravendell `agent-avatar-rail` 同款：38px 圆形头像、32px 头像、当前用户蓝环、在线薄荷绿小圆点、回复中薰衣草呼吸环、底部虚线圆形「+」添加成员按钮）；移除插件内旧左侧群聊列表（群聊切换已由 DSH 左侧「团队项目」承担）。
+- **视觉参考**：对照 Ravendell Studio 的群聊面板/消息实现 重构群聊表面：成员头像改为左侧 82px 竖排圆形头像栏（Ravendell `agent-avatar-rail` 同款：38px 圆形头像、32px 头像、当前用户蓝环、在线薄荷绿小圆点、回复中薰衣草呼吸环、底部虚线圆形「+」添加成员按钮）；移除插件内旧左侧群聊列表（群聊切换已由 DSH 左侧「团队项目」承担）。
 - **消息样式**：改为 Ravendell 风格的行内头像+姓名+角色+时间头部（24px 头像，用户侧 row-reverse 右对齐），去掉左右不对称气泡尾；气泡最小宽度 `min(380px,100%)`、12px 圆角、13px 字号/1.7 行高、11px×14px 内边距；员工气泡为柔和马卡蓝 9% 底色、用户气泡为马卡桃 16% 底色；系统事件/状态行/演示标签改为低饱和胶囊与圆角提示。发送区为圆角输入卡 + 马卡蓝焦点环、马卡蓝发送按钮、按员工分配的柔和马卡色 @ 提及胶囊。
 - **马卡龙色系图标**：`.crew-root` 新增 `--crew-macaron-blue #93bbf7 / mint #8fe0c2 / lavender #bcaaf5 / peach #ffbf99 / pink #ffa8c8 / lemon #ffe08a`；顶部 tabs 四个图标分别用蓝/薄荷/桃/薰衣草，右面板任务卡/设置图标桃/薰衣草，@ 提及胶囊按员工轮换六色，成员在线点薄荷绿、添加按钮/当前用户环蓝色、状态行薰衣草、事件/危险事件蓝/薄荷/粉，保持浅色不刺眼（未新增任何 `--dsw-alias-*` token）。
-- **DSH 登录用户头像**：客户端 `inject` 增加 `accountUi`；`getDshAccountSnapshot()` 读取官方 `accountUi.getSnapshot()`，App 每 0.5s + focus 同步 `{avatar.url(status ready), details.profile.value.name}` 到 `DSH_USER_PROFILE`；`Avatar({you:true})` 在对话消息、左侧成员栏、任务卡负责人等多处统一渲染 DSH 已登录头像（`referrerPolicy=no-referrer`）与名称，未登录/头像未就绪时回退「你/姓名首字」。实测预览中显示当前登录用户名 `骑在银狼的背上` 及 `https://static.deepseek.com/user-avatar/...` 头像，聊天消息与成员栏一致。
+- **DSH 登录用户头像**：客户端 `inject` 增加 `accountUi`；`getDshAccountSnapshot()` 读取官方 `accountUi.getSnapshot()`，App 每 0.5s + focus 同步 `{avatar.url(status ready), details.profile.value.name}` 到 `DSH_USER_PROFILE`；`Avatar({you:true})` 在对话消息、左侧成员栏、任务卡负责人等多处统一渲染 DSH 已登录头像（`referrerPolicy=no-referrer`）与名称，未登录/头像未就绪时回退「你/姓名首字」。实测预览中聊天消息与成员栏均显示当前 DSH 登录账号的头像与昵称（未登录/加载中时回退「你/姓名首字」）。
 - **成员管理迁移**：群聊右侧面板移除「成员」Tab；「设置」Tab 移除「成员与职责」的邀请下拉、添加按钮、逐人职责输入与移除按钮（以及相应 draft.members/addId/inviteCandidates/setRole 逻辑），只保留群名/主题/显示档位/自动接棒/等待超时/权限预设/项目绑定/群规。左侧成员栏底部「+」打开 `AddMembersModal`（搜索姓名或岗位、员工头像/岗位/模型可用性、逐个添加后保持弹窗可继续添加、完成关闭）；添加经 `room.update` 写 `members` 并落系统事件；成员头像 hover 右上角出现 × 可移出（至少保留 1 人）。无房间时主区提示从左侧「团队项目」选择或点 + 新建项目。
-- **回归**：`npm run build`；当时 `npm test` 94/94（现行 101/101）。浏览器 `.dev/test-tools/review-group-chat.mjs` 通过：旧 `.crew-roomlist` 不存在、成员栏宽 82px/4 个头像 38px 圆形/底部 38px 虚线「+」、当前用户与消息头像均为 DSH 登录头像且 sender 为账号名、马卡蓝/薄荷/桃/薰衣草图标色区分、气泡 12px 圆角 11/14 内边距+员工/用户不同浅色底、右侧 Tab 仅任务卡/设置且设置无成员管理、在《铃兰》房间通过「+」搜索并添加优菈→落库/成员栏出现/toast、移出恢复原成员；pageerror 0。截图 `.dev/screenshots/group-chat-ravendell-1.png`、`group-chat-members-modal.png`。
+- **回归**：`npm run build`；当时 `npm test` 94/94（现行 102/102）。浏览器 `.dev/test-tools/review-group-chat.mjs` 通过：旧 `.crew-roomlist` 不存在、成员栏宽 82px/4 个头像 38px 圆形/底部 38px 虚线「+」、当前用户与消息头像均为 DSH 登录头像且 sender 为账号名、马卡蓝/薄荷/桃/薰衣草图标色区分、气泡 12px 圆角 11/14 内边距+员工/用户不同浅色底、右侧 Tab 仅任务卡/设置且设置无成员管理、在《示例项目 B》房间通过「+」搜索并添加优菈→落库/成员栏出现/toast、移出恢复原成员；pageerror 0。截图 `.dev/screenshots/group-chat-ravendell-1.png`、`group-chat-members-modal.png`。
 - **发布状态（更新于 §13）**：原待办中真实模型链路已由用户验证（真实调用 Godot 生成可用 demo）、双 Host 并发验证与文档统一（含 memoryVersion）已完成；用户将复核代码后执行正式安装/回滚验证。当前仍仅用隔离 `.dev` 预览，未安装进日常 profile。
 
-## 12. E8 真项目试用与加固（2026-12-20，开发阶段完成）
+## 12. E8 项目工作区接入与备份加固（2026-12-20，开发阶段完成）
 
 - 详见 `docs/E8-RUNBOOK.md`。新增：`scripts/data-backup.mjs`（backup/list/verify/restore/status；SHA-256 清单目录快照，篡改/缺失/额外文件拒绝；restore 需 --yes，旧数据保留 `dsh-crew.pre-restore-*`）；`scripts/reset-dev-data.mjs`（仅 `.dev` 真实路径，拒绝 junction/外部/root，保留 profiles/凭据/备份）；`src/host/domain.js project.register` + `store.projects` 注册表（旧状态补 `[]`）+ Host `project.register` 路由 + `HostProjectsView` 项目页「添加工作区」；未登记任意路径仍 403。
 - 侧栏项目群聊样式按原生工作区对齐（14px/32px 行高/12px 圆角/同缩进/同选中背景），移除文字「群聊」徽标与品牌色侧条，仅用 folder vs chat 图标区分；`review-sidebar-rooms.mjs` 增加 computed-style 对齐断言。
-- E8 dogfood 在隔离 `.dev/e8-app` / `.dev/e8-home` / `crew-e8` / 12750 进行，项目为真实仓库内容的隔离副本 `crew-dogfood`。UI 添加工作区 → 初始化 `.project` → `room.create` → 真实模型单轮问答成功（`emp-eula`，Session `4544c339-cc92-4321-b298-5372b5cfd362`，非 demo，约 3s）；dogfood 发现并修复 Windows 反斜杠路径导致 `project.id` 变成截断整段路径的缺陷（`proj-crew-dogfood` 正确）。备份脚本对 e8 实测 6 文件/63,532 字节，verify/list/status 通过。
-- 新增 `tests/e8.test.mjs` 4 项（备份/校验/恢复/篡改/缺失/额外/CLI；reset 安全含 junction；project.register 领域+Host+旧状态+未登记拒绝），当时 `npm test` **94/94**（现行 101/101 见 §5/§13）。
+- E8 dogfood 在隔离环境完成：以当前仓库的隔离副本验证了项目工作区登记、`.project` 初始化、新建群聊与真实模型单轮只读问答，并验证了备份/校验脚本；发现的 Windows 路径 basename 问题已修复并有回归测试。测试副本、预览 home 与临时数据属于本地 `.dev`，已清理、不随发布。
+- 新增 `tests/e8.test.mjs` 4 项（备份/校验/恢复/篡改/缺失/额外/CLI；reset 安全含 junction；project.register 领域+Host+旧状态+未登记拒绝），当时 `npm test` **94/94**（现行 102/102 见 §5/§13）。
 - 发布前状态（更新于 §13）：日常安装未做，等用户复核代码后执行正式安装与回滚验证；用户已确认群聊真实调用 Godot 生成可用 demo；双 Host 并发写 state.json 验证、DEVELOPMENT 历史口径整理、E7 示例补 memoryVersion 已完成（用户复核待进行）。
 - **目录选择器（2026-12-20 用户反馈）**：「团队项目」标题右侧新增原生风格图标按钮（`dsw-icon-project-add-outline-regular`，`data-crew-add-project`，aria-label「新建团队项目（选择工作区目录）」），点击调用 DSH 官方目录选择 `ctx.uiWorkspace.pickDirectory()`（桌面/本地为原生文件夹选择器，远程/无头为应用内目录浏览器），选中后通过 `project.register` 登记项目并打开 Crew「项目」视图定位新项目；取消为 no-op；已有路径合并并打开已有项目；失败 toast 提示。客户端 `module.exports.inject` 现为 `['slots','layout','uiWorkspace']`。项目页「添加工作区」也改为同一个目录选择器（移除手填绝对路径输入框），成功后选中新项目并 toast；无效/不存在目录显示明确错误。自动化/无头浏览器测试通过仅测试用的 `window.__crewPickDirectoryForTest` 注入返回值（生产不设置；Host 仍用 `resolveWorkspace` 校验真实目录）。回归 `.dev/test-tools/review-team-picker.mjs`：标题按钮位置/原生图标、侧栏 + 选择目录建档并自动打开资料库、取消 no-op、项目页选择目录添加（无手填输入框）、项目页取消 no-op、无效目录显示「项目工作区不存在」且不新增；pageerror 0（仅模拟无效目录 404 resource 错误过滤）。
 
@@ -402,10 +396,10 @@ lib/                      构建产物（必须与 src 同步；npm test 会检�
 - **两个独立 Host 并发写同一个 `state.json`（原待办 3，已完成）**：
   - **修复前复现**：`tests/concurrency.test.mjs` 第一项用两个独立 Node 进程各写 12 条 `message.system.add`；旧实现只有进程内 Promise 队列，实测在 Windows 上并发 rename 触发 `EPERM: operation not permitted, rename ...state.json.tmp-... -> ...state.json`（证据 `.dev/concurrency-prefix-failure.txt`），且即使换平台也会因各自基于旧内存状态覆盖而丢更新。
   - **补强实现（`src/host/store.js`，2026-12-20 夜间按代码审查 P1 修正）**：`withStateFileLock` / `acquireStateFileLock` 使用 OS 临时目录 `dsh-crew-state-locks/<sha256(规范路径)>.lock.json` 原子 `open('wx')` 锁文件，owner JSON 记录 pid + 随机 token + createdAt；**完全不按时间过期/回收锁**，慢写入或进程暂停超过原 TTL 15s 仍由原持有者拥有，等待超过 20s 返回 409 `state_locked`（含 PID/锁路径诊断，命令不执行、状态不改）；崩溃遗留锁需人工确认 PID 已退出后删除该文件。释放前校验 token 一致才 unlink，旧持有者绝不能删新持有者的锁。同进程多实例再加模块级 FIFO 队列；`#init`（含首次 seed/损坏恢复）/`state.reset`/每条命令持锁；命令锁内先读取最新已提交磁盘状态，再 apply → temp 写入 → rename → 发布内存；`snapshot()` 用文件指纹稳定读同步 `rev/state`（相同指纹走内存快路径，避免 Windows 上读文件与原子 rename 冲突）；Windows 上 rename/read 对瞬时 EPERM/EACCES/EBUSY 做有限退避重试，写失败清理 temp 且不发布内存。第一版曾采用“15s TTL 回收 + mkdir 目录锁”，复审指出慢持有者超过 15s 会被抢占后已整体替换，不再保留任何按 mtime/耗时转移所有权的路径。
-  - **验证结果（2026-12-20 夜间复审后更新）**：`node --test tests/concurrency.test.mjs` **4/4 通过**：① 两个独立 OS 进程（CrewStore）各 12 条命令 → final rev = startRev+24，24 条消息全保留、24 个 rev 全唯一、message id 无重复；② 两个独立 HTTP Host 进程（各自 createApiHandler + 监听端口）各 8 条并发 POST `/dsh-crew/api/command` → 16 个请求全部 200、rev 从 1 到 17 共 16 个唯一增量、原实例 snapshot 刷新后含全部 H1-1..H2-8；③ 慢写入回归：持有者持锁 15.8s（超过旧 15s TTL）期间等待者绝不进入，等待者完成时间晚于持有者释放时间、两者提交均保留、rev 精确 +2；④ token 释放回归：旧持有者释放不会删除已换成 newer-holder-token 的锁文件，合法释放会清理自己的锁。`node --test tests/e8.test.mjs` **7/7 通过**（新增 3 条备份回归）；`npm run build` 通过；`npm test` **101/101 通过**（约 19s；HITL 轮询助手上限放宽到 3s/8s 以消除并行测试负载下的假超时，不改变断言）。
+  - **验证结果（2026-12-20 夜间复审后更新）**：`node --test tests/concurrency.test.mjs` **4/4 通过**：① 两个独立 OS 进程（CrewStore）各 12 条命令 → final rev = startRev+24，24 条消息全保留、24 个 rev 全唯一、message id 无重复；② 两个独立 HTTP Host 进程（各自 createApiHandler + 监听端口）各 8 条并发 POST `/dsh-crew/api/command` → 16 个请求全部 200、rev 从 1 到 17 共 16 个唯一增量、原实例 snapshot 刷新后含全部 H1-1..H2-8；③ 慢写入回归：持有者持锁 15.8s（超过旧 15s TTL）期间等待者绝不进入，等待者完成时间晚于持有者释放时间、两者提交均保留、rev 精确 +2；④ token 释放回归：旧持有者释放不会删除已换成 newer-holder-token 的锁文件，合法释放会清理自己的锁。`node --test tests/e8.test.mjs` **7/7 通过**（新增 3 条备份回归）；`npm run build` 通过；`npm test` **102/102 通过**（约 19s；HITL 轮询助手上限放宽到 3s/8s 以消除并行测试负载下的假超时，不改变断言）。
   - **明确保证与边界**：CrewStore 的 state.json 变更在独立进程间**线性化、不丢更新、不交错损坏**；同一数据目录建议只有一个正在执行员工轮次的 Host（Agent 轮次/HITL/Session 编排是进程内状态，两个 Host 同时发起模型轮次不在本保证范围；后台空闲 Host 只做读写命令/轮询安全）；锁只约束经过 CrewStore 的写入，不阻止外部手工编辑/恢复覆盖正在运行的 Host，恢复备份前仍须停止目标实例。
 - **文档统一（原待办 4，已完成）**：
-  - 本文件：顶部增加现行口径说明；§1 更新当前预览约定；§3.2 更新跨进程持久化契约；§5 当前测试基线更新为 101/101；§6 E7 重点补 `memoryVersion`；§7 修正模型/权限目录热刷新现状；§10–§12 历史测试数字/旧限制标注为历史基线，§11 第一版设计明确标注已被 §11.1/§11.2 取代；§12 更新发布前状态。
+  - 本文件：顶部增加现行口径说明；§1 更新当前预览约定；§3.2 更新跨进程持久化契约；§5 当前测试基线更新为 102/102；§6 E7 重点补 `memoryVersion`；§7 修正模型/权限目录热刷新现状；§10–§12 历史测试数字/旧限制标注为历史基线，§11 第一版设计明确标注已被 §11.1/§11.2 取代；§12 更新发布前状态。
   - [E7-IMPORT-EXPORT.md](E7-IMPORT-EXPORT.md)：§3.1 单员工包示例加入 `"memoryVersion": 3`，说明其为记忆乐观并发版本；§3.2 字段表新增 `memoryVersion` 行（导出保留、导入合法非负整数保留/缺失非法回退 0、`expectedMemoryVersion` 校验、实际记忆变化 +1、岗位编辑不变）；库包说明同步。
 - **正式安装（待办 5，未做，等待用户）**：当前仍未修改日常 `desktop` profile；用户复核代码后执行正式安装与备份/禁用/卸载回滚验证。建议先 `npm run backup -- backup --home <desktop-profile-home> --label before-first-install`，再安装并验证；安装/回滚属于单独授权动作。
 ### 13.1 代码审查复审修复（2026-12-20 夜间，P1/P1/P2）
@@ -413,4 +407,4 @@ lib/                      构建产物（必须与 src 同步；npm test 会检�
 - **P1 `store.js` 锁不能在持有者仍工作时回收**：初版跨进程锁用目录 mtime 15s 过期回收，若写入慢/进程暂停超 15s 会被他人抢占，原持有者恢复后仍可能提交或删除新锁。已彻底移除 TTL 回收路径，改为原子 `open('wx')` 锁文件 + 唯一 token 所有权、释放前校验 token、只有等待/超时（20s→409 `state_locked`，不修改状态）而无时间到期；崩溃遗留锁需确认 PID 退出后手动清理。新增慢写入回归（持有 15.8s，等待者只能在释放后进入，两者写入都保留且 rev+2）与 token 释放回归；原有双进程/双 HTTP Host 并发回归继续通过。
 - **P1 `scripts/data-backup.mjs` 并发备份误删他人目录**：初版临时目录 `${target}.tmp-${process.pid}` 在同一进程同一秒并发备份时撞名，`mkdir EEXIST` 后 catch 无条件 `rm` 会删除另一调用正在写的目录。改为 `mkdtemp(join(backupsParent, baseName + '.tmp-'))` 原子生成唯一临时目录，仅当 `temp` 确为本次 mkdtemp 成功创建的目录才在 catch 清理；rename 发布成功后立即 `temp=null`。发布目标保持不覆盖：同秒同名并发时 rename 遇到已存在目标会以 `-2`, `-3`… 重试，三个并发同名备份全部成功且 `verifyBackup` 通过、无 `.tmp-` 残留。另加失败清理回归：预置旧命名规则 decoy 目录，含 junction 的源使备份失败后所有 decoy 保留且未遗留新临时目录。
 - **P2 `scripts/data-backup.mjs` `--out` 指向源目录内部**：创建输出目录前先用 `resolvePhysicalPath`（对最深存在祖先 realpath 后拼接未存在尾段）计算物理路径并与 `sourceReal` 比较（Windows 忽略大小写，按路径分隔符判断相同/后代），源目录本身、其后代及经 junction 别名的后代一律以 `backup_output_inside_source` 拒绝，且拒绝发生在任何 `mkdir` 之前；创建后再次 realpath 校验兜底。回归覆盖 `--out=data`、`data/nested`、junction 别名后代均不创建目录，默认 sibling 备份正常。
-- **文档/状态同步**：`tests/concurrency.test.mjs` 4 项、`tests/e8.test.mjs` 7 项；全量 `npm test` **101/101**。本次复审只修复上述 P1/P2 及相应回归/文档，未做正式安装（仍待用户复核后执行）。
+- **文档/状态同步**：`tests/concurrency.test.mjs` 4 项、`tests/e8.test.mjs` 7 项；全量 `npm test` **102/102**。本次复审只修复上述 P1/P2 及相应回归/文档，未做正式安装（仍待用户复核后执行）。

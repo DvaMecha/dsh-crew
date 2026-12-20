@@ -22,15 +22,23 @@ $null = New-Item -ItemType Directory -Force $devHome, $logDir
 
 $electron = $env:DSH_NODE_EXECUTABLE
 if (-not $electron -or -not (Test-Path $electron)) {
-  # Convenience fallback for this machine when run from a plain terminal.
-  $fallback = 'D:\Programs\DeepSeek Harness\DeepSeek Harness.exe'
-  if (Test-Path $fallback) {
-    $electron = $fallback
-    if (-not $env:DSH_INSTALL_DIR) {
-      $env:DSH_INSTALL_DIR = 'D:\Programs\DeepSeek Harness\resources\app.asar\dsh\node_modules\@deepseek-ai\dsh'
-    }
-  } else {
-    throw 'DSH_NODE_EXECUTABLE is not set and the default DSH install was not found.'
+  # Resolve a Desktop install generically: explicit env override first, then
+  # common per-user/system locations. No machine-specific path is embedded.
+  $candidateRoots = @()
+  if ($env:DSH_INSTALL_ROOT) { $candidateRoots += $env:DSH_INSTALL_ROOT }
+  if ($env:LOCALAPPDATA) { $candidateRoots += (Join-Path $env:LOCALAPPDATA 'Programs\DeepSeek Harness') }
+  if ($env:ProgramFiles) { $candidateRoots += (Join-Path $env:ProgramFiles 'DeepSeek Harness') }
+  if (${env:ProgramFiles(x86)}) { $candidateRoots += (Join-Path ${env:ProgramFiles(x86)} 'DeepSeek Harness') }
+  $resolvedRoot = $null
+  foreach ($root in $candidateRoots) {
+    $exe = Join-Path $root 'DeepSeek Harness.exe'
+    if (Test-Path $exe) { $resolvedRoot = $root; $electron = $exe; break }
+  }
+  if (-not $electron -or -not (Test-Path $electron)) {
+    throw 'DSH_NODE_EXECUTABLE is not set and no default DSH Desktop install was found. Set DSH_NODE_EXECUTABLE and DSH_INSTALL_DIR (or DSH_INSTALL_ROOT).'
+  }
+  if (-not $env:DSH_INSTALL_DIR) {
+    if ($resolvedRoot) { $env:DSH_INSTALL_DIR = Join-Path $resolvedRoot 'resources\app.asar\dsh\node_modules\@deepseek-ai\dsh' }
   }
 }
 $bin = Join-Path $env:DSH_INSTALL_DIR 'lib\bin.js'

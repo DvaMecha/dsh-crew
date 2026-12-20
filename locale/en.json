@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "DSH Crew",
-    "description": "A one-person-company workspace for AI employees: employee library, temporary group chats, and project knowledge. This is a UI prototype with browser-local demo data and no model calls.",
+    "description": "A one-person-company workspace for DeepSeek Harness: a shared employee library, temporary group chats, and project knowledge stored in each project's .project/ directory. Each employee runs on a real DSH agent with persistent memory, automatic handoffs, import/export, and usage statistics.",
     "detail": "docs/DETAIL.md"
   }
 }

@@ -3,7 +3,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { applyCommand } from '../src/host/domain.js'
-import { createSeedState } from '../src/host/seed.js'
+import { createTestSeedState as createSeedState } from './support/test-seed.mjs'
 import { parseHandoffMentions, parseHumanMentions } from '../src/host/handoff.js'
 import { normalizeImportPayload, previewImportPayload, RS_BUNDLE_FORMAT, EMPLOYEE_FORMAT_V2, LIBRARY_FORMAT_V2, buildEmployeePackage } from '../src/host/employee-format.js'
 import { buildRoomDeltaContext, formatContextLine, CONTEXT_BUDGET } from '../src/host/context.js'
@@ -34,17 +34,17 @@ test('R13 domain message.send uses the same resolver for single/double mentions,
   const state = createSeedState()
   const imp = { ...state.employees.find(e => e.id === 'emp-eula'), id: 'emp-eula-imported', handle: 'eula', name: '优菈（导入）' }
   state.employees.push(imp)
-  const room = state.rooms.find(r => r.id === 'room-bizfin')
+  const room = state.rooms.find(r => r.id === 'room-general')
   room.members.push({ employeeId: imp.id, role: '前端' })
-  let out = applyCommand(state, 'message.send', { roomId: 'room-bizfin', text: '@优菈（导入） 请回复' }).result
+  let out = applyCommand(state, 'message.send', { roomId: 'room-general', text: '@优菈（导入） 请回复' }).result
   assert.deepEqual(out.targets.map(t => t.id), ['emp-eula-imported'], 'single mention wakes only the imported duplicate')
-  out = applyCommand(state, 'message.send', { roomId: 'room-bizfin', text: '@优菈（导入） @优菈 两位一起' }).result
+  out = applyCommand(state, 'message.send', { roomId: 'room-general', text: '@优菈（导入） @优菈 两位一起' }).result
   assert.deepEqual(out.targets.map(t => t.id).sort(), ['emp-eula', 'emp-eula-imported'])
-  out = applyCommand(state, 'message.send', { roomId: 'room-bizfin', text: '> @优菈（导入） 引用\n普通消息' }).result
+  out = applyCommand(state, 'message.send', { roomId: 'room-general', text: '> @优菈（导入） 引用\n普通消息' }).result
   assert.deepEqual(out.targets, [])
-  out = applyCommand(state, 'message.send', { roomId: 'room-bizfin', text: '请 @emp-eula-imported 用 ID' }).result
+  out = applyCommand(state, 'message.send', { roomId: 'room-general', text: '请 @emp-eula-imported 用 ID' }).result
   assert.deepEqual(out.targets.map(t => t.id), ['emp-eula-imported'])
-  out = applyCommand(state, 'message.send', { roomId: 'room-bizfin', text: '@all 全员' }).result
+  out = applyCommand(state, 'message.send', { roomId: 'room-general', text: '@all 全员' }).result
   assert.ok(out.targets.some(t => t.id === 'emp-eula') && out.targets.some(t => t.id === 'emp-eula-imported'))
 })
 

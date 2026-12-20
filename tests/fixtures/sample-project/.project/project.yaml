@@ -1,0 +1,18 @@
+name: 示例项目
+description: 用于项目知识协议测试的合成项目
+owner: Crew Demo
+knowledgeBasePath: docs
+stack:
+  - Node.js
+  - React
+modules:
+  core:
+    paths: [src/core]
+    owner: 优菈
+    note: 核心模块
+  data:
+    paths: [src/data]
+    owner: 宵宫
+    contract: 数据口径
+workspaces:
+  - name: sample-project

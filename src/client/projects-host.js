@@ -442,7 +442,7 @@ function HostProjectsView({ state, projects, onProjectsChanged, notify, focusPat
       modal === 'task' ? h(React.Fragment, null,
         h('div', { className: 'crew-form-grid three' },
           h('div', { className: 'crew-field' }, h('label', { className: 'crew-field-label' }, '负责人'),
-            h('input', { className: 'crew-input', value: modalDraft.assignee || '', placeholder: '银狼 / 你', onChange: e => setModalField('assignee', e.target.value) })),
+          h('input', { className: 'crew-input', value: modalDraft.assignee || '', placeholder: '员工姓名或 you', onChange: e => setModalField('assignee', e.target.value) })),
           h('div', { className: 'crew-field' }, h('label', { className: 'crew-field-label' }, '状态'),
             h('select', { className: 'crew-select', value: modalDraft.status || 'todo', onChange: e => setModalField('status', e.target.value) },
               h('option', { value: 'todo' }, '待办'), h('option', { value: 'doing' }, '进行中'), h('option', { value: 'blocked' }, '阻塞'), h('option', { value: 'done' }, '已完成'))),

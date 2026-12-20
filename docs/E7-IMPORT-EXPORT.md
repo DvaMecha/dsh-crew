@@ -1,6 +1,6 @@
 # E7 导入导出与 RS 旧员工接入规范
 
-> 状态：已实现并验证（E7）；2026-12-20 已按审查报告修复 R01/R21/R22/R26（严格版本/字段校验、Host 4MB 实际字节上限、历史 memoryUpdatedAt 保留、CLI dry-run 零副作用），细节见 `E:\agentool\dsh-crew-E7-Fix-Report.md` 与 [DEVELOPMENT.md §10](DEVELOPMENT.md)。本文是员工数据包/员工库数据包的格式规范、RS（Ravendell Studio）旧员工适配规则、CLI 用法与安全边界。面向用户的操作入口见 [README.md](../README.md)，整体架构与审查清单见 [DEVELOPMENT.md](DEVELOPMENT.md)。
+> 状态：已实现并验证（E7）；2026-12-20 已按审查报告修复 R01/R21/R22/R26（严格版本/字段校验、Host 4MB 实际字节上限、历史 memoryUpdatedAt 保留、CLI dry-run 零副作用），细节见 [docs/DEVELOPMENT.md §10–§13](DEVELOPMENT.md) 与 [DEVELOPMENT.md §10](DEVELOPMENT.md)。本文是员工数据包/员工库数据包的格式规范、RS（Ravendell Studio）旧员工适配规则、CLI 用法与安全边界。面向用户的操作入口见 [README.md](../README.md)，整体架构与审查清单见 [DEVELOPMENT.md](DEVELOPMENT.md)。
 
 ## 1. 目标与原则
 
@@ -8,7 +8,7 @@
 - **导出白名单**：只导出员工配置数据；永不导出 API 密钥、凭据、会话日志、DSH Session ID、项目知识、运行状态/故障/用量。
 - **导入不静默丢数据**：无法导入的条目进入 `skipped`，容量提升/头像忽略/模型未绑定等进入 `warnings`，每条都带可读原因。
 - **RS 旧员工仅迁移员工自身数据**：只读白名单文件（人设/记忆/一张头像/展示元数据），不读 RS 的配置、凭据、用户画像、技能、会话；默认跳过 RS 锁定系统员工。
-- **真实旧数据正式导入是单独的、需用户确认的动作**：开发/测试只用 `.dev/seed` 里的 RS 数据拷贝与仓库合成夹具 `fixtures/rs-legacy-sample`；不把真实 RS 数据或凭据写入 tracked 文件、测试日志或日常 12740 profile。
+- **真实旧数据正式导入是单独的、需用户确认的动作**：仓库只提供合成夹具 `fixtures/rs-legacy-sample`（不含真实员工数据）；不把真实 RS 数据或凭据写入仓库、测试日志或日常 profile。
 - **当前原型接受头像 data URL 存 state**（≤2,000,000 字符/头像；整个 `/command` 请求 ≤4MB）。批量大图可能迫使拆包导入，工业级应改为文件引用/压缩（见 DEVELOPMENT §7）。
 
 ## 2. 格式一览
@@ -34,7 +34,7 @@
   "format": "dsh-crew.employee/2",
   "schemaVersion": 2,
   "exportedAt": "2026-12-19T15:30:00.000Z",
-  "source": { "app": "dsh-crew", "version": "0.1.0" },
+    "source": { "app": "dsh-crew", "version": "1.1.0" },
   "note": "…不含密钥、会话日志、项目知识…",
   "employee": {
     "name": "优菈",
@@ -117,7 +117,7 @@ UI 侧对 `warnings` 弹 info 提示、对 `skipped` 弹 error 提示（仅显�
 
 脚本 `scripts/import-rs.mjs` 支持三种输入（`--input`）：
 
-1. **快照根** `<root>/employees/<profile>/`（`.dev/seed/employees` 及仓库合成夹具是这种）；
+1. **快照根** `<root>/employees/<profile>/`（仓库合成夹具 `fixtures/rs-legacy-sample/employees` 是这种）；
 2. **RS data home** `<root>/profiles/<profile>/`；
 3. **单个 profile 目录**（自身含 `SOUL.md`，slug=目录名）。
 
@@ -189,17 +189,14 @@ node scripts/import-rs.mjs --input .dev\seed\employees --api http://127.0.0.1:12
 
 > **R01 参数契约**：`--dry-run` 严格只读，与 `--out`/`--api` 互斥（同时给出直接报错，不读快照、不写文件、不发请求）；`--api` 必须配 `--token`（缺失在写 `--out` 前报错）；仅显式 `--out` 写 bundle，仅非 dry-run 的 `--api` 才 POST Host；`--out` 与 `--api` 同时显式给出时先写文件再导入。
 
-> `.dev/seed/employees` 是真实 RS 拷贝的本地参考（gitignored），且它当前没有 `digital-employees.json`，所以用该拷贝预览时 name 会回退为 slug（eula/paimon/silverwolf/vivian）、title 回退「旧员工（RS）」。真实 RS 数据 home 的 `digital-employees.json` 存在时会自动映射显示名/岗位/强调色；**正式导入真实 RS 数据前请确认拷贝中包含该元数据文件**。CLI 输出/日志不会带凭据或未读文件内容。
+> 真实 RS 快照的 `digital-employees.json` 存在时会自动映射显示名/岗位/强调色；**正式导入真实 RS 数据前请确认快照中包含该元数据文件**。开发/测试只使用仓库合成夹具，本地测试数据不随发布。CLI 输出/日志不会带凭据或未读文件内容。
 
-### 5.5 输出/warnings 示例（对 `.dev/seed/employees` 拷贝）
+### 5.5 输出/warnings 示例（合成夹具）
 
 ```text
-format: ravendell-studio.employees/1 · employees: 4/4
-  1. eula (eula) · 旧员工（RS） · 记忆 2103/4000 字符 · 头像 有 · 模型 未绑定
-  2. paimon (paimon) · 旧员工（RS） · 记忆 763/4000 字符 · 头像 有 · 模型 未绑定
-  3. silverwolf (silverwolf) · 旧员工（RS） · 记忆 1639/4000 字符 · 头像 有 · 模型 未绑定
-  4. vivian (vivian) · 旧员工（RS） · 记忆 0/4000 字符 · 头像 有 · 模型 未绑定
-提醒（4）：…未绑定 DSH 模型：导入后头像置灰，请在员工库重新选择 DSH 模型
+format: ravendell-studio.employees/1 · employees: 1/1
+  1. 旧同事·样本 (sample-rs) · 旧员工（RS） · 记忆 60/4000 字符 · 头像 无 · 模型 未绑定
+提醒（1）：…未绑定 DSH 模型：导入后头像置灰，请在员工库重新选择 DSH 模型
 ```
 
 导入后每个员工生成一条 Host state 记录（随机新 id）、一个记忆文件 `memories/<new-id>.md`；头像保留原 RS 字节；模型为空→离线灰显；可在员工抽屉→模型绑定选择任意 DSH 当前模型后恢复可用（人设/记忆/技能作用域/真实 Agent 正常使用）。
@@ -224,11 +221,8 @@ format: ravendell-studio.employees/1 · employees: 4/4
   4. CLI 读取器与脚本安全：临时 RS 目录含 `SECRET_CONFIG/SECRET_AUTH/SECRET_ENV/SECRET_USER_PROFILE/SECRET_SKILL_BODY` 与系统 `default/SOUL.md`；`--out` bundle 与 stdout 不含任何 secret、不含系统员工、名称元数据正确；合成夹具可读；
   5. Host `library.import` + `MemoryStore`：导入后员工字段/容量/来源正确、记忆文件物化、重复导入自动重命名。
 - 合成夹具：`fixtures/rs-legacy-sample/`（`digital-employees.json` + `employees/sample-rs/{SOUL.md,MEMORY.md}`，无真实个人数据）。
-- **审查修复回归（2026-12-20）**：当时 `npm test` **90/90**（历史基线；当前 101/101，见 DEVELOPMENT §5/§13）；其中 `tests/review-batch1.test.mjs` 验证 R01 dry-run 零文件/零请求与 R11（第二轮已加 v2 外部注册表/伪造 marker/.dev junction 负控）；`tests/review-batch5.test.mjs` 验证 R21（未知版本/缺字段/类型错/旧 v1 数组/RS 顶层坏字段）、R26（历史时间戳回导/普通编辑保留）；`tests/review-batch3.test.mjs` 验证记忆并发/冻结时钟乐观版本/恢复时间戳。v2 包新增可选的 `memoryVersion`（非负整数，用于乐观并发版本；历史包缺失按 0 处理）。浏览器 R22：2,161,273 字节的 4×180,000 汉字 v2 包通过真实 UI→Host 导入且正文逐字一致，4,802,397 字节包在提交前被 4MB 提示拦截（0 请求/0 状态变化）。详见 `E:\agentool\dsh-crew-E7-Fix-Report.md` 与第二轮复核修复记录。
-- 隔离 12748 实测（本次开发）：
-  - CLI `--input fixtures/rs-legacy-sample --api ...` 导入 1 人（旧同事·样本，60/4000，无头像，模型空）；
-  - CLI `--input .dev/seed/employees --api ...` 导入 RS 拷贝 4 人（eula 2103/4000、paimon 763/4000、silverwolf 1639/4000、vivian 0/4000，均有头像，模型空，记忆文件均生成）；总员工 9；
-  - Edge UI：员工卡片显示 9 人/6 离线、导入的 eula 显示 `2103/4000 字符`；「导出全部」产出 `dsh-crew.library/2`（9 人、1.95MB、无 id/session/secret 字段，记忆/头像/来源保留）；把导出包再经 UI 导入 → 重命名新增 9 人至 18 人，18 个记忆文件；0 console errors。
+- **审查修复回归（2026-12-20）**：当时 `npm test` **90/90**（历史基线；当前 102/102，见 DEVELOPMENT §5/§13）；其中 `tests/review-batch1.test.mjs` 验证 R01 dry-run 零文件/零请求与 R11（第二轮已加 v2 外部注册表/伪造 marker/.dev junction 负控）；`tests/review-batch5.test.mjs` 验证 R21（未知版本/缺字段/类型错/旧 v1 数组/RS 顶层坏字段）、R26（历史时间戳回导/普通编辑保留）；`tests/review-batch3.test.mjs` 验证记忆并发/冻结时钟乐观版本/恢复时间戳。v2 包新增可选的 `memoryVersion`（非负整数，用于乐观并发版本；历史包缺失按 0 处理）。浏览器 R22：2,161,273 字节的 4×180,000 汉字 v2 包通过真实 UI→Host 导入且正文逐字一致，4,802,397 字节包在提交前被 4MB 提示拦截（0 请求/0 状态变化）。详见 [docs/DEVELOPMENT.md §10–§13](DEVELOPMENT.md) 与第二轮复核修复记录。
+- 验证摘要：CLI 导入合成夹具 1 人成功；隔离环境用临时测试快照验证了多人导入、容量/头像/来源/记忆文件物化、重复导入自动重命名与 `dsh-crew.library/2` 导出再导入（0 console errors）。测试快照与本地数据已清理，不随发布包分发；真实 RS 数据导入仍需用户自行确认。
 
 ## 8. 尚未做 / 后续（E8+）
 

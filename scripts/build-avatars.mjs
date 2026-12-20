@@ -1,5 +1,5 @@
 // Regenerates src/client/avatars.generated.js from the small demo avatar fixtures.
-// The raw RS copies live under .dev/seed (gitignored); only the resized demo
+// Raw source avatars live in a local gitignored input directory; only the resized demo
 // fixtures under fixtures/avatars are embedded in the prototype bundle.
 import { readFileSync, writeFileSync, readdirSync, mkdirSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'

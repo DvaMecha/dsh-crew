@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { CrewStore } from '../src/host/store.js'
-import { createSeedState } from '../src/host/seed.js'
+import { createTestSeedState as createSeedState } from './support/test-seed.mjs'
 import { MemoryStore } from '../src/host/memory.js'
 import {
   EMPLOYEE_FORMAT_V2, LIBRARY_FORMAT_V2, RS_BUNDLE_FORMAT, buildEmployeePackage, buildLibraryPackage,

@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFil
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { CrewStore } from '../src/host/store.js'
-import { createSeedState } from '../src/host/seed.js'
+import { createTestSeedState as createSeedState } from './support/test-seed.mjs'
 import { MemoryStore } from '../src/host/memory.js'
 
 function tempDir(prefix) { return mkdtempSync(join(tmpdir(), `dsh-crew-${prefix}-`)) }
@@ -119,7 +119,7 @@ test('R06 corrupt JSON recovery keeps backup, hydrates seed memory and does not 
   assert.ok(snap.recovery.backupPath && existsSync(snap.recovery.backupPath), 'corrupt backup exists')
   assert.equal(readFileSync(snap.recovery.backupPath, 'utf8'), corrupt, 'backup is byte-identical to original corrupt state')
   assert.match(snap.warning, /备份|corrupt|恢复/)
-  assert.equal(snap.state.employees.length, 4, 'seed restored')
+  assert.equal(snap.state.employees.length, 5, 'seed restored')
   const eula = snap.state.employees.find(e => e.id === 'emp-eula')
   assert.equal(eula.memory, '种子员工独立文件里的新记忆', 'same-id seed employee memory hydrated from independent file')
   assert.ok(existsSync(join(dir, 'memories', `${importedId}.md`)), 'imported memory file still exists')
@@ -147,7 +147,7 @@ test('R06 future version and read failures fail closed without reseeding; backup
   // Backup failure: corrupt state + pre-existing directory at the exact backup path -> stop, no seed write.
   const dir2 = tempDir('r06-backupfail')
   const memory2 = new MemoryStore({ dir: dir2 })
-  memory2.write('emp-silverwolf', 'keep this memory')
+  memory2.write('emp-test-arch', 'keep this memory')
   const corrupt2 = '{"version":2,TRUNCATED'
   const file2 = join(dir2, 'state.json')
   writeFileSync(file2, corrupt2, 'utf8')
@@ -165,19 +165,19 @@ test('R06 future version and read failures fail closed without reseeding; backup
     Date.now = realNow
   }
   assert.equal(readFileSync(file2, 'utf8'), corrupt2, 'corrupt original is still intact when backup failed')
-  assert.equal(memory2.read('emp-silverwolf').trim(), 'keep this memory')
+  assert.equal(memory2.read('emp-test-arch').trim(), 'keep this memory')
   assert.ok(existsSync(join(backupDir, 'blocker.txt')))
 
   // Read failure (path is a directory): fail closed, no seed/backup, memory untouched.
   const dir3 = tempDir('r06-readfail')
   const memory3 = new MemoryStore({ dir: dir3 })
-  memory3.write('emp-paimon', 'paimon preserved')
+  memory3.write('emp-test-writer', 'writer preserved')
   mkdirSync(join(dir3, 'state.json'), { recursive: true })
   writeFileSync(join(dir3, 'state.json', 'sentinel.txt'), 'not state', 'utf8')
   const s3 = makeStore(dir3, { memoryDir: join(dir3, 'memories') })
   await expectRejectCode(() => s3.snapshot(), 'state_unreadable')
   assert.equal(readFileSync(join(dir3, 'state.json', 'sentinel.txt'), 'utf8'), 'not state')
-  assert.equal(memory3.read('emp-paimon').trim(), 'paimon preserved')
+  assert.equal(memory3.read('emp-test-writer').trim(), 'writer preserved')
   assert.deepEqual(readdirSync(dir3).filter(n => n.includes('.corrupt-')), [])
 })
 
@@ -187,8 +187,8 @@ test('R19 store revision is durable and monotonic across restarts and reset', as
   const store1 = new CrewStore({ file, createSeed: createSeedState })
   let snap = await store1.snapshot()
   assert.equal(snap.rev, 1)
-  await store1.command('room.update', { roomId: 'room-bizfin', patch: { displayMode: 'detailed' } })
-  await store1.command('room.update', { roomId: 'room-bizfin', patch: { handoffLimit: 4 } })
+  await store1.command('room.update', { roomId: 'room-general', patch: { displayMode: 'detailed' } })
+  await store1.command('room.update', { roomId: 'room-general', patch: { handoffLimit: 4 } })
   const beforeRestartRev = (await store1.snapshot()).rev
   assert.equal(beforeRestartRev, 3)
   assert.equal(JSON.parse(readFileSync(file, 'utf8'))._rev, 3, 'revision persisted in the state file')
@@ -197,7 +197,7 @@ test('R19 store revision is durable and monotonic across restarts and reset', as
   snap = await store2.snapshot()
   assert.equal(snap.rev, beforeRestartRev, 'restart keeps monotonic revision')
   assert.equal(Object.prototype.hasOwnProperty.call(snap.state, '_rev'), false, 'internal _rev is not leaked into UI state')
-  const next = await store2.command('room.update', { roomId: 'room-bizfin', patch: { hitlTimeoutSec: 30 } })
+  const next = await store2.command('room.update', { roomId: 'room-general', patch: { hitlTimeoutSec: 30 } })
   assert.equal(next.rev, beforeRestartRev + 1)
   // Reset also increments (never goes backwards), and survives another restart.
   const reset = await store2.command('state.reset', {})

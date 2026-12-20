@@ -1,12 +1,11 @@
-// Where demo project workspaces live. Always under the isolated DSH_HOME (or
-// an explicit override) so the prototype never touches a real user project.
+// Workspace root helpers. No demo projects are bundled anymore: every project
+// workspace is explicitly added by the user through the directory picker and
+// lives wherever the user selected. This root remains available for isolated
+// development/test workspaces.
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 
-export const DEMO_PROJECTS = [
-  { slug: 'bizfin-view', name: 'bizfin-view · 业财管理系统', projectId: 'proj-bizfin', roomId: 'room-bizfin' },
-  { slug: 'linglan', name: '铃兰 · 网文创作项目', projectId: 'proj-novel', roomId: 'room-novel' },
-]
+export const DEMO_PROJECTS = []
 
 export function resolveWorkspaceRoot(env = process.env) {
   if (env.DSH_CREW_WORKSPACES_DIR && String(env.DSH_CREW_WORKSPACES_DIR).trim()) return resolve(String(env.DSH_CREW_WORKSPACES_DIR).trim())

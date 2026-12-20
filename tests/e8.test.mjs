@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { CrewStore } from '../src/host/store.js'
-import { createSeedState } from '../src/host/seed.js'
+import { createTestSeedState as createSeedState } from './support/test-seed.mjs'
 import { applyCommand } from '../src/host/domain.js'
 import { ProjectKnowledge } from '../src/host/project.js'
 import { createApiHandler, createProjectCoordinator, revealFolder } from '../src/host/index.js'
@@ -42,9 +42,9 @@ test('E8 data-backup: backup/verify/restore, tamper detection, extras and no --y
   const home = join(work, 'home'); mkdirSync(home, { recursive: true })
   const data = join(home, 'dsh-crew')
   mkdirSync(join(data, 'memories'), { recursive: true })
-  writeFileSync(join(data, 'state.json'), JSON.stringify({ version: 2, _rev: 7, employees: [{ id: 'emp-eula' }], rooms: [{ id: 'room-bizfin' }], tasks: [] }), 'utf8')
+  writeFileSync(join(data, 'state.json'), JSON.stringify({ version: 2, _rev: 7, employees: [{ id: 'emp-eula' }], rooms: [{ id: 'room-general' }], tasks: [] }), 'utf8')
   writeFileSync(join(data, 'memories', 'emp-eula.md'), '原始记忆：不可丢失\n', 'utf8')
-  writeFileSync(join(data, 'agent-bindings.json'), JSON.stringify({ version: 1, bindings: { 'room-bizfin:emp-eula': { sessionId: 's1', workspaceKey: 'x' } } }), 'utf8')
+  writeFileSync(join(data, 'agent-bindings.json'), JSON.stringify({ version: 1, bindings: { 'room-general:emp-eula': { sessionId: 's1', workspaceKey: 'x' } } }), 'utf8')
   const originalState = readFileSync(join(data, 'state.json'))
   const originalMemory = readFileSync(join(data, 'memories', 'emp-eula.md'))
 
@@ -199,9 +199,9 @@ test('E8 project.register: adopt a real directory before any room; Host binds/in
   const init = await callHandler(handler, { body: { command: 'project.init', payload: { path: reg.json.project.workspacePath } } })
   assert.equal(init.status, 200, JSON.stringify(init.json)); assert.equal(init.json.project.initialized, true); assert.ok(existsSync(join(projectDir, '.project', 'README.md')))
   // room.create can bind to the registered project (R03 guard isn't weakened for arbitrary paths).
-  const created = await callHandler(handler, { body: { command: 'room.create', payload: { draft: { name: 'E8 真项目小组', workspacePath: reg.json.project.workspacePath, projectId: reg.json.project.id, members: [{ employeeId: 'emp-eula', role: '成员' }] } } } })
+  const created = await callHandler(handler, { body: { command: 'room.create', payload: { draft: { name: '示例协作小组', workspacePath: reg.json.project.workspacePath, projectId: reg.json.project.id, members: [{ employeeId: 'emp-eula', role: '成员' }] } } } })
   assert.equal(created.status, 200, JSON.stringify(created.json)); assert.equal(created.json.ok, true)
-  assert.ok(created.json.state.rooms.some(x => x.name === 'E8 真项目小组' && x.workspacePath.toLowerCase() === reg.json.project.workspacePath.toLowerCase()))
+  assert.ok(created.json.state.rooms.some(x => x.name === '示例协作小组' && x.workspacePath.toLowerCase() === reg.json.project.workspacePath.toLowerCase()))
   // Rename persists through the project registry and is shown by /projects.
   const renamed = await callHandler(handler, { body: { command: 'project.rename', payload: { path: reg.json.project.workspacePath, name: 'E8 重命名项目' } } })
   assert.equal(renamed.status, 200, JSON.stringify(renamed.json)); assert.equal(renamed.json.project.name, 'E8 重命名项目')

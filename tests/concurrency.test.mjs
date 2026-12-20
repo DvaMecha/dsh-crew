@@ -6,19 +6,19 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { spawn } from 'node:child_process'
 import { CrewStore, acquireStateFileLock, stateFileLockPath } from '../src/host/store.js'
-import { createSeedState } from '../src/host/seed.js'
+import { createTestSeedState as createSeedState } from './support/test-seed.mjs'
 
 const root = join(process.cwd())
 const storeUrl = pathToFileURL(join(root, 'src', 'host', 'store.js')).href
-const seedUrl = pathToFileURL(join(root, 'src', 'host', 'seed.js')).href
+const seedUrl = pathToFileURL(join(root, 'tests', 'support', 'test-seed.mjs')).href
 
 function runWorker(file, label, count) {
   const code = [
     `import { CrewStore } from ${JSON.stringify(storeUrl)};`,
-    `import { createSeedState } from ${JSON.stringify(seedUrl)};`,
+    `import { createTestSeedState as createSeedState } from ${JSON.stringify(seedUrl)};`,
     `const store = new CrewStore({ file: process.argv[1], createSeed: createSeedState });`,
     `const label = process.argv[2]; const count = Number(process.argv[3]); const revs = [];`,
-    `for (let i = 1; i <= count; i++) { const out = await store.command('message.system.add', { roomId: 'room-bizfin', content: label + '-' + i }); revs.push(out.rev); }`,
+    `for (let i = 1; i <= count; i++) { const out = await store.command('message.system.add', { roomId: 'room-general', content: label + '-' + i }); revs.push(out.rev); }`,
     `process.stdout.write(JSON.stringify({ revs }));`,
   ].join('\n')
   return new Promise((resolve, reject) => {
@@ -62,7 +62,7 @@ function startHttpHost(file) {
     `import http from 'node:http';`,
     `import { CrewStore } from ${JSON.stringify(storeUrl)};`,
     `import { createApiHandler } from ${JSON.stringify(hostUrl)};`,
-    `import { createSeedState } from ${JSON.stringify(seedUrl)};`,
+    `import { createTestSeedState as createSeedState } from ${JSON.stringify(seedUrl)};`,
     `const store = new CrewStore({ file: process.argv[1], createSeed: createSeedState });`,
     `const handler = createApiHandler(store, { logger: { warn() {} } });`,
     `const server = http.createServer((req, res) => { Promise.resolve(handler(req, res)).catch(err => { if (!res.headersSent) { res.statusCode = 500; res.setHeader('content-type', 'application/json'); } res.end(JSON.stringify({ ok: false, error: { code: 'test_host_error', message: String(err && err.message || err) } })); }); });`,
@@ -102,7 +102,7 @@ test('two independent HTTP Host processes preserve all concurrent API commands a
         const label = `H${i + 1}-${n}`
         calls.push(fetch(`http://127.0.0.1:${hosts[i].port}/dsh-crew/api/command`, {
           method: 'POST', headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ command: 'message.system.add', payload: { roomId: 'room-bizfin', content: label } }),
+          body: JSON.stringify({ command: 'message.system.add', payload: { roomId: 'room-general', content: label } }),
         }).then(async res => ({ label, status: res.status, json: await res.json() })))
       }
     }
@@ -135,7 +135,7 @@ test('slow write keeps lock ownership past the old 15s TTL; waiter cannot steal 
       `const file = process.argv[1]; const sleepMs = 15800;`,
       `const state = JSON.parse(await readFile(file, 'utf8'));`,
       `const nextRev = (Number(state._rev) || 1) + 1;`,
-      `state._rev = nextRev; state.messages.push({ id: 'slow-holder-sys', roomId: 'room-bizfin', type: 'system', content: 'SLOW-HOLDER', time: Date.now(), minRank: 0 });`,
+      `state._rev = nextRev; state.messages.push({ id: 'slow-holder-sys', roomId: 'room-general', type: 'system', content: 'SLOW-HOLDER', time: Date.now(), minRank: 0 });`,
       `let acquiredAt = 0; let releasedAt = 0;`,
       `await withStateFileLock(file, async () => {`,
       `  acquiredAt = Date.now(); process.stdout.write('LOCKED\\n');`,
@@ -159,7 +159,7 @@ test('slow write keeps lock ownership past the old 15s TTL; waiter cannot steal 
     await locked
     const waiter = new CrewStore({ file, createSeed: createSeedState })
     const waitStart = Date.now()
-    await waiter.command('message.system.add', { roomId: 'room-bizfin', content: 'SLOW-WAITER' })
+    await waiter.command('message.system.add', { roomId: 'room-general', content: 'SLOW-WAITER' })
     const waitEnd = Date.now()
     await closed
     const holder = JSON.parse(out.trim().split('\n').pop())

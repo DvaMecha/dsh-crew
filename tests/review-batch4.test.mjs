@@ -7,7 +7,7 @@ import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { CrewStore } from '../src/host/store.js'
-import { createSeedState } from '../src/host/seed.js'
+import { createTestSeedState as createSeedState } from './support/test-seed.mjs'
 import { createApiHandler } from '../src/host/index.js'
 
 async function call(handler, { method = 'GET', url = '/dsh-crew/api/state', body = null } = {}) {
@@ -44,7 +44,7 @@ test('R09 Host explicitly declares real vs store-only execution on /state and me
   out = await call(handler)
   assert.equal(out.status, 200)
   assert.deepEqual(out.json.execution, { mode: 'agents', realAgents: true, scriptedReplies: false, declaredBy: 'host' })
-  out = await call(handler, { method: 'POST', url: '/dsh-crew/api/command', body: { command: 'message.send', payload: { roomId: 'room-bizfin', text: '测试执行来源' } } })
+  out = await call(handler, { method: 'POST', url: '/dsh-crew/api/command', body: { command: 'message.send', payload: { roomId: 'room-general', text: '测试执行来源' } } })
   assert.equal(out.status, 200, JSON.stringify(out.json))
   assert.deepEqual(out.json.execution, { mode: 'agents', realAgents: true, scriptedReplies: false, declaredBy: 'host' })
   assert.equal(calls.length, 1)
