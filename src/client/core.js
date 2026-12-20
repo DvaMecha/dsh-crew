@@ -10,6 +10,19 @@ const AVATARS = (typeof DEMO_AVATARS !== 'undefined') ? DEMO_AVATARS : {};
 let CREW_RUNTIME_FAULTS = {};
 let PERMISSION_CATALOG = [];
 let PERMISSION_DEFAULT = '';
+// Logged-in DSH account profile (avatar picture + display name), refreshed by
+// the App shell from the official accountUi service. Avatar falls back to a
+// letter/\"你\" when signed out or before the picture finishes loading.
+let DSH_USER_PROFILE = { avatarUrl: '', name: '' };
+// Soft macaron accent palette used for icons, chips and member presence.
+const MACARON_ACCENTS = [
+  'var(--crew-macaron-blue)',
+  'var(--crew-macaron-mint)',
+  'var(--crew-macaron-lavender)',
+  'var(--crew-macaron-peach)',
+  'var(--crew-macaron-pink)',
+  'var(--crew-macaron-lemon)',
+];
 
 // Demo model catalog. The real version reads ctx.modelController.catalog() from
 // the DSH Host; this prototype only mirrors its shape so the UI can be tested
@@ -814,12 +827,17 @@ function Avatar({ emp, size = 32, dim = false, you = false, badge = false, title
     width: size, height: size, minWidth: size, fontSize: Math.max(11, Math.round(size * 0.38)),
     background: (!you && emp && emp.color && !emp.avatar) ? emp.color : undefined,
   };
+  const userAvatarUrl = you && DSH_USER_PROFILE.avatarUrl ? DSH_USER_PROFILE.avatarUrl : '';
+  const userName = DSH_USER_PROFILE.name || '你';
   const inner = you
-    ? '你'
+    ? (userAvatarUrl
+      ? h('img', { src: userAvatarUrl, alt: `${userName} 的头像`, referrerPolicy: 'no-referrer', draggable: false })
+      : (DSH_USER_PROFILE.name ? DSH_USER_PROFILE.name.slice(0, 1) : '你'))
     : (emp && emp.avatar)
       ? h('img', { src: emp.avatar, alt: emp.name || '员工头像', draggable: false })
       : (emp && emp.name ? emp.name.slice(0, 1) : '?');
-  const av = h('span', { className: cls, style, title: title || (emp ? `${emp.name}${dim ? ' · 模型不可用' : ''}` : '') }, inner);
+  const defaultTitle = you ? (DSH_USER_PROFILE.name ? `${DSH_USER_PROFILE.name}（DSH 登录账号）` : '你') : (emp ? `${emp.name}${dim ? ' · 模型不可用' : ''}` : '');
+  const av = h('span', { className: cls, style, title: title || defaultTitle }, inner);
   if (!badge) return av;
   return h('span', { className: 'crew-avatar-wrap' }, av, h('span', { className: 'crew-avatar-badge' + (dim ? ' off' : '') }));
 }

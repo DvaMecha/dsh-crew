@@ -12,7 +12,7 @@ const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
 const libDir = process.env.CREW_LIB_DIR ? resolve(process.env.CREW_LIB_DIR) : join(root, 'lib')
 const client = readFileSync(join(libDir, 'client.js'), 'utf8')
 
-const CLIENT_FILES = ['avatars.generated.js', 'styles.js', 'api.js', 'core.js', 'rooms.js', 'people.js', 'projects.js', 'projects-host.js', 'usage.js', 'index.js']
+const CLIENT_FILES = ['avatars.generated.js', 'styles.js', 'api.js', 'core.js', 'sidebar.js', 'rooms.js', 'people.js', 'projects.js', 'projects-host.js', 'usage.js', 'index.js']
 const HOST_FILES = ['index.js', 'domain.js', 'store.js', 'seed.js', 'catalog.js', 'project-format.js', 'project.js', 'workspaces.js', 'demo-workspaces.js', 'skills.js', 'memory.js', 'handoff.js', 'context.js', 'hitl.js', 'employee-format.js', 'crew-agents.js']
 
 test('manifest describes an installable DSH web bundle', () => {
@@ -82,7 +82,7 @@ test('client registers exactly one sidebar entry and matching main panel', () =>
   assert.equal((client.match(/ctx\.slots\.inject\('sidebar\.panellist'/g) || []).length, 1)
   assert.match(client, /name: 'main', key: 'crew' \}/)
   assert.match(client, /name: 'sidebar\.panellist', id: 'crew', order: 15, label: 'Crew' \}/)
-  assert.match(client, /module\.exports = \{\s*inject: \['slots'\]/)
+  assert.match(client, /module\.exports = \{\s*inject: \['slots', 'layout', 'uiWorkspace', 'accountUi'\]/)
 })
 
 test('client has Host API adapter and localStorage demo fallback (safe against an older Host process)', () => {

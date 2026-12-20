@@ -171,7 +171,10 @@ function makeHarness() {
   return { dir, store, pk, memory, dataDir, fake, makeOrchestrator }
 }
 
-async function waitIdle(orch, ms = 2500) {
+// Generous upper bounds only: these helpers poll until the async orchestration
+// settles. Under parallel `node --test` load a fake turn can take several
+// seconds, so tight wall-clock caps made unrelated tests flaky.
+async function waitIdle(orch, ms = 8000) {
   const start = Date.now()
   while (Date.now() - start < ms) {
     if (orch.active.size === 0 && orch.loops.size === 0 && orch.queues.size === 0) return
@@ -571,14 +574,14 @@ test('E6.5 approval/question answerers allow once, reject, skip, filter answers,
   const next = async () => 'fallback'
   const waitPending = async () => {
     const start = Date.now()
-    while (Date.now() - start < 1000) {
+    while (Date.now() - start < 3000) {
       const list = orch.pendingRequests()
       if (list.length > 0) return list
       await new Promise(r => setTimeout(r, 5))
     }
     throw new Error('pending HITL request did not appear')
   }
-  const waitSystem = async (needle, timeout = 1000) => {
+  const waitSystem = async (needle, timeout = 3000) => {
     const start = Date.now()
     while (Date.now() - start < timeout) {
       const snap = await h.store.snapshot()

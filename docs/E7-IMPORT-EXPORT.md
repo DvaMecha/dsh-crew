@@ -47,13 +47,14 @@
     "memory": "- 用户希望用中文沟通……\n- 项目事实写在 .project/……",
     "memoryCapacity": 4000,
     "memoryUpdatedAt": 1797690000000,
+    "memoryVersion": 3,
     "handle": "eula",
     "importedFrom": { "kind": "ravendell-studio", "profile": "eula", "importedAt": 1797695045394 }
   }
 }
 ```
 
-`handle` 与 `importedFrom` 可选；仅当原员工有值时导出。`id/createdAt/updatedAt` 永不导出（导入时由 Host 重新生成）。库包为 `{format:'dsh-crew.library/2',schemaVersion:2,exportedAt,source,note,employees:[…上述 employee…]}`。
+`handle` 与 `importedFrom` 可选；仅当原员工有值时导出。`id/createdAt/updatedAt` 永不导出（导入时由 Host 重新生成）。`memoryVersion` 是记忆文本的乐观并发版本（从 0 开始的非负整数）：导出时始终带当前值；导入/规范化时保留合法非负整数，缺失、非整数或负数回退为 `0`（不会因此跳过条目）；旧 v1/RS 包没有该字段时同样按 0 处理。库包为 `{format:'dsh-crew.library/2',schemaVersion:2,exportedAt,source,note,employees:[…上述 employee…]}`，每个 employee 同样包含 `memoryVersion`。
 
 ### 3.2 字段语义与限制
 
@@ -70,6 +71,7 @@
 | `memoryCapacity` | 整数 100–200000；缺省/非法取 4000（导入解析用默认值；后续编辑校验严格） |
 | 导入时记忆 > 容量 | **自动把容量提高到实际字符数**（≤200000）并写 warning，**不截断**；>200000 字符该条跳过 `memory_too_long:<n>` |
 | `memoryUpdatedAt` | 数字时间戳；有效历史值在导出、规范化、Host 导入、客户端回导中**原样保留**；缺失才用导入时间（非法类型在 v2 报 `invalid_memory_updated_at_type`）；普通岗位编辑不改变该时间戳，仅记忆文本实际变化时更新 |
+| `memoryVersion` | 非负整数（>=0）；导出白名单包含当前值，导入/规范化保留合法值，缺失/非法/负数回退 `0`（不报 skipped）。用于记忆写入并发控制：`employee.memory.set` 可带 `expectedMemoryVersion` 校验，每次记忆实际变更（含 append 合并）使 `memoryVersion + 1`，普通岗位/非记忆字段编辑不变；旧 v1/RS 导入初始为 0。示例见 §3.1 |
 | `handle` | RS profile slug 或导入保留的来源标识；≤64 字符 |
 | `importedFrom` | `{kind, profile?, importedAt}`；RS 为 `{kind:'ravendell-studio',profile,importedAt}`；导出保留以保持溯源 |
 
@@ -222,7 +224,7 @@ format: ravendell-studio.employees/1 · employees: 4/4
   4. CLI 读取器与脚本安全：临时 RS 目录含 `SECRET_CONFIG/SECRET_AUTH/SECRET_ENV/SECRET_USER_PROFILE/SECRET_SKILL_BODY` 与系统 `default/SOUL.md`；`--out` bundle 与 stdout 不含任何 secret、不含系统员工、名称元数据正确；合成夹具可读；
   5. Host `library.import` + `MemoryStore`：导入后员工字段/容量/来源正确、记忆文件物化、重复导入自动重命名。
 - 合成夹具：`fixtures/rs-legacy-sample/`（`digital-employees.json` + `employees/sample-rs/{SOUL.md,MEMORY.md}`，无真实个人数据）。
-- **审查修复回归（2026-12-20）**：当前 `npm test` **90/90**；其中 `tests/review-batch1.test.mjs` 验证 R01 dry-run 零文件/零请求与 R11（第二轮已加 v2 外部注册表/伪造 marker/.dev junction 负控）；`tests/review-batch5.test.mjs` 验证 R21（未知版本/缺字段/类型错/旧 v1 数组/RS 顶层坏字段）、R26（历史时间戳回导/普通编辑保留）；`tests/review-batch3.test.mjs` 验证记忆并发/冻结时钟乐观版本/恢复时间戳。v2 包新增可选的 `memoryVersion`（非负整数，用于乐观并发版本；历史包缺失按 0 处理）。浏览器 R22：2,161,273 字节的 4×180,000 汉字 v2 包通过真实 UI→Host 导入且正文逐字一致，4,802,397 字节包在提交前被 4MB 提示拦截（0 请求/0 状态变化）。详见 `E:\agentool\dsh-crew-E7-Fix-Report.md` 与第二轮复核修复记录。
+- **审查修复回归（2026-12-20）**：当时 `npm test` **90/90**（历史基线；当前 101/101，见 DEVELOPMENT §5/§13）；其中 `tests/review-batch1.test.mjs` 验证 R01 dry-run 零文件/零请求与 R11（第二轮已加 v2 外部注册表/伪造 marker/.dev junction 负控）；`tests/review-batch5.test.mjs` 验证 R21（未知版本/缺字段/类型错/旧 v1 数组/RS 顶层坏字段）、R26（历史时间戳回导/普通编辑保留）；`tests/review-batch3.test.mjs` 验证记忆并发/冻结时钟乐观版本/恢复时间戳。v2 包新增可选的 `memoryVersion`（非负整数，用于乐观并发版本；历史包缺失按 0 处理）。浏览器 R22：2,161,273 字节的 4×180,000 汉字 v2 包通过真实 UI→Host 导入且正文逐字一致，4,802,397 字节包在提交前被 4MB 提示拦截（0 请求/0 状态变化）。详见 `E:\agentool\dsh-crew-E7-Fix-Report.md` 与第二轮复核修复记录。
 - 隔离 12748 实测（本次开发）：
   - CLI `--input fixtures/rs-legacy-sample --api ...` 导入 1 人（旧同事·样本，60/4000，无头像，模型空）；
   - CLI `--input .dev/seed/employees --api ...` 导入 RS 拷贝 4 人（eula 2103/4000、paimon 763/4000、silverwolf 1639/4000、vivian 0/4000，均有头像，模型空，记忆文件均生成）；总员工 9；

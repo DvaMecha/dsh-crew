@@ -44,6 +44,8 @@
     "stage": "node scripts/stage-app.mjs --out-dir .dev/e1-app",
     "test": "node --test tests/*.test.mjs",
     "dev": "pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/dev-instance.ps1",
-    "import-rs": "node scripts/import-rs.mjs"
+    "import-rs": "node scripts/import-rs.mjs",
+    "backup": "node scripts/data-backup.mjs",
+    "reset-dev": "node scripts/reset-dev-data.mjs"
   }
 }

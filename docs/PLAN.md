@@ -111,7 +111,7 @@ DSH 原生的「一人公司」插件：全局员工库 + 临时群聊小组 + �
   - 12748 实测：CLI 导入合成夹具 1 人（旧同事·样本 60/4000、无头像、模型空）；CLI 导入 `.dev/seed/employees` RS 拷贝 4 人（eula 2103/4000、paimon 763/4000、silverwolf 1639/4000、vivian 0/4000，均有头像、记忆文件均物化），共 9 员工；Edge UI 验证员工库显示 9 人/6 离线、RS eula 卡片 `2103/4000 字符`；「导出全部」得 `dsh-crew.library/2`（9 人、约 1.95MB、无 id/session/secret 字段，含记忆/头像/容量/importedFrom）；将导出包经 UI 导入后重命名新增 9 人→18 人、18 个记忆文件；0 console errors。
   - 说明/边界：`.dev/seed/employees` 拷贝当前不含 `digital-employees.json`，故显示名/岗位回退为 slug/「旧员工（RS）」；真实 RS home 有该文件时会自动映射。真实旧数据的正式导入、头像压缩、RS 技能/USER.md 迁移未做（需单独确认/后续）；不把真实数据或凭据写入仓库 tracked 文件/日常 12740。
   - 开发文档：`docs/DEVELOPMENT.md`（架构/数据/API/DSH 集成/测试地图/已知限制/审查清单/里程碑索引）与 `docs/E7-IMPORT-EXPORT.md`（v2 格式、字段规则、RS 映射、CLI、安全不变量、实测证据）。
-- [ ] **E8 真项目试用与加固**：在真实项目 dogfood；修体验问题；备份/恢复与升级说明；验收后经你同意再安装进日常 `desktop` profile。
+- [x] **E8 真项目试用与加固（2026-12-20 开发阶段完成；正式安装待验收后单独授权）**：新增 `scripts/data-backup.mjs`（备份/校验/恢复/状态，SHA-256 清单；restore --yes 保留旧数据）、`scripts/reset-dev-data.mjs`（仅 .dev，保留 profiles/凭据/备份，拒绝 junction/外部路径）；新增 `project.register` + `state.projects` + 项目页「添加工作区」（真实目录校验、重复合并、旧状态补 []、未登记路径仍 403）；左栏「项目群聊」样式对齐原生工作区（14px/32px/12px、仅 folder/chat 图标区分）。`npm test` **94/94**。隔离 dogfood（`.dev/e8-app`/`.dev/e8-home`/`crew-e8`/12750）用真实项目副本 `crew-dogfood`：UI 添加→初始化 `.project`→建群 `E8 真项目小组`→真实 DSH Agent 单轮回复确认项目名/联调连通（非 demo，约 3s）；发现并修复 Windows 反斜杠导致 project.id 截断的缺陷（`proj-crew-dogfood`）；备份校验 6 文件/63,532 字节。详见 `docs/E8-RUNBOOK.md`。未安装进日常 desktop profile；真实模型完整工具/HITL/停止/重置冒烟等保留在下方待办。
 - [x] **E7 代码审查修复（2026-12-20）**：按独立审查报告 `E:\agentool\dsh-crew-E7-Code-Review.md` 分 5 批修复全部 **27/27** 项（R01–R27）；随后按复核报告 `E:\agentool\dsh-crew-E7-Fix-Verification.md` 补修全部 9 项边界（R11 stage-app v2 外部注册表+精确清单+物理 .dev 校验、R02 显式 ID 规范化+跨进程文件锁+创建回滚、R03 协调器缺失 fail-closed、R04 A→B→A 保存代次 token、R05 memoryVersion+逻辑单调时间戳冻结时钟、R08 旧无 workspaceKey 绑定保守新建+可见迁移说明、R09 未知 Host 活动轮询+状态提示、R18 旧低 rev idle 不停止轮询、R24 保存期间新修改保留+任务/员工超时对账）。`npm test` **90/90 通过**；隔离 Edge 浏览器复核脚本 `review-recheck-r04/r09/r18/r24.mjs` 全过；完整记录 `E:\agentool\dsh-crew-E7-Fix-Report.md` 与 `docs/DEVELOPMENT.md §10.1`；新验收预览 `.dev/review2-app` / `.dev/review2-home` / `crew-review2`（12749）。尚未做真实付费模型冒烟与人工验收签字。
 
 ## 6. 测试与安全策略
@@ -121,3 +121,11 @@ DSH 原生的「一人公司」插件：全局员工库 + 临时群聊小组 + �
 3. **真实执行联调仍在隔离实例。** E3/E4 的真实模型测试在独立 `DSH_HOME`/profile/端口中进行（`crew-e3`，12744）；开发实例使用本机已配置的模型路由（凭据只在被 `.gitignore` 忽略的 `.dev/e3-home/` 中，不进仓库）；不对日常 12740 实例的会话、插件、配置做修改。
 4. **自动化 + 人工验收**：领域逻辑单测；组内路由/提示装配/存储恢复测试；必要时用真实浏览器走 UI；每个里程碑给你一份可点的开发实例地址和验收清单。
 5. **正式安装是单独的一步。** 先备份 `C:\Users\Rolland\.dsh\profiles\desktop`；安装后通过插件管理禁用/卸载回滚；Host 插件初始化全部放在 Cordis 生命周期与错误兜底里，存储/RPC 异常不阻断 DSH 启动；提供一键重置开发数据脚本。
+
+- [x] **左侧工作区「团队项目」入口与群聊 UI（2026-12-20 迭代完成）**：`src/client/sidebar.js` 独立分区「团队项目」使用 DSH 原生 folder-open/close（蓝）与 users（绿）图标、12px 树缩进、悬停箭头+菜单/新建按钮、折叠、重命名/在文件夹显示/项目资料库、目录选择器新建项目；群聊 UI 参考 Ravendell Studio（成员栏、马卡龙图标色、DSH 登录头像、添加/移出成员）。现行契约见 `docs/DEVELOPMENT.md §11.1/§11.2/§13`（§11 第一版仅为演进历史）。
+- **发布前收口状态（2026-12-20 更新；证据见 `docs/DEVELOPMENT.md §13`）**：
+  - [x] 真实模型完整链路（原待办 1）：**用户已验证群聊真实调用 Godot 并生成了可用 demo**（用户通知；非自动化测试范围）。
+  - [ ] 独立代码复核（原待办 2）：**用户将稍后复核代码**；尚未由独立复核者重跑 `.dev/test-tools` 中的 Edge 浏览器辅助脚本。
+  - [x] 两个独立 Host 并发写同一 `state.json`（原待办 3）：已补跨进程状态锁 + 锁内重读最新状态 + snapshot 刷新；`tests/concurrency.test.mjs` 4 项（两个独立进程、双 HTTP Host、15.8s 慢写入不抢占、token 释放不删新锁）与 `tests/e8.test.mjs` 7 项（含并发备份、失败清理、outDir 源内/junction 拒绝）通过；`npm test` **101/101**。
+  - [x] 发布前文档统一（原待办 4）：`docs/DEVELOPMENT.md` 现行口径/历史基线标注/§3.2 并发契约/§7 模型刷新/§11 历史声明/§13 收口；`docs/E7-IMPORT-EXPORT.md` 单员工示例与字段表补 `memoryVersion` 语义和示例。
+  - [ ] 正式安装到日常 `desktop` profile 并验证备份/禁用/卸载回滚（原待办 5）：按用户安排在其复核代码后执行；当前未做、未动日常 12740。

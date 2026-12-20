@@ -2,7 +2,7 @@
 
 DeepSeek Harness（DSH）原生的「一人公司」插件：**员工库 + 临时群聊小组 + 项目知识（`.project/`）**。
 
-> 当前版本 `0.1.0`：**UI + E1 Host 持久化 + E2 项目知识协议 + E3 真实员工执行 + E4 群聊编排 + E5 员工长期记忆文件 + E6 自动接棒/上下文压缩/用量统计 + E6.5 人工询问与权限请求 + E7 导入导出与 RS 旧员工适配 + E7 代码审查修复（27/27 项 + 复核报告 9 项边界补修，90/90 测试）**。界面在真实 DSH Client 中运行；员工、群聊、消息、任务卡由 Host 持久化到 `DSH_HOME/dsh-crew/state.json`；`Projects` 真实读写群聊绑定项目的 `.project/`（演示工作区在隔离的 `$DSH_HOME/crew-workspaces/` 下）。E3/E4 起，员工回复由**独立的真实 DSH Agent**生成：每位员工按自己的模型绑定调用 DSH 当前模型目录里的真实模型，带自己的人设、技能包作用域、DSH Session 持久化与 Crew 工具。E5 起员工长期记忆是一份**容量受限的单文件文本**（默认 4000 字符，员工通过工具自己维护），不再是条目列表。E6 起员工最终回复里的 @同事 会自动触发下一位员工（有轮数/深度/防循环上限，可在群设置开关），并提供房间上下文自动压缩与用量统计。E6.5 起 AI 的询问与权限请求统一走 DSH 原生询问/审批通道，在群聊里以卡片等待你回答或允许一次，等待时长与超时策略可配置、权限策略与 DSH 的权限预设一致。E7 起员工包/员工库导出为 v2 格式并兼容导入 v1 与 Ravendell Studio 旧员工快照（白名单适配，不迁移凭据/配置/用户画像）。E7 后按独立代码审查报告逐一修复 R01–R27（数据覆盖/跨项目错写/并发记忆/恢复清理/重置回写/接棒并发/权限初始化/导入校验/草稿丢失等），并按独立复核报告补修 9 项边界（R11/R02/R03/R04/R05/R08/R09/R18/R24）；修复报告见 `E:\agentool\dsh-crew-E7-Fix-Report.md`，契约变更见 [docs/DEVELOPMENT.md §10/§10.1](docs/DEVELOPMENT.md)。
+> 当前版本 `0.1.0`：**UI + E1 Host 持久化 + E2 项目知识协议 + E3 真实员工执行 + E4 群聊编排 + E5 员工长期记忆文件 + E6 自动接棒/上下文压缩/用量统计 + E6.5 人工询问与权限请求 + E7 导入导出与 RS 旧员工适配 + E7 代码审查修复（27/27 项 + 复核报告 9 项边界补修）+ E8 真项目试用与加固（备份/恢复/升级、项目接入、真实项目副本 dogfood）+ 左侧工作区「团队项目」入口（原生风格图标/折叠/菜单/操作；目录选择器新建项目）+ Ravendell Studio 风格群聊 UI（成员头像栏、DSH 登录头像、马卡龙图标色、成员栏添加/移出成员），101/101 测试**。界面在真实 DSH Client 中运行；员工、群聊、消息、任务卡由 Host 持久化到 `DSH_HOME/dsh-crew/state.json`；`Projects` 真实读写群聊绑定项目的 `.project/`（演示工作区在隔离的 `$DSH_HOME/crew-workspaces/` 下）。E3/E4 起，员工回复由**独立的真实 DSH Agent**生成：每位员工按自己的模型绑定调用 DSH 当前模型目录里的真实模型，带自己的人设、技能包作用域、DSH Session 持久化与 Crew 工具。E5 起员工长期记忆是一份**容量受限的单文件文本**（默认 4000 字符，员工通过工具自己维护），不再是条目列表。E6 起员工最终回复里的 @同事 会自动触发下一位员工（有轮数/深度/防循环上限，可在群设置开关），并提供房间上下文自动压缩与用量统计。E6.5 起 AI 的询问与权限请求统一走 DSH 原生询问/审批通道，在群聊里以卡片等待你回答或允许一次，等待时长与超时策略可配置、权限策略与 DSH 的权限预设一致。E7 起员工包/员工库导出为 v2 格式并兼容导入 v1 与 Ravendell Studio 旧员工快照（白名单适配，不迁移凭据/配置/用户画像）。E7 后按独立代码审查报告逐一修复 R01–R27（数据覆盖/跨项目错写/并发记忆/恢复清理/重置回写/接棒并发/权限初始化/导入校验/草稿丢失等），并按独立复核报告补修 9 项边界（R11/R02/R03/R04/R05/R08/R09/R18/R24）；另新增 DSH 左侧工作区「项目群聊」入口（[docs/DEVELOPMENT.md §11](docs/DEVELOPMENT.md)）；E8 新增备份/校验/恢复/状态脚本、隔离开发数据重置脚本、项目页「添加工作区」接入真实项目，并完成真实项目副本+真实模型 dogfood（[docs/E8-RUNBOOK.md](docs/E8-RUNBOOK.md)）；修复报告见 `E:\agentool\dsh-crew-E7-Fix-Report.md`，契约变更见 [docs/DEVELOPMENT.md §10/§10.1](docs/DEVELOPMENT.md)。
 
 **开发文档 / 代码审查入口**：[docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)（架构、状态/API/DSH 集成约定、测试地图、已知限制、审查清单）与 [docs/E7-IMPORT-EXPORT.md](docs/E7-IMPORT-EXPORT.md)（v2 格式、RS 映射规则、CLI 与安全不变量）。
 
@@ -113,7 +113,9 @@ dsh web: http://127.0.0.1:12741/?token=...
 
 ```powershell
 npm run build      # 生成 src/client/avatars.generated.js（首次需要）+ lib/client.js
-npm test           # 包清单/补丁/构建一致性/主题 token/夹具 + Host 领域/存储 + E2–E7 测试 + 代码审查修复与复核回归（90 项）
+npm run backup -- backup --home .dev/e8-home --label before-upgrade  # E8 备份（list/verify/restore/status 见 docs/E8-RUNBOOK.md）
+npm run reset-dev -- --home .dev/e8-home --dry-run   # E8 仅 .dev 隔离数据重置预览（--yes 才删除；保留 profiles/凭据/备份）
+npm test           # 包清单/补丁/构建一致性/主题 token/夹具 + Host 领域/存储 + E2–E8 测试 + 审查修复与复核回归（101 项）
 ```
 
 `npm run build` 执行 `node scripts/build.mjs`：把 `src/host/` 下的 Host ESM 模块（`index.js / domain.js / store.js / seed.js / catalog.js / project-format.js / project.js / workspaces.js / demo-workspaces.js / skills.js / memory.js / handoff.js / context.js / hitl.js / employee-format.js / crew-agents.js`）复制到 `lib/`，并把 `src/client/` 下的 `styles.js / api.js / core.js / rooms.js / people.js / projects.js / projects-host.js / usage.js / index.js` 与生成的 `avatars.generated.js` 串成 DSH Client 模块加载器格式（`window.__ModuleLoader__.load({ id: 'dsh-crew', factory ... })`），无额外打包依赖。
@@ -159,9 +161,12 @@ docs/PLAN.md            需求口径、决策与阶段任务列表
 docs/DETAIL.md          插件详情页文档
 docs/DEVELOPMENT.md     架构、API/数据/DSH 集成约定、测试地图、已知限制、代码审查清单
 docs/E7-IMPORT-EXPORT.md  E7 v2 包格式/RS 映射/CLI/安全不变量
+docs/E8-RUNBOOK.md       E8 备份/恢复/升级/开发数据重置/真项目接入与 dogfood 记录
 scripts/dev-instance.ps1 隔离开发实例启动脚本
 scripts/import-rs.mjs    E7 RS 旧员工快照白名单读取/预览/转 bundle/导入 Host
-tests/                  结构检查 + Host 领域/存储 + E2 项目知识/安全/结构化操作 + E3/E4 编排测试 + E5 记忆容量/文件/隔离/迁移测试 + E6 自动接棒/压缩/用量测试 + E6.5 HITL/权限/超时测试 + E7 导入导出/RS 适配/CLI 安全测试 + 审查修复回归 review-batch1..5 与复核边界场景（node --test，90 项）
+scripts/data-backup.mjs  E8 备份/校验/恢复/状态（带 SHA-256 清单的目录快照）
+scripts/reset-dev-data.mjs E8 仅限 .dev 的隔离数据一键重置（保留 profiles/凭据/备份）
+tests/                  结构检查 + Host 领域/存储 + E2 项目知识/安全/结构化操作 + E3/E4 编排测试 + E5 记忆容量/文件/隔离/迁移测试 + E6 自动接棒/压缩/用量测试 + E6.5 HITL/权限/超时测试 + E7 导入导出/RS 适配/CLI 安全测试 + 审查修复/复核回归 review-batch1..5 与 E8 备份/重置/项目接入测试（node --test，101 项）
 ```
 
 ## 数据与隐私（原型阶段）
@@ -169,8 +174,8 @@ tests/                  结构检查 + Host 领域/存储 + E2 项目知识/安�
 - 演示数据：Host 模式下在隔离开发实例的 `$DSH_HOME/dsh-crew/state.json`；员工长期记忆文件在 `$DSH_HOME/dsh-crew/memories/<employeeId>.md`；项目知识文件在 `$DSH_HOME/crew-workspaces/<项目>/.project/`（开发实例都位于 `dsh-crew/.dev/<home>/` 下）；回退演示模式下在浏览器本地。4 位演示员工（优菈、银狼、派蒙、薇薇安）的人设/记忆仅为精简演示内容，头像为 RS 测试头像压缩副本。**不会读写 D:\workspaces 等真实项目目录。**
 - `fixtures/` 与 `src/` 中**不包含**任何 API 密钥、会话日志、项目知识或 RS 原始记忆全文；原始参考副本只放在被 `.gitignore` 忽略的 `.dev/seed/`。
 - E3/E4 真实模式下，员工回复/工具调用由真实 DSH Agent 调用员工绑定模型生成；模型/工具/会话绑定数据在隔离 `$DSH_HOME/dsh-crew/` 下（12744 预览用 `.dev/e3-home`，整个 `.dev/` 被 `.gitignore` 忽略）。E1 回退模式的演示回复仍由脚本生成。向模型发出的内容包括：该员工人设、已分配技能、房间规则/成员、房间增量消息、项目摘要，以及模型调用工具时的参数；不会把密钥发送给模型。
-- 模型调用会消耗你在本机 DSH 中配置的模型额度（真实测试轮次均有记录），可在不使用最新预览时停止对应后台实例；不影响日常 12740。最新复核修复验收预览在 **12749**（`.dev/review2-app`、`.dev/review2-home` / `crew-review2`，日志 `.dev/logs/review2-instance.out.log`；旧 `.dev/review-app` 为上一轮 v1 marker 产物，不被新版脚本自动替换）；审查修复只使用隔离 `.dev`，未触碰真实 RS 数据和日常实例。
+- 模型调用会消耗你在本机 DSH 中配置的模型额度（真实测试轮次均有记录），可在不使用最新预览时停止对应后台实例；不影响日常 12740。当前干净验收预览在 **12749**（`.dev/review2-app` / `.dev/review2-home` / `crew-review2`，日志 `.dev/logs/review2-instance.out.log`，已重置种子并含「团队项目」侧栏）；E8 真项目 dogfood 预览在 **12750**（`.dev/e8-app` / `.dev/e8-home` / `crew-e8`，日志 `.dev/logs/e8-instance.out.log`，保留真实项目副本对话与已校验备份）。审查修复与 E8 只使用隔离 `.dev`，未触碰真实 RS 数据、真实用户项目和日常 12740。
 
 ## 下一步（非本阶段）
 
-E1 至 E7 均已完成，E7 代码审查 27 项问题及复核报告指出的 9 项边界均已修复并形成报告，等待验收。下一步 E8 真项目试用与安装（真实 RS 旧数据的正式导入需单独确认）。详见 [docs/PLAN.md](docs/PLAN.md) 与 `E:\agentool\dsh-crew-E7-Fix-Report.md`。
+E1 至 E8 开发阶段均已完成：E7 代码审查 27 项及复核报告 9 项边界全部修复；E8 完成备份/恢复/升级/重置脚本、项目工作区接入与真实项目副本 dogfood；左侧工作区新增原生风格「团队项目」入口与目录选择器，群聊 UI 参考 Ravendell Studio（成员栏、DSH 登录头像、马卡龙图标色）。用户已确认群聊真实调用 Godot 生成可用 demo，并将复核代码后执行正式安装与回滚验证；双 Host 并发写 state.json 已验证（`tests/concurrency.test.mjs`，`npm test` 101/101；代码审查复审的慢写入锁所有权、备份并发清理与 outDir 源内拒绝修复及回归均已补齐），发布前文档与 `memoryVersion` 示例已统一。当前仍未安装进日常 `desktop` profile，未触碰日常 12740。详见 [docs/PLAN.md](docs/PLAN.md)、[docs/E8-RUNBOOK.md](docs/E8-RUNBOOK.md) 与 `E:\agentool\dsh-crew-E7-Fix-Report.md`。

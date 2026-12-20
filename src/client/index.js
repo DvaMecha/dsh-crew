@@ -14,6 +14,9 @@ function App({ mode = 'demo', initialState = null, initialRev = 0, capabilities 
   const [toasts, setToasts] = useState([]);
   const [resetOpen, setResetOpen] = useState(false);
   const [traceModal, setTraceModal] = useState({ open: false, sessionId: '', trace: null, loading: false, error: '' });
+  const [projectFocus, setProjectFocus] = useState({ path: '', seq: 0 });
+  const [composeRequest, setComposeRequest] = useState(null);
+  const [accountProfile, setAccountProfile] = useState(() => ({ avatarUrl: '', name: '' }));
   const [projectApi, setProjectApi] = useState(() => isHost ? { available: false, list: [] } : { available: false, list: DEMO_PROJECTS });
   const timersRef = useRef(new Set());
   const toastTimersRef = useRef(new Set());
@@ -24,6 +27,32 @@ function App({ mode = 'demo', initialState = null, initialRev = 0, capabilities 
   const pollAttemptRef = useRef(0);
   const pollNowRef = useRef(null);
   const [pollIssue, setPollIssue] = useState('');
+
+  // Use the DSH signed-in account picture/name for the user's chat messages
+  // and member rail. accountUi updates asynchronously after login/profile load,
+  // so poll gently (and on window focus) until it settles.
+  useEffect(() => {
+    let stopped = false;
+    const sync = () => {
+      if (stopped) return;
+      try {
+        const snap = getDshAccountSnapshot();
+        const av = snap && snap.avatar;
+        const prof = snap && snap.details && snap.details.profile;
+        const ready = prof && prof.status === 'ready' && prof.value;
+        const url = av && av.status === 'ready' && av.url ? av.url : '';
+        const name = ready ? String(prof.value.name || prof.value.contact || '') : '';
+        if (url !== DSH_USER_PROFILE.avatarUrl || name !== DSH_USER_PROFILE.name) {
+          DSH_USER_PROFILE = { avatarUrl: url, name };
+          setAccountProfile(DSH_USER_PROFILE);
+        }
+      } catch (e) { /* account unavailable: fall back to 你/首字 */ }
+    };
+    sync();
+    const timer = window.setInterval(sync, 500);
+    window.addEventListener('focus', sync);
+    return () => { stopped = true; window.clearInterval(timer); window.removeEventListener('focus', sync); };
+  }, []);
 
   const applyHostResult = useCallback(res => {
     if (!res) return false;
@@ -145,6 +174,79 @@ function App({ mode = 'demo', initialState = null, initialRev = 0, capabilities 
     }, 2800);
     toastTimersRef.current.add(timer);
   }, []);
+
+  // Sidebar project group-chat rows dispatch `crew-open-room`; Host mode also
+  // selects the room authoritatively via room.select (which sets activeView).
+  // A pending id is consumed when the Crew panel mounts for the first time.
+  const sidebarRoomOpenerRef = useRef(null);
+  sidebarRoomOpenerRef.current = roomId => {
+    const id = String(roomId || '');
+    if (!id || !Array.isArray(state.rooms) || !state.rooms.some(r => r.id === id)) return;
+    if (isHost) {
+      hostCommand('room.select', { roomId: id })
+        .then(res => { applyHostResult(res); })
+        .catch(e => notify((e && e.message) || '打开群聊失败', 'error'));
+    } else {
+      setState(prev => ({ ...prev, activeRoomId: id, activeView: 'rooms' }));
+    }
+  };
+  useEffect(() => {
+    const onOpenRoom = event => {
+      const id = event && event.detail && event.detail.roomId;
+      if (id && sidebarRoomOpenerRef.current) sidebarRoomOpenerRef.current(id);
+    };
+    const onOpenProject = event => {
+      const path = String(event && event.detail && event.detail.workspacePath || '');
+      if (!path) return;
+      setProjectFocus({ path, seq: Date.now() });
+      if (isHost) {
+        hostCommand('view.set', { view: 'projects' }).then(res => { applyHostResult(res); }).catch(() => { setState(prev => ({ ...prev, activeView: 'projects' })); });
+      } else {
+        setState(prev => ({ ...prev, activeView: 'projects' }));
+      }
+    };
+    const onNewRoom = event => {
+      const path = String(event && event.detail && event.detail.workspacePath || '');
+      if (!path) return;
+      setComposeRequest({ path, seq: Date.now() });
+      if (isHost) {
+        hostCommand('view.set', { view: 'rooms' }).then(res => { applyHostResult(res); }).catch(() => { setState(prev => ({ ...prev, activeView: 'rooms' })); });
+      } else {
+        setState(prev => ({ ...prev, activeView: 'rooms' }));
+      }
+    };
+    window.addEventListener('crew-open-room', onOpenRoom);
+    window.addEventListener('crew-open-project', onOpenProject);
+    window.addEventListener('crew-new-room', onNewRoom);
+    if (crewPendingRoomOpen) {
+      const id = crewPendingRoomOpen;
+      crewPendingRoomOpen = null;
+      onOpenRoom({ detail: { roomId: id } });
+    }
+    if (crewPendingProjectOpen) {
+      const path = crewPendingProjectOpen;
+      crewPendingProjectOpen = null;
+      onOpenProject({ detail: { workspacePath: path } });
+    }
+    if (crewPendingNewRoom) {
+      const path = crewPendingNewRoom;
+      crewPendingNewRoom = null;
+      onNewRoom({ detail: { workspacePath: path } });
+    }
+    return () => {
+      window.removeEventListener('crew-open-room', onOpenRoom);
+      window.removeEventListener('crew-open-project', onOpenProject);
+      window.removeEventListener('crew-new-room', onNewRoom);
+    };
+  }, [isHost, applyHostResult]);
+  useEffect(() => {
+    const onNotify = event => {
+      const detail = event && event.detail;
+      if (detail && detail.message) notify(detail.message, detail.tone || 'info');
+    };
+    window.addEventListener('crew-notify', onNotify);
+    return () => window.removeEventListener('crew-notify', onNotify);
+  }, [notify]);
 
   const openTrace = useCallback(async sessionId => {
     const sid = String(sessionId || '');
@@ -871,7 +973,7 @@ function App({ mode = 'demo', initialState = null, initialRev = 0, capabilities 
           projectsReady: !isHost || projectApi.available,
           onCancelRoom: cancelRoom, canCancel: realAgents, onOpenTrace: openTrace,
           executionMode: isHost ? executionMode : 'demo', scriptedReplies: isHost ? scriptedReplies : true,
-          pendingRequests, onAnswerHitl: answerHitl,
+    pendingRequests, onAnswerHitl: answerHitl, composeRequest,
         })
         : view === 'employees'
   ? h(EmployeesView, {
@@ -884,7 +986,7 @@ function App({ mode = 'demo', initialState = null, initialRev = 0, capabilities 
           : view === 'usage'
             ? h(UsageView, { state })
             : (isHost && projectApi.available)
-              ? h(HostProjectsView, { state, projects: projectApi.list, onProjectsChanged: refreshProjects, notify })
+  ? h(HostProjectsView, { state, projects: projectApi.list, onProjectsChanged: refreshProjects, notify, focusPath: projectFocus.path, focusSeq: projectFocus.seq })
               : h(ProjectsView, { state }),
     ),
     h('div', { className: 'crew-toasts', 'aria-live': 'polite' },
@@ -1069,9 +1171,17 @@ function CrewSidebarIcon({ size = 16 } = {}) {
 }
 
 module.exports = {
-  inject: ['slots'],
+  inject: ['slots', 'layout', 'uiWorkspace', 'accountUi'],
   apply(ctx) {
     ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: 'crew' }, CrewPanel));
     ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({ name: 'sidebar.panellist', id: 'crew', order: 15, label: 'Crew' }, CrewSidebarIcon));
+    try {
+      setCrewUiContext(ctx);
+      const disposeSidebar = initCrewSidebar(ctx);
+      if (typeof ctx.effect === 'function') ctx.effect(() => disposeSidebar, 'dsh-crew: sidebar project chats');
+      else window.addEventListener('beforeunload', disposeSidebar, { once: true });
+    } catch (e) {
+      try { console.warn('[dsh-crew] sidebar project chats init failed', e); } catch (e2) { /* ignore */ }
+    }
   },
 };

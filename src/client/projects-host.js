@@ -5,7 +5,7 @@ function normalizePathKey(p) {
   return String(p || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
 }
 
-function HostProjectsView({ state, projects, onProjectsChanged, notify }) {
+function HostProjectsView({ state, projects, onProjectsChanged, notify, focusPath = '', focusSeq = 0 }) {
   const list = Array.isArray(projects) ? projects : [];
   const initialWorkspace = list[0] ? list[0].workspacePath : '';
   const [selectedPath, setSelectedPath] = useState(initialWorkspace);
@@ -28,6 +28,8 @@ function HostProjectsView({ state, projects, onProjectsChanged, notify }) {
   const [modalDraft, setModalDraft] = useState({});
   const [modalError, setModalError] = useState('');
   const [modalBusy, setModalBusy] = useState(false);
+  const [addProjectError, setAddProjectError] = useState('');
+  const [addProjectBusy, setAddProjectBusy] = useState(false);
   const saving = Boolean(savingKey && fileData && savingKey.workspace === selectedPath && savingKey.file === fileData.path);
 
   useEffect(() => {
@@ -111,6 +113,9 @@ function HostProjectsView({ state, projects, onProjectsChanged, notify }) {
     setFileData(null); setFilePath(''); setDraft(''); setFileError(''); setFileLoading(false);
     setEditing(false); setSavingKey(null); setModal(null); setModalBusy(false); setModalError('');
   };
+  useEffect(() => {
+    if (focusPath && focusSeq) selectProject(focusPath);
+  }, [focusSeq]);
   const selectFile = path => {
     if (!path || !selectedPath) return;
     if (path === activeRef.current.file && fileData && fileData.workspace === selectedPath && fileData.path === path) return;
@@ -233,20 +238,41 @@ function HostProjectsView({ state, projects, onProjectsChanged, notify }) {
   const editable = currentFileData && !isSummary;
   const decisions = overview && overview.items ? (overview.items.decisions || []) : [];
 
+  const chooseProjectDirectory = async () => {
+    if (addProjectBusy) return;
+    setAddProjectBusy(true); setAddProjectError('');
+    try {
+      // Same official DSH directory picker as native "add workspace" and the
+      // sidebar 团队项目 + button; no manual path entry.
+      const picked = await pickCrewProjectDirectory();
+      if (!picked) return;
+      const res = await hostProjectCommand('project.register', { path: picked });
+      const added = res.result && res.result.project;
+      if (!added || !added.workspacePath) throw new Error('Host 未返回已添加的项目工作区');
+      notify(res.result && res.result.created === false ? `已打开已有项目工作区「${added.name || added.workspacePath}」` : `已添加项目工作区「${added.name || added.workspacePath}」`, 'success');
+      selectProject(added.workspacePath);
+      refreshList();
+    } catch (e) {
+      setAddProjectError((e && e.message) || '添加项目工作区失败');
+    } finally { setAddProjectBusy(false); }
+  };
+
   return h('div', { className: 'crew-view' },
     h('div', { className: 'crew-view-head' },
       h('div', null,
         h('div', { className: 'crew-view-title' }, '项目'),
-        h('div', { className: 'crew-view-sub' }, '项目知识真实读写：只操作群聊绑定的项目工作区下的 .project/ 目录。编辑规则见 .project/README.md；SUMMARY.md 由工具生成、不可手改；决策正文只追加。演示工作区位于隔离 DSH 的 crew-workspaces 下，不会触碰真实项目目录。'),
+      h('div', { className: 'crew-view-sub' }, '项目知识真实读写：只操作已登记项目工作区（通过目录选择器显式添加或群聊绑定）下的 .project/ 目录。编辑规则见 .project/README.md；SUMMARY.md 由工具生成、不可手改；决策正文只追加。演示工作区位于隔离 DSH 的 crew-workspaces 下；真实项目目录只有在你通过目录选择器明确选取后才会被访问。'),
       ),
     ),
     h('div', { className: 'crew-projects' },
       h('aside', { className: 'crew-project-list' },
-        h('div', { className: 'crew-pane-head', style: { padding: '8px 6px 6px' } },
+        h('div', { className: 'crew-row-between', style: { padding: '8px 6px 6px', gap: '6px' } },
           h('div', { className: 'crew-pane-title' }, `项目工作区 · ${list.length}`),
+          h('button', { type: 'button', className: 'crew-btn crew-btn-sm', onClick: chooseProjectDirectory, disabled: addProjectBusy, title: '选择本机已有项目目录并添加为团队项目' }, h(Icon, { name: 'plus', size: 12 }), addProjectBusy ? '选择中…' : '添加工作区'),
         ),
+        addProjectError ? h('div', { className: 'crew-helper', style: { color: 'var(--dsw-alias-state-error-primary)', margin: '0 8px 6px' } }, addProjectError) : null,
         list.length === 0
-          ? h(EmptyState, { icon: 'folder', title: '还没有项目工作区' }, '创建一个群聊并绑定工作区后，这里会出现它的 .project/ 知识。')
+          ? h(EmptyState, { icon: 'folder', title: '还没有项目工作区' }, '点击「添加工作区」通过目录选择器选取本机已有项目目录，或在新建群聊时绑定工作区；这里会出现它的 .project/ 知识。')
           : list.map(p => h('button', {
             key: p.workspacePath, type: 'button', className: 'crew-project-item' + (p.workspacePath === selectedPath ? ' active' : ''),
             onClick: () => selectProject(p.workspacePath),

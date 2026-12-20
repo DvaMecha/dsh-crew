@@ -2,6 +2,7 @@
 // HTTP routes under /dsh-crew/api/*. Optional webServer injection keeps the
 // bundle inert in profiles without a Web server; apply() never throws.
 import { homedir } from 'node:os'
+import { spawn } from 'node:child_process'
 import { basename, join, resolve } from 'node:path'
 import { CrewStore, defaultDataDir } from './store.js'
 import { createSeedState } from './seed.js'
@@ -25,6 +26,23 @@ function normalizeFsPath(p) {
   return process.platform === 'win32' ? abs.toLowerCase() : abs
 }
 
+// E8 UI action: reveal an explicitly registered/bound project folder in the
+// OS file manager. Only a validated workspace path is passed as a single
+// argument; no shell is invoked and no user text is interpreted as a command.
+export function revealFolder(workspacePath, { platform = process.platform, spawnImpl = spawn } = {}) {
+  const target = String(workspacePath || '')
+  if (!target) throw new CrewError('workspace_required', '缺少项目工作区路径')
+  const cmd = platform === 'win32' ? 'explorer.exe' : (platform === 'darwin' ? 'open' : 'xdg-open')
+  try {
+    const child = spawnImpl(cmd, [target], { detached: true, stdio: 'ignore' })
+    try { child.on?.('error', () => {}) } catch { /* ignore */ }
+    try { child.unref?.() } catch { /* ignore */ }
+  } catch (err) {
+    throw new CrewError('reveal_failed', `无法打开系统文件管理器：${String(err && err.message || err)}`, 500)
+  }
+  return { revealed: true, command: cmd, path: target }
+}
+
 // Coordinates project-knowledge operations with the persisted room bindings:
 // only workspaces bound to at least one room can be touched through the API.
 export function createProjectCoordinator(store, pk = new ProjectKnowledge(), ready) {
@@ -34,17 +52,27 @@ export function createProjectCoordinator(store, pk = new ProjectKnowledge(), rea
     const snap = await store.snapshot()
     const target = normalizeFsPath(workspacePath)
     const match = snap.state.rooms.find(r => normalizeFsPath(r.workspacePath) === target)
-    if (!match) throw new CrewError('workspace_not_bound', '该工作区没有被任何群聊绑定，不能通过 Crew API 访问', 403)
-    return match.workspacePath
+    if (match) return match.workspacePath
+    const registered = (Array.isArray(snap.state.projects) ? snap.state.projects : [])
+      .find(p => normalizeFsPath(p.workspacePath) === target)
+    if (!registered) throw new CrewError('workspace_not_bound', '该工作区没有被任何群聊绑定，也不能通过 Crew API 访问', 403)
+    return registered.workspacePath
   }
   async function listProjects() {
     await waitReady
     const snap = await store.snapshot()
     const map = new Map()
+    // E8: explicitly registered projects can exist before their first room.
+    for (const project of (Array.isArray(snap.state.projects) ? snap.state.projects : [])) {
+      const key = normalizeFsPath(project.workspacePath)
+      if (!key) continue
+      map.set(key, { workspacePath: project.workspacePath, projectId: project.id || '', projectName: project.name || '', rooms: [] })
+    }
     for (const room of snap.state.rooms) {
       const key = normalizeFsPath(room.workspacePath)
       if (!key) continue
-      if (!map.has(key)) map.set(key, { workspacePath: room.workspacePath, projectId: room.projectId || '', rooms: [] })
+      if (!map.has(key)) map.set(key, { workspacePath: room.workspacePath, projectId: room.projectId || '', projectName: '', rooms: [] })
+      else if (!map.get(key).projectId && room.projectId) map.get(key).projectId = room.projectId
       map.get(key).rooms.push({ id: room.id, name: room.name })
     }
     const projects = []
@@ -56,7 +84,7 @@ export function createProjectCoordinator(store, pk = new ProjectKnowledge(), rea
           projectId: item.projectId,
           workspacePath: item.workspacePath,
           path: item.workspacePath,
-          name: ov.manifest.name || basename(item.workspacePath),
+          name: item.projectName || ov.manifest.name || basename(item.workspacePath),
           description: ov.manifest.description || '',
           stack: ov.manifest.stack || [],
           initialized: ov.initialized,
@@ -67,7 +95,7 @@ export function createProjectCoordinator(store, pk = new ProjectKnowledge(), rea
         projects.push({
           id: item.projectId || item.workspacePath, projectId: item.projectId,
           workspacePath: item.workspacePath, path: item.workspacePath,
-          name: basename(item.workspacePath), description: '', stack: [],
+          name: item.projectName || basename(item.workspacePath), description: '', stack: [],
           initialized: false, counts: { files: 0, features: 0, issues: 0, plans: 0, decisions: 0, tasks: 0 },
           rooms: item.rooms,
           error: { code: err instanceof CrewError ? err.code : 'project_error', message: String(err && err.message || err) },
@@ -75,6 +103,24 @@ export function createProjectCoordinator(store, pk = new ProjectKnowledge(), rea
       }
     }
     return projects
+  }
+  async function registerProject(workspacePath, name) {
+    await waitReady
+    // Existing real directory only; realpath canonicalizes aliases so duplicate
+    // registrations merge instead of creating parallel projects.
+    const real = await pk.resolveWorkspace(workspacePath)
+    return store.command('project.register', { path: real, ...(name ? { name: String(name) } : {}) })
+  }
+  async function renameProject(workspacePath, name) {
+    await waitReady
+    const path = await boundWorkspace(workspacePath)
+    return store.command('project.rename', { path, name })
+  }
+  async function revealProject(workspacePath) {
+    await waitReady
+    const path = await boundWorkspace(workspacePath)
+    const out = revealFolder(path)
+    return { revealed: true, path: out.path, command: out.command }
   }
   async function getOverview(workspacePath) {
     await waitReady
@@ -99,7 +145,7 @@ export function createProjectCoordinator(store, pk = new ProjectKnowledge(), rea
       project: out.overview || await pk.overview(path),
     }
   }
-  return { listProjects, getOverview, readFile, execute }
+  return { listProjects, getOverview, readFile, registerProject, renameProject, revealProject, execute }
 }
 
 function sendJson(res, status, body) {
@@ -240,6 +286,44 @@ export function createApiHandler(store, { logger, projects, orchestrator, memory
           return sendJson(res, 200, {
             ok: true, mode: 'host', rev: out.rev, state: out.state,
             result: { ...out.result, warnings: normalized.warnings, skipped: normalized.skipped, format: normalized.format },
+            activeTurns: orchestrator ? orchestrator.activeTurns() : [],
+            pendingRequests: orchestrator ? orchestrator.pendingRequests() : [],
+          })
+        }
+        if (command === 'project.register') {
+          if (!projects || typeof projects.registerProject !== 'function') {
+            return sendJson(res, 503, { ok: false, error: { code: 'projects_unavailable', message: '项目知识服务不可用' } })
+          }
+          const out = await projects.registerProject(payload && payload.path, payload && payload.name)
+          return sendJson(res, 200, {
+            ok: true, mode: 'host', command, rev: out.rev, state: out.state,
+            result: out.result, project: out.result && out.result.project,
+            execution: executionInfo(),
+            activeTurns: orchestrator ? orchestrator.activeTurns() : [],
+            pendingRequests: orchestrator ? orchestrator.pendingRequests() : [],
+          })
+        }
+        if (command === 'project.rename') {
+          if (!projects || typeof projects.renameProject !== 'function') {
+            return sendJson(res, 503, { ok: false, error: { code: 'projects_unavailable', message: '项目知识服务不可用' } })
+          }
+          const out = await projects.renameProject(payload && payload.path, payload && payload.name)
+          return sendJson(res, 200, {
+            ok: true, mode: 'host', command, rev: out.rev, state: out.state,
+            result: out.result, project: out.result && out.result.project,
+            execution: executionInfo(),
+            activeTurns: orchestrator ? orchestrator.activeTurns() : [],
+            pendingRequests: orchestrator ? orchestrator.pendingRequests() : [],
+          })
+        }
+        if (command === 'project.reveal') {
+          if (!projects || typeof projects.revealProject !== 'function') {
+            return sendJson(res, 503, { ok: false, error: { code: 'projects_unavailable', message: '项目知识服务不可用' } })
+          }
+          const result = await projects.revealProject(payload && payload.path)
+          return sendJson(res, 200, {
+            ok: true, mode: 'host', command, result,
+            execution: executionInfo(),
             activeTurns: orchestrator ? orchestrator.activeTurns() : [],
             pendingRequests: orchestrator ? orchestrator.pendingRequests() : [],
           })

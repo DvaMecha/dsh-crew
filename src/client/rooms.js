@@ -1,5 +1,5 @@
 // ── Rooms view: room list + chat + task/member/settings panel ──────────────
-function RoomsView({ state, notify, onSelectRoom, onCreateRoom, onSendMessage, onSaveTask, onDeleteTask, onSaveRoom, projects = DEMO_PROJECTS, onCancelRoom, canCancel = false, onOpenTrace, pendingRequests = [], onAnswerHitl, executionMode = 'demo', scriptedReplies = false }) {
+function RoomsView({ state, notify, onSelectRoom, onCreateRoom, onSendMessage, onSaveTask, onDeleteTask, onSaveRoom, projects = DEMO_PROJECTS, onCancelRoom, canCancel = false, onOpenTrace, pendingRequests = [], onAnswerHitl, executionMode = 'demo', scriptedReplies = false, composeRequest = null }) {
   const { rooms, employees, messages, tasks, activeRoomId } = state;
   // R03: Host mode passes [] when /projects is unavailable/not ready; never
   // substitute static demo paths for real room bindings.
@@ -7,11 +7,17 @@ function RoomsView({ state, notify, onSelectRoom, onCreateRoom, onSendMessage, o
   const [tab, setTab] = useState('tasks');
   const [taskModal, setTaskModal] = useState(null); // { task: object|null, roomId }
   const [newRoomOpen, setNewRoomOpen] = useState(false);
+  const [newRoomProjectPath, setNewRoomProjectPath] = useState('');
+  const [addMemberOpen, setAddMemberOpen] = useState(false);
+  useEffect(() => {
+    if (composeRequest && composeRequest.path) {
+      setNewRoomProjectPath(composeRequest.path);
+      setNewRoomOpen(true);
+    }
+  }, [composeRequest && composeRequest.seq]);
   const room = rooms.find(r => r.id === activeRoomId) || null;
-  const sortedRooms = useMemo(() => {
-    return rooms.slice().sort((a, b) => (b.lastActivityAt || b.createdAt || 0) - (a.lastActivityAt || a.createdAt || 0));
-  }, [rooms]);
   const roomTasks = room ? tasks.filter(t => t.roomId === room.id) : [];
+  useEffect(() => { setAddMemberOpen(false); }, [room && room.id]);
 
   const openNewTask = () => {
     if (!room) return;
@@ -27,47 +33,20 @@ const submitTask = async (draft, explicitTaskId) => {
     onDeleteTask(id);
     setTaskModal(null);
   };
+  const removeRoomMember = async emp => {
+    if (!room || !emp) return;
+    if (room.members.length <= 1) { notify('群聊至少需要保留一位成员', 'error'); return; }
+    try {
+      const ok = await onSaveRoom(room.id, { members: room.members.filter(m => m.employeeId !== emp.id).map(m => ({ employeeId: m.employeeId, role: m.role || '' })) });
+      if (ok !== false) notify(`已将「${emp.name}」移出群聊`, 'success');
+    } catch (e) { /* App already notified */ }
+  };
 
   const modalRoom = taskModal ? rooms.find(r => r.id === taskModal.roomId) : null;
 
   return h('div', { className: 'crew-view' },
     h('div', { className: 'crew-workspace' },
-      h('aside', { className: 'crew-roomlist' },
-        h('div', { className: 'crew-pane-head' },
-          h('div', { className: 'crew-pane-title' }, `群聊 · ${rooms.length}`),
-          h('button', { className: 'crew-btn crew-btn-sm crew-btn-primary', type: 'button', onClick: () => setNewRoomOpen(true), title: '拉起一个临时小组' },
-            h(Icon, { name: 'plus', size: 13 }), '新建群聊'),
-        ),
-        h('div', { className: 'crew-room-scroll' },
-          sortedRooms.length === 0
-            ? h(EmptyState, { icon: 'chat', title: '还没有群聊' }, '创建一个群聊，拉入几位员工开始协作。')
-            : sortedRooms.map(r => {
-              const active = room && r.id === room.id;
-              const members = r.members.map(m => employees.find(e => e.id === m.employeeId)).filter(Boolean);
-              const typing = messages.some(m => m.roomId === r.id && m.type === 'status');
-              const lastMsg = [...messages].reverse().find(m => m.roomId === r.id && m.type !== 'status');
-              return h('button', {
-                key: r.id, type: 'button', className: 'crew-room-item' + (active ? ' active' : ''),
-                onClick: () => onSelectRoom(r.id),
-              },
-                h('div', { className: 'crew-room-item-top' },
-                  h('span', { className: 'crew-room-item-name' }, r.name),
-                  typing ? h('span', { className: 'crew-room-new-dot', title: '员工回复中' }) : null,
-                ),
-                h('div', { className: 'crew-room-item-topic' }, r.topic || '（未填写主题）'),
-                h('div', { className: 'crew-room-item-meta' },
-                  members.length
-                    ? h('span', { className: 'crew-avatar-stack' }, members.slice(0, 3).map(emp => h(Avatar, { key: emp.id, emp, size: 17, dim: !modelAvailable(emp) })))
-                    : null,
-                  h('span', null, `${r.members.length} 人 · ${MODE_NAME[displayModeOf(r)]}`),
-                  h('span', { className: 'crew-room-item-time' }, lastMsg ? formatTime(lastMsg.time) : formatTime(r.createdAt)),
-                ),
-              );
-            }),
-        ),
-        h('div', { className: 'crew-side-note' },
-          '员工库就是整个公司；群聊是按任务临时拉起的小组，成员共享房间上下文。'),
-      ),
+      room ? h(MemberRail, { room, employees, messages, onOpenAdd: () => setAddMemberOpen(true), onRemoveMember: removeRoomMember }) : null,
       room
         ? h(ChatRoom, {
           key: room.id, room, employees, messages: messages.filter(m => m.roomId === room.id),
@@ -76,7 +55,7 @@ const submitTask = async (draft, explicitTaskId) => {
           pendingRequests: (pendingRequests || []).filter(p => p.roomId === room.id), onAnswerHitl,
         })
         : h('main', { className: 'crew-chat-main' },
-          h(EmptyState, { icon: 'chat', title: '还没有选择群聊' }, '从左侧选择一个群聊，或点击「新建群聊」拉起一个临时小组。'),
+        h(EmptyState, { icon: 'chat', title: '还没有选择群聊' }, '从左侧「团队项目」选择一个群聊，或点击团队项目右侧的 + 新建团队项目。'),
         ),
       room
         ? h(RoomSidePanel, {
@@ -87,8 +66,11 @@ const submitTask = async (draft, explicitTaskId) => {
         })
         : null,
     ),
+    addMemberOpen && room ? h(AddMembersModal, {
+      key: 'add-members-' + room.id, room, employees, onClose: () => setAddMemberOpen(false), onSaveRoom, notify,
+    }) : null,
     newRoomOpen ? h(NewRoomModal, {
-      employees, projects: projectOptions, onClose: () => setNewRoomOpen(false),
+    employees, projects: projectOptions, initialProjectPath: newRoomProjectPath, onClose: () => setNewRoomOpen(false),
       onCreate: draft => { onCreateRoom(draft); setNewRoomOpen(false); },
       notify,
     }) : null,
@@ -97,6 +79,37 @@ const submitTask = async (draft, explicitTaskId) => {
       room: modalRoom, employees, messages, task: taskModal.task,
       onClose: () => setTaskModal(null), onSave: submitTask, onDelete: removeTask,
     }) : null,
+  );
+}
+
+function MemberRail({ room, employees, messages, onOpenAdd, onRemoveMember }) {
+  const rows = room.members.map(m => ({ member: m, emp: employees.find(e => e.id === m.employeeId) })).filter(x => x.emp);
+  const typingIds = new Set(messages.filter(m => m.type === 'status' && m.senderId).map(m => m.senderId));
+  return h('aside', { className: 'crew-member-rail', 'aria-label': `群聊成员（${rows.length + 1}）` },
+    h('div', { className: 'crew-member-rail-scroll' },
+      h('button', { type: 'button', className: 'crew-member-avatar current-user', title: `${DSH_USER_PROFILE.name || '你'}（DSH 登录账号）`, 'aria-label': `我：${DSH_USER_PROFILE.name || '你'}（DSH 登录账号）`, onClick: () => {} },
+        h(Avatar, { you: true, size: 32 }),
+        h('span', { className: 'crew-member-presence', title: '当前账号' }),
+      ),
+      rows.length ? h('span', { className: 'crew-member-rail-divider', 'aria-hidden': true }) : null,
+      rows.map(({ member, emp }) => {
+        const ok = modelAvailable(emp);
+        const typing = typingIds.has(emp.id);
+        return h('div', { key: emp.id, className: 'crew-member-rail-item' },
+          h('button', {
+            type: 'button', className: 'crew-member-avatar' + (typing ? ' typing' : '') + (ok ? '' : ' offline'),
+            title: `${emp.name} · ${member.role || emp.title}${typing ? ' · 回复中' : ''}${ok ? '' : ' · 模型不可用'}`,
+            'aria-label': `${emp.name}${typing ? '（回复中）' : ''}${ok ? '' : '（模型不可用）'}`,
+            'aria-busy': typing ? 'true' : 'false', onClick: () => {},
+          }, h(Avatar, { emp, size: 32, dim: !ok }), ok && !typing ? h('span', { className: 'crew-member-presence', title: '模型可用' }) : null),
+          room.members.length > 1 ? h('button', {
+            type: 'button', className: 'crew-member-remove', title: `将「${emp.name}」移出群聊`, 'aria-label': `将「${emp.name}」移出群聊`,
+            onClick: event => { event.preventDefault(); event.stopPropagation(); onRemoveMember(emp); },
+          }, h(Icon, { name: 'x', size: 10 })) : null,
+        );
+      }),
+    ),
+    h('button', { type: 'button', className: 'crew-member-add-btn', 'aria-label': '添加群聊成员', title: '添加群聊成员', onClick: onOpenAdd }, h(Icon, { name: 'plus', size: 17 })),
   );
 }
 
@@ -111,11 +124,12 @@ function MessageRow({ msg, employees, onOpenTrace }) {
   const isUser = msg.type === 'user';
   const emp = isUser ? null : employees.find(e => e.id === msg.senderId);
   const off = !isUser && emp ? !modelAvailable(emp) : false;
+  const userName = DSH_USER_PROFILE.name || '你';
   return h('div', { className: 'crew-msg' + (isUser ? ' crew-msg-user' : '') },
-    h('div', { className: 'crew-msg-avatar' }, isUser ? h(Avatar, { you: true, size: 30 }) : h(Avatar, { emp: emp || { name: '?' }, size: 30, dim: off })),
     h('div', { className: 'crew-msg-body' },
       h('div', { className: 'crew-msg-meta' },
-        h('span', { className: 'crew-msg-name' }, isUser ? '你' : (emp ? emp.name : '未知成员')),
+        h('span', { className: 'crew-msg-avatar' }, isUser ? h(Avatar, { you: true, size: 24 }) : h(Avatar, { emp: emp || { name: '?' }, size: 24, dim: off, title: emp ? emp.name : '' })),
+        h('span', { className: 'crew-msg-name', title: isUser && DSH_USER_PROFILE.name ? `${DSH_USER_PROFILE.name}（DSH 登录账号）` : undefined }, isUser ? userName : (emp ? emp.name : '未知成员')),
         !isUser && emp ? h('span', { className: 'crew-msg-role' }, emp.title) : null,
         msg.demo ? h('span', { className: 'crew-msg-demo', title: '脚本化演示回复，未调用真实模型' }, '演示回复') : null,
         !isUser && msg.sessionId ? h('a', {
@@ -314,10 +328,7 @@ function ChatRoom({ room, employees, messages, onSend, onNewTask, onEditTask, on
           h('span', { className: 'crew-workspace-chip', title: '项目知识保存在工作区的 .project/ 目录' }, '.project/'),
         ),
       ),
-      h('div', { className: 'crew-avatar-stack', title: `${room.members.length} 位成员` },
-        memberEmps.slice(0, 4).map(emp => h(Avatar, { key: emp.id, emp, size: 23, dim: !modelAvailable(emp) })),
-      ),
-      canCancel && pending.length > 0
+    canCancel && pending.length > 0
         ? h('button', { type: 'button', className: 'crew-btn crew-btn-sm crew-btn-danger', onClick: () => onCancel && onCancel(room.id), title: '停止当前房间所有员工的本轮工作' }, h(Icon, { name: 'x', size: 12 }), '停止')
         : null,
     ),
@@ -339,11 +350,12 @@ function ChatRoom({ room, employees, messages, onSend, onNewTask, onEditTask, on
     h('div', { className: 'crew-composer' },
       h('div', { className: 'crew-mention-bar' },
         h('span', null, '点名：'),
-        memberEmps.map(emp => {
-          const ok = modelStatus(emp.model).ok;
-          const fault = CREW_RUNTIME_FAULTS[emp.id];
-          return h('button', {
-            key: emp.id, type: 'button', className: 'crew-mention-chip' + (ok ? '' : ' off'),
+      memberEmps.map((emp, idx) => {
+        const ok = modelStatus(emp.model).ok;
+        const fault = CREW_RUNTIME_FAULTS[emp.id];
+        return h('button', {
+          key: emp.id, type: 'button', className: 'crew-mention-chip' + (ok ? '' : ' off'),
+          style: { '--chip-color': MACARON_ACCENTS[idx % MACARON_ACCENTS.length] },
             disabled: !ok, title: ok ? (fault ? `@${emp.name} 重试（上次调用故障：${fault.reason}）` : `@${emp.name} 发言`) : `@${emp.name} · ${modelUnavailableReason(emp)}`,
                 onClick: () => { if (ok) appendMention(emp.id); },
           }, `@${emp.name}`);
@@ -375,17 +387,13 @@ function RoomSidePanel({ tab, setTab, room, employees, tasks, messages, onEditTa
     h('div', { className: 'crew-infotabs' },
       h('button', { type: 'button', className: 'crew-infotab' + (tab === 'tasks' ? ' active' : ''), onClick: () => setTab('tasks') },
         h(Icon, { name: 'task', size: 13 }), '任务卡', h('span', { style: { opacity: .65 } }, String(tasks.length))),
-      h('button', { type: 'button', className: 'crew-infotab' + (tab === 'members' ? ' active' : ''), onClick: () => setTab('members') },
-        h(Icon, { name: 'users', size: 13 }), '成员', h('span', { style: { opacity: .65 } }, String(room.members.length))),
       h('button', { type: 'button', className: 'crew-infotab' + (tab === 'settings' ? ' active' : ''), onClick: () => setTab('settings') },
         h(Icon, { name: 'settings', size: 13 }), '设置'),
     ),
     h('div', { className: 'crew-infobody' },
       tab === 'tasks'
         ? h(TasksPanel, { room, employees, tasks, messages, onEditTask, onNewTask })
-        : tab === 'members'
-          ? h(MembersPanel, { room, employees })
-          : h(RoomSettingsPanel, { key: room.id, room, employees, onSaveRoom, notify, projects }),
+        : h(RoomSettingsPanel, { key: room.id, room, employees, onSaveRoom, notify, projects }),
     ),
   );
 }
@@ -441,33 +449,51 @@ function TasksPanel({ room, employees, tasks, messages, onEditTask, onNewTask })
   );
 }
 
-function MembersPanel({ room, employees }) {
-  const rows = room.members.map(m => ({ member: m, emp: employees.find(e => e.id === m.employeeId) })).filter(x => x.emp);
-  if (rows.length === 0) {
-    return h(EmptyState, { icon: 'users', title: '这个群聊还没有成员' }, '到「设置」里邀请员工加入。');
-  }
-  return h(React.Fragment, null,
-    h('div', { className: 'crew-infosection-title', style: { margin: 0 } }, `成员 · ${rows.length}`),
-    rows.map(({ member, emp }) => {
-      const st = modelStatus(emp.model);
-      const off = !modelAvailable(emp);
-      return h('div', { key: emp.id, className: 'crew-member-card' + (off ? ' off' : '') },
-        h(Avatar, { emp, size: 36, dim: off }),
-        h('div', { className: 'crew-member-main' },
-          h('div', { className: 'crew-member-name' },
-            emp.name,
-            off ? h(Chip, { tone: 'danger' }, '模型不可用') : null,
-          ),
-          h('div', { className: 'crew-member-role' }, member.role || emp.title),
-          h('div', { className: 'crew-member-model' + (off ? ' off' : '') },
-            h(Icon, { name: 'sparkle', size: 11 }),
-            h('span', null, off ? modelUnavailableReason(emp) : `${st.providerName} / ${st.modelName}${emp.model.reasoningEffort ? ' · ' + emp.model.reasoningEffort : ''}`),
-          ),
-        ),
-      );
+function AddMembersModal({ room, employees, onClose, onSaveRoom, notify }) {
+  const [query, setQuery] = useState('');
+  const [busyId, setBusyId] = useState('');
+  const memberIds = new Set(room.members.map(m => m.employeeId));
+  const candidates = employees.filter(e => !memberIds.has(e.id));
+  const q = query.trim().toLowerCase();
+  const filtered = q ? candidates.filter(e => `${e.name || ''} ${e.title || ''}`.toLowerCase().includes(q)) : candidates;
+  const addMember = async emp => {
+    if (busyId) return;
+    if (!modelAvailable(emp)) { notify(`「${emp.name}」的模型当前不可用，无法邀请`, 'error'); return; }
+    setBusyId(emp.id);
+    try {
+      const next = room.members.map(m => ({ employeeId: m.employeeId, role: m.role || '' }))
+        .concat([{ employeeId: emp.id, role: `${emp.title || '成员'} · 群成员` }]);
+      const ok = await onSaveRoom(room.id, { members: next });
+      if (ok !== false) { notify(`已将「${emp.name}」加入群聊`, 'success'); setQuery(''); }
+    } catch (e) { /* App already notified */ } finally { setBusyId(''); }
+  };
+  return h(Modal, {
+    title: '添加群聊成员', subtitle: `从员工库邀请成员加入「${room.name}」。加入后，成员下一次被唤起时即可看到房间上下文。`, onClose, width: 520,
+    footer: h('button', { type: 'button', className: 'crew-btn crew-btn-primary', onClick: onClose }, '完成'),
+  },
+    h('input', {
+      className: 'crew-input crew-add-member-search', value: query, onChange: e => setQuery(e.target.value),
+      placeholder: '搜索员工姓名或岗位…', 'aria-label': '搜索可添加的群聊成员',
     }),
-    h('div', { className: 'crew-helper' },
-      '所有成员在下一次被唤起时，都会得到房间里其他人新产生的工作成果与公共消息（知悉），但不会被别人说话自动唤醒（第一版由人点名触发）。'),
+    filtered.length === 0
+      ? h('div', { className: 'crew-add-member-empty' }, candidates.length === 0 ? '所有员工都已在群里了。' : '没有匹配的员工。')
+      : h('div', { className: 'crew-add-member-list' }, filtered.map(emp => {
+        const off = !modelAvailable(emp);
+        return h('div', { key: emp.id, className: 'crew-add-member-row' + (off ? ' off' : '') },
+          h(Avatar, { emp, size: 36, dim: off }),
+          h('div', { className: 'crew-add-member-main' },
+            h('div', { className: 'crew-add-member-name' }, emp.name),
+            h('div', { className: 'crew-add-member-role' }, emp.title || '员工'),
+            off ? h('div', { className: 'crew-helper' }, modelUnavailableReason(emp)) : null,
+          ),
+          h('button', {
+            type: 'button', className: 'crew-btn crew-btn-sm', disabled: off || Boolean(busyId),
+            onClick: () => addMember(emp), title: off ? modelUnavailableReason(emp) : `邀请 ${emp.name} 加入群聊`,
+            'aria-label': `添加 ${emp.name} 到群聊`,
+          }, h(Icon, { name: 'plus', size: 12 }), busyId === emp.id ? '添加中…' : '添加'),
+        );
+      })),
+    h('div', { className: 'crew-helper' }, '不会自动唤醒成员；需要在对话中 @ 成员姓名或 @all 才会发言。模型不可用的员工暂不能被邀请。'),
   );
 }
 
@@ -482,12 +508,9 @@ function RoomSettingsPanel({ room, employees, onSaveRoom, notify, projects = [] 
     permissionPreset: typeof room.permissionPreset === 'string' ? room.permissionPreset : '',
     projectId: (projectOptions.find(p => p.path === room.workspacePath) || {}).id || room.projectId || (projectOptions.find(p => p.id === room.projectId || p.projectId === room.projectId) || {}).id || '',
     workspacePath: room.workspacePath || '',
-    members: room.members.map(m => ({ employeeId: m.employeeId, role: m.role || '' })),
   }));
-  const [addId, setAddId] = useState('');
   const [projectChanged, setProjectChanged] = useState(false);
   const set = (key, value) => setDraft(d => ({ ...d, [key]: value }));
-  const inviteCandidates = employees.filter(e => !draft.members.some(m => m.employeeId === e.id) && modelAvailable(e));
   const chosenProject = projectOptions.find(p => p.id === draft.projectId) || projectOptions.find(p => p.path === draft.workspacePath) || null;
   const changeProject = id => {
     const picked = projectOptions.find(p => p.id === id);
@@ -495,25 +518,14 @@ function RoomSettingsPanel({ room, employees, onSaveRoom, notify, projects = [] 
     setDraft(d => ({ ...d, projectId: picked.id, workspacePath: picked.path }));
     setProjectChanged(true);
   };
-  const addMember = () => {
-    if (!addId) return;
-    const emp = employees.find(e => e.id === addId);
-    if (!emp) return;
-    setDraft(d => ({ ...d, members: [...d.members, { employeeId: addId, role: emp.title + ' · 群成员' }] }));
-    setAddId('');
-  };
-  const removeMember = id => setDraft(d => ({ ...d, members: d.members.filter(m => m.employeeId !== id) }));
-  const setRole = (id, role) => setDraft(d => ({ ...d, members: d.members.map(m => m.employeeId === id ? { ...m, role } : m) }));
   const save = async () => {
     if (!draft.name.trim()) { notify('群聊名称不能为空', 'error'); return; }
-    if (draft.members.length === 0) { notify('群聊至少需要保留一位成员', 'error'); return; }
     try {
       const patch = {
         name: draft.name.trim(), topic: draft.topic.trim() || '（未填写主题）', rules: draft.rules,
         displayMode: draft.displayMode,
         autoHandoff: draft.autoHandoff !== false, handoffLimit: Number(draft.handoffLimit),
         hitlTimeoutSec: Number(draft.hitlTimeoutSec), permissionPreset: draft.permissionPreset || '',
-        members: draft.members.map(m => ({ employeeId: m.employeeId, role: (m.role || '').trim() })),
       };
       // R03: only an explicit, successful project-list selection may change a
       // binding; ordinary settings saves never submit a path.
@@ -609,47 +621,18 @@ function RoomSettingsPanel({ room, employees, onSaveRoom, notify, projects = [] 
       h('label', { className: 'crew-field-label' }, '群规'),
       h('textarea', { className: 'crew-textarea', rows: 5, value: draft.rules, onChange: e => set('rules', e.target.value), placeholder: '这个小组成立后要遵守的协作规则' }),
     ),
-    h('div', { className: 'crew-divider' }),
-    h('div', { className: 'crew-infosection-title', style: { margin: 0 } }, `成员与职责 · ${draft.members.length}`),
-    draft.members.map(m => {
-      const emp = employees.find(e => e.id === m.employeeId);
-      if (!emp) return null;
-      const off = !modelAvailable(emp);
-      return h('div', { key: m.employeeId, style: { display: 'flex', flexDirection: 'column', gap: '5px', padding: '8px', border: '1px solid var(--dsw-alias-border-l1)', borderRadius: '10px', background: 'var(--dsw-alias-bg-base)' } },
-        h('div', { className: 'crew-row' },
-          h(Avatar, { emp, size: 24, dim: off }),
-          h('div', { className: 'crew-grow', style: { minWidth: 0 } },
-            h('div', { style: { fontSize: '12.5px', fontWeight: 650, display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap' } },
-              emp.name,
-              off ? h(Chip, { tone: 'danger', title: modelUnavailableReason(emp) }, '模型不可用') : null,
-            ),
-          ),
-          h('button', {
-            type: 'button', className: 'crew-iconbtn danger', title: draft.members.length <= 1 ? '群聊至少保留一位成员' : '移出群聊',
-            disabled: draft.members.length <= 1, onClick: () => removeMember(m.employeeId),
-          }, h(Icon, { name: 'trash', size: 14 })),
-        ),
-        h('input', { className: 'crew-input', style: { height: '30px', fontSize: '12px' }, value: m.role, placeholder: '在本群里的责任定位', onChange: e => setRole(m.employeeId, e.target.value) }),
-      );
-    }),
-    inviteCandidates.length > 0
-      ? h('div', { className: 'crew-row' },
-        h('select', { className: 'crew-select crew-grow', value: addId, onChange: e => setAddId(e.target.value) },
-          h('option', { value: '' }, '邀请员工加入…'),
-          inviteCandidates.map(e => h('option', { key: e.id, value: e.id }, `${e.name} · ${e.title}`)),
-        ),
-        h('button', { type: 'button', className: 'crew-btn crew-btn-sm', onClick: addMember, disabled: !addId }, '添加'),
-      )
-      : h('div', { className: 'crew-helper' }, '所有可用的员工都已在本群中。模型不可用的员工暂不能被邀请。'),
+      h('div', { className: 'crew-helper' }, '成员列表与添加/移出成员已移到群聊左侧成员栏；这里只保存群聊本身与项目绑定的设置。'),
     h('button', { type: 'button', className: 'crew-btn crew-btn-primary', style: { width: '100%', marginTop: '2px' }, onClick: save }, h(Icon, { name: 'check', size: 14 }), '保存设置'),
   );
 }
 
-function NewRoomModal({ employees, onClose, onCreate, notify, projects = [] }) {
+function NewRoomModal({ employees, onClose, onCreate, notify, projects = [], initialProjectPath = '' }) {
   const projectOptions = Array.isArray(projects) ? projects : [];
   const [name, setName] = useState('');
   const [topic, setTopic] = useState('');
-  const [projectId, setProjectId] = useState(projectOptions[0] ? projectOptions[0].id : '');
+  const normalizedInitialPath = String(initialProjectPath || '').replace(/\\/g, '/').toLowerCase();
+  const initialProject = projectOptions.find(p => String(p.path || p.workspacePath || '').replace(/\\/g, '/').toLowerCase() === normalizedInitialPath) || projectOptions[0] || null;
+  const [projectId, setProjectId] = useState(initialProject ? initialProject.id : '');
   const [rules, setRules] = useState(DEFAULT_ROOM_RULES);
   const [displayMode, setDisplayMode] = useState('standard');
   const [selected, setSelected] = useState({});
