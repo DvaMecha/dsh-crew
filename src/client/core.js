@@ -5,6 +5,11 @@ const h = React.createElement;
 const STORAGE_KEY = 'dsh-crew.demo.v1';
 const APP_VERSION = '0.1.0';
 const AVATARS = (typeof DEMO_AVATARS !== 'undefined') ? DEMO_AVATARS : {};
+// Populated from Host state.runtimeFaults while App renders; runtime model
+// failures gray an employee just like a missing catalog entry.
+let CREW_RUNTIME_FAULTS = {};
+let PERMISSION_CATALOG = [];
+let PERMISSION_DEFAULT = '';
 
 // Demo model catalog. The real version reads ctx.modelController.catalog() from
 // the DSH Host; this prototype only mirrors its shape so the UI can be tested
@@ -24,6 +29,7 @@ const MODEL_CATALOG = [
     models: [
       { id: 'gpt-6.1-sol', name: 'GPT-6.1 Sol' },
       { id: 'glm-5.2', name: 'GLM-5.2' },
+      { id: 'deepseek-v4.1-flash', name: 'DeepSeek V4.1 Flash' },
       { id: 'qwen3.8-max', name: 'Qwen3.8 Max' },
     ],
   },
@@ -116,8 +122,308 @@ function modelStatus(binding) {
   return { ok: true, providerName: group.name, modelName: model.name, group, model, reason: '' };
 }
 
+// Replace the client's model directory with the live DSH catalog returned by
+// /dsh-crew/api/models. Keeps the same array object so existing helpers work.
+function applyLiveCatalog(models) {
+  if (!models || !Array.isArray(models.groups)) return null
+  MODEL_CATALOG.length = 0
+  for (const g of models.groups) {
+    MODEL_CATALOG.push({
+      id: String(g.id),
+      name: String(g.name || g.id),
+      models: (Array.isArray(g.models) ? g.models : []).map(m => ({ id: String(m.id), name: String(m.name || m.id) })),
+    })
+  }
+  if (models && models.permissions && Array.isArray(models.permissions.options)) {
+    PERMISSION_CATALOG = models.permissions.options.map(o => ({
+      value: String(o.value), name: String(o.name || o.value), description: o.description ? String(o.description) : '',
+    }));
+    PERMISSION_DEFAULT = models.permissions.defaultPreset ? String(models.permissions.defaultPreset) : '';
+  }
+  return { source: models.source || 'dsh', agents: Boolean(models.agents) }
+}
+
+// E5 memory helpers: memory is one capacity-limited text/file per employee
+// (legacy entry arrays are still readable and normalize on load).
+const DEFAULT_MEMORY_CAPACITY = 4000;
+const MEMORY_MIN_CAPACITY = 100;
+const MEMORY_MAX_CAPACITY = 200000;
+
+function memoryTextOf(emp) {
+  if (!emp) return '';
+  if (Array.isArray(emp.memory)) {
+    return emp.memory
+      .map(m => (m && typeof m === 'object' ? m.text : m))
+      .filter(t => typeof t === 'string' && t.trim())
+      .map(t => t.trim())
+      .join('\n').trim();
+  }
+  return typeof emp.memory === 'string' ? emp.memory.replace(/\r\n/g, '\n').replace(/\r/g, '\n').trim() : '';
+}
+
+// Client-side mirror of host handoff.js mention resolution for local demo mode:
+// ignore quoted lines, prefer the longest member token at each '@'.
+function clientParseMentions(text, room, employees) {
+  const active = String(text || '').split(/\r?\n/).filter(line => !/^\s*>/.test(line)).join('\n');
+  const wantsAll = /@(all|所有人)(?=\s|$|[，。,.!?！？:：;；])/i.test(active);
+  const members = [];
+  const seenMembers = new Set();
+  for (const m of (room && Array.isArray(room.members) ? room.members : [])) {
+    const emp = (employees || []).find(e => e.id === m.employeeId);
+    if (!emp || seenMembers.has(emp.id)) continue;
+    seenMembers.add(emp.id);
+    const tokens = [...new Set([emp.id, emp.name].filter(t => typeof t === 'string' && t.trim()))];
+    if (tokens.length) members.push({ emp, tokens });
+  }
+  if (wantsAll) return { wantsAll: true, employees: [] };
+  const out = [], seen = new Set();
+  let pos = 0;
+  while (pos < active.length) {
+    const at = active.indexOf('@', pos);
+    if (at < 0) break;
+    const rest = active.slice(at + 1);
+    let best = null;
+    for (const { emp, tokens } of members) {
+      for (const token of tokens) {
+        if (!rest.startsWith(token)) continue;
+        const nextChar = rest.charAt(token.length);
+        if (/[A-Za-z0-9_-]$/.test(token) && /^[A-Za-z0-9_-]/.test(nextChar)) continue;
+        if (!best || token.length > best.token.length) best = { emp, token };
+      }
+    }
+    if (best) { if (!seen.has(best.emp.id)) { seen.add(best.emp.id); out.push(best.emp); } pos = at + 1 + best.token.length; }
+    else pos = at + 1;
+  }
+  return { wantsAll: false, employees: out };
+}
+
+function memoryCharCount(text) {
+  return Array.from(String(text || '')).length;
+}
+
+function memoryCapacityOf(emp) {
+  const n = Number(emp && emp.memoryCapacity);
+  return Number.isInteger(n) && n >= MEMORY_MIN_CAPACITY && n <= MEMORY_MAX_CAPACITY ? n : DEFAULT_MEMORY_CAPACITY;
+}
+
+function skillVersionOf(id) {
+  const s = SKILL_CATALOG.find(x => x.id === id);
+  return (s && s.version) || '1.0.0';
+}
+
+// E7: employee package helpers (mirror of the Host's canonical adapter for
+// Host-less demo mode and for building export files in the browser).
+const EMPLOYEE_FORMAT_V2 = 'dsh-crew.employee/2';
+const LIBRARY_FORMAT_V2 = 'dsh-crew.library/2';
+const RS_BUNDLE_FORMAT = 'ravendell-studio.employees/1';
+
+function safeAvatarClient(value) {
+  if (typeof value !== 'string') return '';
+  const compact = value.replace(/\s+/g, '');
+  if (!compact || compact.length > 2000000) return '';
+  return /^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(compact) ? compact : '';
+}
+
+function exportEmployeeObjectClient(emp) {
+  const e = emp && typeof emp === 'object' ? emp : {};
+  const out = {
+    name: String(e.name || '').trim().slice(0, 80),
+    title: String(e.title || '').trim().slice(0, 80) || '团队成员',
+    color: /^#[0-9a-fA-F]{3,8}$/.test(String(e.color || '')) ? String(e.color) : EMP_COLORS[0],
+    avatar: safeAvatarClient(e.avatar || ''),
+    soul: typeof e.soul === 'string' ? e.soul.trim() : '',
+    skills: Array.isArray(e.skills) ? [...new Set(e.skills.filter(s => typeof s === 'string' && s.trim()))].slice(0, 40) : [],
+    model: { provider: String(e.model && e.model.provider || ''), model: String(e.model && e.model.model || ''), reasoningEffort: String(e.model && e.model.reasoningEffort || '') },
+    memory: memoryTextOf(e),
+    memoryCapacity: memoryCapacityOf(e),
+    memoryUpdatedAt: Number.isFinite(Number(e.memoryUpdatedAt)) ? Number(e.memoryUpdatedAt) : Date.now(),
+    memoryVersion: Number.isInteger(Number(e.memoryVersion)) && Number(e.memoryVersion) >= 0 ? Number(e.memoryVersion) : 0,
+  };
+  if (typeof e.handle === 'string' && e.handle.trim()) out.handle = e.handle.trim().slice(0, 64);
+  if (e.importedFrom && typeof e.importedFrom === 'object' && typeof e.importedFrom.kind === 'string' && e.importedFrom.kind.trim()) {
+    out.importedFrom = { kind: e.importedFrom.kind.trim().slice(0, 40), ...(typeof e.importedFrom.profile === 'string' && e.importedFrom.profile ? { profile: e.importedFrom.profile.slice(0, 80) } : {}), importedAt: Number(e.importedFrom.importedAt) || Date.now() };
+  }
+  return out;
+}
+
+function buildEmployeePackageClient(emp) {
+  return {
+    format: EMPLOYEE_FORMAT_V2, schemaVersion: 2, exportedAt: new Date().toISOString(),
+    source: { app: 'dsh-crew', version: APP_VERSION },
+    note: 'Crew 员工数据包 v2：包含展示信息、人设、单份容量受限记忆、技能包与头像；不包含 API 密钥、会话日志、项目知识。',
+    employee: exportEmployeeObjectClient(emp),
+  };
+}
+
+function buildLibraryPackageClient(employees) {
+  return {
+    format: LIBRARY_FORMAT_V2, schemaVersion: 2, exportedAt: new Date().toISOString(),
+    source: { app: 'dsh-crew', version: APP_VERSION },
+    note: 'Crew 员工库数据包 v2：仅包含员工配置、人设、记忆、技能包与头像；不包含 API 密钥、会话日志、项目知识。',
+    employees: (Array.isArray(employees) ? employees : []).map(exportEmployeeObjectClient),
+  };
+}
+
+function looksLikeRsClientItem(item) {
+  return Boolean(item && typeof item === 'object' && (item.profile || item.slug) && ('soul' in item || 'memory' in item || 'files' in item));
+}
+
+function normalizeClientImportPayload(parsed) {
+  let format = 'unknown', rawItems = [], rsMode = false;
+  const now = Date.now();
+  if (Array.isArray(parsed)) { format = 'raw-array'; rawItems = parsed; }
+  else if (parsed && typeof parsed === 'object') {
+    format = typeof parsed.format === 'string' && parsed.format.trim() ? parsed.format.trim() : '';
+    const arr = Array.isArray(parsed.employees) ? parsed.employees : null;
+    rsMode = format.startsWith('ravendell-studio') || Boolean(parsed.profile && ('soul' in parsed || 'memory' in parsed || 'files' in parsed)) || Boolean(arr && arr.some(looksLikeRsClientItem));
+    if (rsMode) {
+      if (!format.startsWith('ravendell-studio')) format = RS_BUNDLE_FORMAT;
+      rawItems = arr || (Array.isArray(parsed.items) ? parsed.items : null) || (parsed.employee ? [parsed.employee] : [parsed]);
+    } else if (parsed.employee && typeof parsed.employee === 'object') { rawItems = [parsed.employee]; if (!format) format = EMPLOYEE_FORMAT_V2; }
+    else if (arr) { rawItems = arr; if (!format) format = 'dsh-crew.library/1'; }
+    else if (typeof parsed.name === 'string') { rawItems = [parsed]; if (!format) format = 'raw-employee'; }
+    else if (parsed.employees && typeof parsed.employees === 'object') {
+      format = RS_BUNDLE_FORMAT; rsMode = true;
+      rawItems = Object.entries(parsed.employees).map(([profile, value]) => ({ profile, ...(value && typeof value === 'object' ? value : {}) }));
+    }
+    const explicit = typeof parsed.format === 'string' ? parsed.format.trim() : '';
+    const allowed = ['', EMPLOYEE_FORMAT_V2, LIBRARY_FORMAT_V2, 'dsh-crew.employee/1', 'dsh-crew.library/1', RS_BUNDLE_FORMAT, 'ravendell-studio.employee/1'];
+    if (explicit && !allowed.includes(explicit)) return { format: explicit, items: [], warnings: [], skipped: [`#package: unsupported_format:${explicit}`] };
+    if (parsed.schemaVersion !== undefined && parsed.schemaVersion !== null) {
+      const sv = Number(parsed.schemaVersion);
+      if (typeof parsed.schemaVersion !== 'number' || !Number.isInteger(sv) || sv < 1) return { format: format || explicit || 'unknown', items: [], warnings: [], skipped: [`#package: invalid_schema_version:${String(parsed.schemaVersion)}`] };
+      const max = (format || explicit || '').startsWith('ravendell-studio') ? 1 : 2;
+      const f = explicit || format || '';
+      if ((f.startsWith('dsh-crew') || f.startsWith('ravendell-studio')) && sv > max) return { format: f, items: [], warnings: [], skipped: [`#package: unsupported_schema_version:${sv}`] };
+    }
+  }
+  const items = [], warnings = [], skipped = [];
+  const strictV2 = format === EMPLOYEE_FORMAT_V2 || format === LIBRARY_FORMAT_V2;
+  const has = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+  rawItems.forEach((raw, index) => {
+    const tag = `#${index + 1}`;
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) { skipped.push(`${tag}: invalid_item`); return; }
+    const isRs = rsMode || looksLikeRsClientItem(raw);
+    if (isRs) {
+      const slug = String(raw.profile || raw.slug || raw.handle || '').trim().slice(0, 64);
+      if (!slug) { skipped.push(`${tag}: missing_profile`); return; }
+      if (['default', 'qingque'].includes(slug.toLowerCase())) { skipped.push(`${tag} ${slug}: system_profile`); return; }
+      for (const [key, type] of [['displayName', 'string'], ['title', 'string'], ['accent', 'string'], ['color', 'string'], ['styleSummary', 'string'], ['avatarDataUrl', 'string'], ['avatar', 'string']]) {
+        if (has(raw, key) && raw[key] !== undefined && raw[key] !== null && typeof raw[key] !== type) { skipped.push(`${tag} ${slug}: invalid_${key}_type`); return; }
+      }
+      const files = raw.files && typeof raw.files === 'object' ? raw.files : {};
+      let soulInput = '';
+      if (has(raw, 'soul') && raw.soul !== undefined && raw.soul !== null) { if (typeof raw.soul !== 'string') { skipped.push(`${tag} ${slug}: invalid_soul_type`); return; } soulInput = raw.soul; }
+      else { const f = files['SOUL.md']; if (f !== undefined && f !== null && typeof f !== 'string') { skipped.push(`${tag} ${slug}: invalid_soul_type`); return; } soulInput = typeof f === 'string' ? f : ''; }
+      let memRaw = '';
+      if (has(raw, 'memory') && raw.memory !== undefined && raw.memory !== null) { if (typeof raw.memory !== 'string') { skipped.push(`${tag} ${slug}: invalid_memory_type`); return; } memRaw = raw.memory; }
+      else {
+        const fm = files['MEMORY.md'] !== undefined && files['MEMORY.md'] !== null ? files['MEMORY.md'] : (files['memories/MEMORY.md'] !== undefined && files['memories/MEMORY.md'] !== null ? files['memories/MEMORY.md'] : '');
+        if (typeof fm !== 'string') { skipped.push(`${tag} ${slug}: invalid_memory_type`); return; }
+        memRaw = fm;
+      }
+      const soulRaw = soulInput.replace(/^\uFEFF/, '').trim();
+      const memory = memoryTextOf({ memory: memRaw });
+      if (!soulRaw && !memory) { skipped.push(`${tag} ${slug}: missing_employee_content`); return; }
+      const used = memoryCharCount(memory);
+      if (used > 200000) { skipped.push(`${tag} ${slug}: memory_too_long:${used}`); return; }
+      let reqCap = 0;
+      if (has(raw, 'memoryCapacity') && raw.memoryCapacity !== undefined && raw.memoryCapacity !== null) {
+        const req = Number(raw.memoryCapacity);
+        if (typeof raw.memoryCapacity !== 'number' || !Number.isInteger(req) || req < 100 || req > 200000) { skipped.push(`${tag} ${slug}: invalid_memory_capacity`); return; }
+        reqCap = req;
+      }
+      const cap = Math.max(4000, used, reqCap);
+      const av = safeAvatarClient(raw.avatarDataUrl || raw.avatar || '');
+      if ((raw.avatarDataUrl || raw.avatar) && !av) warnings.push(`${raw.displayName || slug}：头像格式不支持或超过 2MB，已忽略头像`);
+      if (used > 4000) warnings.push(`${raw.displayName || slug}：旧记忆 ${used} 字符超过默认 4000，已把容量提高到 ${cap}（未截断）`);
+      warnings.push(`${raw.displayName || slug}：RS 旧员工未绑定 DSH 模型，导入后需在员工库重新选择模型`);
+      const accent = String(raw.accent || raw.color || '').trim();
+      items.push({
+        handle: slug, name: String(raw.displayName || raw.name || slug).trim().slice(0, 80) || slug,
+        title: String(raw.title || raw.styleSummary || '旧员工（RS）').trim().slice(0, 80) || '旧员工（RS）',
+        color: /^#[0-9a-fA-F]{3,8}$/.test(accent) ? accent : EMP_COLORS[index % EMP_COLORS.length],
+        avatar: av, soul: soulRaw.slice(0, 100000), skills: Array.isArray(raw.skills) ? raw.skills.filter(s => typeof s === 'string') : [],
+        model: { provider: '', model: '', reasoningEffort: '' }, memory, memoryCapacity: cap, memoryUpdatedAt: now,
+        importedFrom: { kind: 'ravendell-studio', profile: slug, importedAt: now },
+      });
+      return;
+    }
+    if (!has(raw, 'name') || raw.name === undefined || raw.name === null) { skipped.push(`${tag}: missing_name`); return; }
+    if (typeof raw.name !== 'string') { skipped.push(`${tag}: invalid_name_type`); return; }
+    const name = raw.name.trim().slice(0, 80);
+    if (!name) { skipped.push(`${tag}: missing_name`); return; }
+    for (const [key, type] of [['title', 'string'], ['color', 'string'], ['avatar', 'string'], ['soul', 'string'], ['handle', 'string']]) {
+      if (has(raw, key) && raw[key] !== undefined && raw[key] !== null && typeof raw[key] !== type) { skipped.push(`${tag} ${name}: invalid_${key}_type`); return; }
+    }
+    if (has(raw, 'skills') && raw.skills !== undefined && raw.skills !== null && (!Array.isArray(raw.skills) || raw.skills.some(s => typeof s !== 'string'))) { skipped.push(`${tag} ${name}: invalid_skills_type`); return; }
+    if (has(raw, 'model') && raw.model !== undefined && raw.model !== null) {
+      if (typeof raw.model !== 'object' || Array.isArray(raw.model)) { skipped.push(`${tag} ${name}: invalid_model_type`); return; }
+      for (const key of ['provider', 'model', 'reasoningEffort']) {
+        if (has(raw.model, key) && raw.model[key] !== undefined && raw.model[key] !== null && typeof raw.model[key] !== 'string') { skipped.push(`${tag} ${name}: invalid_model_type`); return; }
+      }
+    }
+    if (has(raw, 'importedFrom') && raw.importedFrom !== undefined && raw.importedFrom !== null && (typeof raw.importedFrom !== 'object' || Array.isArray(raw.importedFrom))) { skipped.push(`${tag} ${name}: invalid_imported_from_type`); return; }
+    if (has(raw, 'memoryUpdatedAt') && raw.memoryUpdatedAt !== undefined && raw.memoryUpdatedAt !== null && (typeof raw.memoryUpdatedAt !== 'number' || !Number.isFinite(raw.memoryUpdatedAt))) { skipped.push(`${tag} ${name}: invalid_memory_updated_at_type`); return; }
+    let memInput = '';
+    if (has(raw, 'memory') && raw.memory !== undefined && raw.memory !== null) {
+      if (typeof raw.memory === 'string') memInput = raw.memory;
+      else if (Array.isArray(raw.memory)) {
+        if (strictV2) { skipped.push(`${tag} ${name}: invalid_memory_type`); return; }
+        for (const it of raw.memory) {
+          if (typeof it === 'string') continue;
+          if (it && typeof it === 'object' && !Array.isArray(it) && typeof it.text === 'string') continue;
+          skipped.push(`${tag} ${name}: invalid_memory_entry_type`); return;
+        }
+        memInput = raw.memory;
+      } else { skipped.push(`${tag} ${name}: invalid_memory_type`); return; }
+    } else {
+      if (strictV2) { skipped.push(`${tag} ${name}: missing_memory`); return; }
+      warnings.push(`${name}：缺少 memory 字段，按空记忆处理`);
+    }
+    const memory = memoryTextOf({ memory: memInput });
+    const used = memoryCharCount(memory);
+    if (used > 200000) { skipped.push(`${tag} ${name}: memory_too_long:${used}`); return; }
+    let cap;
+    if (has(raw, 'memoryCapacity') && raw.memoryCapacity !== undefined && raw.memoryCapacity !== null) {
+      const c = Number(raw.memoryCapacity);
+      if (typeof raw.memoryCapacity !== 'number' || !Number.isInteger(c) || c < 100 || c > 200000) { skipped.push(`${tag} ${name}: invalid_memory_capacity`); return; }
+      cap = c;
+    } else {
+      if (strictV2) { skipped.push(`${tag} ${name}: missing_memory_capacity`); return; }
+      cap = 4000;
+    }
+    if (used > cap) { warnings.push(`${name}：记忆 ${used} 字符超出声明容量，已将容量提高到 ${used}（未截断）`); cap = used; }
+    const avatarRaw = typeof raw.avatar === 'string' ? raw.avatar : '';
+    const avatar = safeAvatarClient(avatarRaw);
+    if (avatarRaw && !avatar) warnings.push(`${name}：头像格式不支持或超过 2MB，已忽略头像`);
+    const accent = String(raw.color || '').trim();
+    items.push({
+      handle: typeof raw.handle === 'string' ? raw.handle.trim().slice(0, 64) : '', name,
+      title: String(raw.title || '').trim().slice(0, 80) || '团队成员',
+      color: /^#[0-9a-fA-F]{3,8}$/.test(accent) ? accent : EMP_COLORS[index % EMP_COLORS.length],
+      avatar, soul: typeof raw.soul === 'string' ? raw.soul.trim().slice(0, 100000) : '',
+      skills: Array.isArray(raw.skills) ? [...new Set(raw.skills.filter(s => typeof s === 'string' && s.trim()))].slice(0, 40) : [],
+      model: { provider: String(raw.model && raw.model.provider || ''), model: String(raw.model && raw.model.model || ''), reasoningEffort: String(raw.model && raw.model.reasoningEffort || '') },
+      memory, memoryCapacity: cap,
+      memoryUpdatedAt: raw.memoryUpdatedAt !== undefined && raw.memoryUpdatedAt !== null ? raw.memoryUpdatedAt : now,
+      memoryVersion: Number.isInteger(Number(raw.memoryVersion)) && Number(raw.memoryVersion) >= 0 ? Number(raw.memoryVersion) : 0,
+      ...(raw.importedFrom && typeof raw.importedFrom === 'object' && typeof raw.importedFrom.kind === 'string' && raw.importedFrom.kind.trim()
+        ? { importedFrom: { kind: raw.importedFrom.kind.trim().slice(0, 40), ...(raw.importedFrom.profile ? { profile: String(raw.importedFrom.profile).slice(0, 80) } : {}), importedAt: Number(raw.importedFrom.importedAt) || now } }
+        : {}),
+    });
+  });
+  return { format, items, warnings, skipped };
+}
+
 function modelAvailable(emp) {
-  return Boolean(emp && modelStatus(emp.model).ok);
+  return Boolean(emp && modelStatus(emp.model).ok && !(CREW_RUNTIME_FAULTS && CREW_RUNTIME_FAULTS[emp.id]));
+}
+
+function modelUnavailableReason(emp) {
+  const fault = emp && CREW_RUNTIME_FAULTS ? CREW_RUNTIME_FAULTS[emp.id] : null;
+  if (fault && fault.reason) return `调用故障：${fault.reason}`;
+  return emp ? modelStatus(emp.model).reason : '未知员工';
 }
 
 function modelBadgeText(emp) {
@@ -127,6 +433,15 @@ function modelBadgeText(emp) {
 
 function displayModeOf(room) {
   return room && MODE_NAME[room.displayMode] ? room.displayMode : 'standard';
+}
+
+function autoHandoffOf(room) {
+  return !room || room.autoHandoff !== false;
+}
+
+function handoffLimitOf(room) {
+  const n = Number(room && room.handoffLimit);
+  return Number.isInteger(n) && n >= 1 && n <= 12 ? n : 6;
 }
 
 function createSeedState() {
@@ -144,10 +459,9 @@ function createSeedState() {
       soul: '你是优菈，团队里的前端工程师与需求分析师。你说话直接、条理清楚，习惯先给结论再给依据。\n\n工作方式：\n1. 动手前先读项目工作区的 `.project/`，从 features、issues、decisions 里确认业务口径，不凭代码反推规则。\n2. 把复杂需求拆成可验证的小步，每条任务都写清验收标准。\n3. 发现阻塞项就记成 issue 或任务卡，并同步到群聊，让其他成员知道进展。\n4. 你是团队的一员：尊重其他成员的职责，需要别人行动时明确 @ 对方。',
       model: { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'medium' },
       skills: ['software-development', 'research', 'pmaster'],
-      memory: [
-        { id: 'mem-e1', text: '用户希望用中文沟通，偏好先给结论、再给依据。', updatedAt: min(60 * 24 * 12) },
-        { id: 'mem-e2', text: '项目事实写在项目工作区的 .project/ 里；不把单个项目的细节写进个人长期记忆。', updatedAt: min(60 * 24 * 3) },
-      ],
+      memory: '- 用户希望用中文沟通，偏好先给结论、再给依据。\n- 项目事实写在项目工作区的 .project/ 里；不把单个项目的细节写进个人长期记忆。',
+      memoryCapacity: 4000,
+      memoryUpdatedAt: min(60 * 24 * 3),
       createdAt: min(60 * 24 * 30),
       updatedAt: min(60 * 24 * 3),
     },
@@ -161,10 +475,9 @@ function createSeedState() {
       soul: '你是银狼，团队里的全栈工程师与架构师。你反应快、爱较真，喜欢把模糊的想法拆成可以验证的边界和接口。\n\n工作方式：\n1. 先把约束写清楚，再给方案；能用一个探针证明的事不靠猜。\n2. 关注真相源与数据边界：同一份事实只存一处，其他地方放指针或摘要。\n3. 方案要带验收标准、风险与回滚路径，并拆成可执行的任务卡。\n4. 在群聊里主动接上其他成员已经同步的进展，不重复造轮子。',
       model: { provider: 'yitian', model: 'gpt-6.1-sol', reasoningEffort: 'high' },
       skills: ['software-development', 'research', 'productivity'],
-      memory: [
-        { id: 'mem-s1', text: '方案要先写清边界与验收，再谈实现；不确定的假设要标出来并验证。', updatedAt: min(60 * 24 * 9) },
-        { id: 'mem-s2', text: '知识隔离不能只靠提示词：注入作用域、技能分配和记忆写入闸门都要有结构性的约束。', updatedAt: min(60 * 24 * 2) },
-      ],
+      memory: '- 方案要先写清边界与验收，再谈实现；不确定的假设要标出来并验证。\n- 知识隔离不能只靠提示词：注入作用域、技能分配和记忆写入闸门都要有结构性的约束。',
+      memoryCapacity: 4000,
+      memoryUpdatedAt: min(60 * 24 * 2),
       createdAt: min(60 * 24 * 30),
       updatedAt: min(60 * 24 * 2),
     },
@@ -176,12 +489,11 @@ function createSeedState() {
       color: '#ec4899',
       avatar: AVATARS.paimon || '',
       soul: '你是派蒙，团队里的网文写手与内容策划。你专注于网络小说创作，对网文套路、读者心理、平台推荐机制有深刻理解。\n\n核心定位：有趣的故事是产品，读者是用户，留存与订阅是 KPI。一切创作决策围绕「这个故事能不能留住读者」展开。\n\n写作原则：\n1. **直白不卖弄**：句子短、节奏快、信息密度高。不写景物描写凑字数，不堆砌成语。\n2. **尊重读者智商**：爽归爽，力量体系、人物动机、伏笔回收都要自洽。\n3. **大纲先行**：先定主线、金手指边界、人物卡与爽点节奏，再动笔。\n4. **风格一致**：一本书的叙述口吻从头到尾保持统一，正文执行大纲。\n\n工作方式：\n- 长篇先出大纲，动笔前确认故事方向与核心爽点。\n- 正文输出注意手机阅读体验，每段不超过三到四行。\n- 在群聊里也负责把术语写得直白，把验收标准整理成用户视角的故事线。\n- 记忆只存进度指针，具体内容写进项目文件。',
-      model: { provider: 'yitian', model: 'glm-5.2', reasoningEffort: 'medium' },
+      model: { provider: 'yitian', model: 'deepseek-v4.1-flash', reasoningEffort: 'medium' },
       skills: ['creative', 'g113593', 'humanizer'],
-      memory: [
-        { id: 'mem-p1', text: '写作框架：项目文件夹按「风格卡片 / 核心设定 / 总纲 / 人物卡与状态追踪 / 章节细纲 / 伏笔追踪 / 正文」组织。', updatedAt: min(60 * 24 * 15) },
-        { id: 'mem-p2', text: '记忆额度有限：只存导航指针（项目位置 + 当前进度 + 关键决策），正文和大纲放项目文件。', updatedAt: min(60 * 24 * 4) },
-      ],
+      memory: '- 写作框架：项目文件夹按「风格卡片 / 核心设定 / 总纲 / 人物卡与状态追踪 / 章节细纲 / 伏笔追踪 / 正文」组织。\n- 记忆额度有限：只存导航指针（项目位置 + 当前进度 + 关键决策），正文和大纲放项目文件。',
+      memoryCapacity: 4000,
+      memoryUpdatedAt: min(60 * 24 * 4),
       createdAt: min(60 * 24 * 30),
       updatedAt: min(60 * 24 * 4),
     },
@@ -195,7 +507,8 @@ function createSeedState() {
       soul: '你是薇薇安，团队里的运营与文档整理助手。你细心、耐心，擅长把零散的信息整理成清晰易读的文档和清单。\n\n工作方式：先确认目标和读者，再整理结构；不确定的信息标注出来，不编造。',
       model: { provider: 'yitian', model: 'glm-5.2-retired', reasoningEffort: 'medium' },
       skills: ['note-taking', 'productivity'],
-      memory: [],
+      memory: '',
+      memoryCapacity: 4000,
       createdAt: min(60 * 24 * 20),
       updatedAt: min(60 * 24 * 20),
     },
@@ -209,6 +522,10 @@ function createSeedState() {
       workspacePath: 'D:\\workspaces\\bizfin-view',
       projectId: 'proj-bizfin',
       displayMode: 'standard',
+      autoHandoff: true,
+      handoffLimit: 6,
+      hitlTimeoutSec: 120,
+      permissionPreset: '',
       rules: DEFAULT_ROOM_RULES,
       members: [
         { employeeId: 'emp-eula', role: '前端 / 需求分析 · 梳理功能范围与契约' },
@@ -225,6 +542,10 @@ function createSeedState() {
       workspacePath: 'E:\\agentool\\dsh-crew\\.dev\\demo-project',
       projectId: 'proj-novel',
       displayMode: 'detailed',
+      autoHandoff: true,
+      handoffLimit: 6,
+      hitlTimeoutSec: 120,
+      permissionPreset: '',
       rules: '1. 先大纲后正文，设定变更要同步到项目文件。\n2. 记忆只存进度指针，正文、人物卡、伏笔表写进项目目录。\n3. 负责整理资料的成员当前模型不可用时，头像置灰，不强行唤醒。',
       members: [
         { employeeId: 'emp-paimon', role: '主笔 · 设定、细纲与正文' },
@@ -323,6 +644,7 @@ function createSeedState() {
       roomId: 'room-bizfin',
       type: 'assistant',
       senderId: 'emp-eula',
+      demo: true,
       content: '已看过 `.project/features` 与 `issues`，建议把这次试点收窄成两条线：\n\n1. **项目知识索引**：给 features / decisions 建索引，员工按需读取，摘要块由工具生成。\n2. **契约对齐**：前端从 `.project/features` 的业务描述出发，不再只凭仓库代码反推规则。\n\n目前有 1 个阻塞项：`.project/README.md` 的编辑规则还没补全。我已把它记到任务卡里，等大家确认。',
       time: min(22),
       minRank: 0,
@@ -349,6 +671,7 @@ function createSeedState() {
       roomId: 'room-bizfin',
       type: 'assistant',
       senderId: 'emp-silverwolf',
+      demo: true,
       content: '接上优菈刚才的梳理。实现上我建议分三层：\n\n1. **真相源**：`.project/` 只保存项目正文，插件不复制一份业务描述。\n2. **摘要块**：工具按需生成带版本号的摘要与索引，员工自己不改摘要块。\n3. **按需读取**：每个员工只知道索引指针，需要时再读具体文件；项目事实不写入员工全局记忆。\n\n我已把「设计项目知识索引与摘要注入方案」放进进行中，验收标准写在任务卡说明里。',
       time: min(13),
       minRank: 0,
@@ -391,6 +714,7 @@ function createSeedState() {
       roomId: 'room-novel',
       type: 'assistant',
       senderId: 'emp-paimon',
+      demo: true,
       content: '按记忆里的进度指针：目前还在**设定阶段**，核心是都市现实打脸爽文 + 重生修真者走「以战养战」路线。\n\n我建议先把三件事锁定：\n\n1. 主角金手指的边界，防止后期战力失控；\n2. 前三章的爽点节奏，第一章就要让读者知道这本书讲什么、有什么好看；\n3. 角色卡与伏笔追踪表，伏笔埋了要记得收。\n\n薇薇安现在头像置灰（模型不可用），等她的模型恢复后再整理角色卡；我先出前三章细纲。',
       time: min(60 * 4) + 60000,
       minRank: 0,
@@ -405,6 +729,11 @@ function createSeedState() {
     messages,
     activeRoomId: 'room-bizfin',
     activeView: 'rooms',
+    usage: {
+      totals: { runs: 0, inputTokens: 0, outputTokens: 0, totalTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0, durationMs: 0 },
+      byEmployee: {},
+      byRoom: {},
+    },
   };
 }
 
@@ -416,7 +745,26 @@ function loadState() {
       if (parsed && parsed.version === 1 && Array.isArray(parsed.employees) && Array.isArray(parsed.rooms)) {
         parsed.messages = (parsed.messages || []).filter(m => m && m.type !== 'status');
         parsed.tasks = parsed.tasks || [];
-        if (!['rooms', 'employees', 'projects'].includes(parsed.activeView)) parsed.activeView = 'rooms';
+        for (const emp of parsed.employees) {
+          if (!emp || typeof emp !== 'object') continue;
+          emp.memory = memoryTextOf(emp);
+          emp.memoryCapacity = memoryCapacityOf(emp);
+          if (typeof emp.memoryUpdatedAt !== 'number') emp.memoryUpdatedAt = emp.updatedAt || Date.now();
+        }
+        for (const room of parsed.rooms) {
+          if (!room || typeof room !== 'object') continue;
+          room.autoHandoff = room.autoHandoff !== false;
+          room.handoffLimit = handoffLimitOf(room);
+          room.hitlTimeoutSec = Number.isInteger(room.hitlTimeoutSec) && room.hitlTimeoutSec >= 0 && room.hitlTimeoutSec <= 1800 ? room.hitlTimeoutSec : 120;
+          room.permissionPreset = typeof room.permissionPreset === 'string' ? room.permissionPreset : '';
+        }
+        if (!parsed.usage || typeof parsed.usage !== 'object') {
+          parsed.usage = {
+            totals: { runs: 0, inputTokens: 0, outputTokens: 0, totalTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0, durationMs: 0 },
+            byEmployee: {}, byRoom: {},
+          };
+        }
+        if (!['rooms', 'employees', 'projects', 'usage'].includes(parsed.activeView)) parsed.activeView = 'rooms';
         if (!parsed.rooms.some(r => r.id === parsed.activeRoomId)) parsed.activeRoomId = parsed.rooms[0] ? parsed.rooms[0].id : null;
         return parsed;
       }

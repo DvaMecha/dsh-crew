@@ -17,7 +17,7 @@ const outDir = outDirArg || join(root, 'lib')
 mkdirSync(outDir, { recursive: true })
 
 const hostDir = join(root, 'src', 'host')
-const hostFiles = ['index.js', 'domain.js', 'store.js', 'seed.js', 'catalog.js']
+const hostFiles = ['index.js', 'domain.js', 'store.js', 'seed.js', 'catalog.js', 'project-format.js', 'project.js', 'workspaces.js', 'demo-workspaces.js', 'skills.js', 'memory.js', 'handoff.js', 'context.js', 'hitl.js', 'employee-format.js', 'crew-agents.js']
 for (const file of hostFiles) {
   copyFileSync(join(hostDir, file), join(outDir, file))
 }

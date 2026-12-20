@@ -1,0 +1,1535 @@
+// E3/E4 orchestration: real DSH Agents for each employee × room.
+// - one persistent DSH Session per (room, employee), persisted in agent-bindings.json
+// - model/persona/skill scope applied per agent through Agent setup (agent.ctx)
+// - room context delta injected on every turn so every member knows what others did
+// - crew tools maintain .project/ knowledge and room task cards
+// - transient status/tool messages are persisted only as room progress (not agent
+//   memory); final replies carry the DSH session id + tool trace for the UI
+import { randomUUID } from 'node:crypto'
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
+import { MODEL_CATALOG } from './catalog.js'
+import { CrewError } from './domain.js'
+import { getSkill } from './skills.js'
+import { DEFAULT_MEMORY_CAPACITY, memoryCharCount, normalizeMemoryText } from './memory.js'
+import { DEFAULT_HANDOFF_LIMIT, MAX_HANDOFF_DEPTH, normalizeHandoffLimit, parseHandoffMentions, roomAutoHandoff } from './handoff.js'
+import { buildRoomDeltaContext } from './context.js'
+import { DEFAULT_HITL_TIMEOUT_SEC, normalizeHitlTimeoutSec, normalizeQuestionAnswers, sanitizeHitlQuestions } from './hitl.js'
+
+function truncate(s, n) {
+  const str = String(s == null ? '' : s)
+  return str.length > n ? `${str.slice(0, n - 1)}…` : str
+}
+
+function formatError(err) {
+  if (!err) return '未知错误'
+  if (typeof err === 'string') return err
+  if (typeof err.message === 'string' && err.message) return err.message
+  if (typeof err.reason === 'string' && err.reason) return err.reason
+  try { return JSON.stringify(err).slice(0, 400) } catch { return String(err) }
+}
+
+function workspaceKeyOf(p) {
+  const raw = String(p || '').trim()
+  if (!raw) return ''
+  try {
+    let s = resolve(raw).replace(/\\/g, '/')
+    if (process.platform === 'win32') s = s.toLowerCase()
+    return s
+  } catch { return raw.replace(/\\/g, '/').replace(/\/+$/, '') }
+}
+
+function labelForEndReason(reason) {
+  const kind = reason && reason.kind ? String(reason.kind) : ''
+  switch (kind) {
+    case 'completed': return '完成'
+    case 'blocked': return '被阻止（blocked）'
+    case 'max-tokens': return '达到输出上限（max-tokens）'
+    case 'interrupted': return '被中断（interrupted）'
+    case 'aborted': return '已中止'
+    case 'error': return '模型错误'
+    case '': return '缺少结束事件'
+    default: return kind
+  }
+}
+
+function messageText(message) {
+  const blocks = message && Array.isArray(message.content) ? message.content : []
+  return blocks.filter(b => b && b.type === 'text' && typeof b.text === 'string').map(b => b.text).join('').trim()
+}
+
+function summarizeArgs(raw) {
+  if (!raw) return ''
+  try {
+    const obj = JSON.parse(String(raw))
+    if (obj && typeof obj === 'object' && !Array.isArray(obj)) {
+      const entries = Object.entries(obj).slice(0, 2)
+      return entries.map(([k, v]) => `${k}=${truncate(typeof v === 'string' ? v : JSON.stringify(v), 48)}`).join(' ')
+    }
+  } catch { /* not JSON */ }
+  return truncate(raw, 80)
+}
+
+function clock(ts) {
+  try {
+    return new Date(ts || Date.now()).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })
+  } catch { return '' }
+}
+
+function emptyUsage() {
+  return { inputTokens: 0, outputTokens: 0, totalTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0 }
+}
+
+function collectUsage(events) {
+  const total = emptyUsage()
+  for (const ev of events || []) {
+    if (ev.type !== 'assistant/message') continue
+    const usage = ev.data && ev.data.usage
+    if (!usage || typeof usage !== 'object') continue
+    const input = Number(usage.inputTokens) || 0
+    const output = Number(usage.outputTokens) || 0
+    total.inputTokens += input
+    total.outputTokens += output
+    total.totalTokens += Number(usage.totalTokens) >= 0 && Number.isFinite(Number(usage.totalTokens)) ? Number(usage.totalTokens) : (input + output)
+    total.cacheReadTokens += Number(usage.cacheReadTokens) || 0
+    total.cacheWriteTokens += Number(usage.cacheWriteTokens) || 0
+    total.reasoningTokens += Number(usage.reasoningTokens) || 0
+  }
+  return total
+}
+
+function stringTool({ name, description, properties = {}, required = [], execute }) {
+  return {
+    name,
+    description,
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties,
+      ...(required.length ? { required } : {}),
+    },
+    output: {
+      schema: { type: 'string' },
+      render: (_args, value) => [{ type: 'text', text: String(value == null ? '' : value) }],
+    },
+    async execute(args, exec) {
+      return await execute(args && typeof args === 'object' ? args : {}, exec)
+    },
+  }
+}
+
+export class CrewOrchestrator {
+  constructor({ ctx, store, pk, memory = null, dataDir, logger }) {
+    this.ctx = ctx
+    this.store = store
+    this.pk = pk
+    this.memory = memory
+    this.logger = logger
+    this.dataDir = dataDir
+    this.bindingsFile = join(dataDir, 'agent-bindings.json')
+    this.bindings = { version: 1, bindings: {} }
+    this.handles = new Map() // key -> { handle, fingerprint, sessionId }
+    this.queues = new Map() // key -> pending tasks
+    this.loops = new Map() // key -> drain promise
+    this.active = new Map() // key -> current run
+    this.runsBySession = new Map() // sessionId -> run
+    this.attachedSessions = new Set()
+    this.chains = new Map() // E6: chainId -> { id, roomId, limit, turns, visited, active, createdAt }
+    this.pendingHitl = new Map() // E6.5: requestId -> pending approval/question entry (process-local)
+    this.disposed = false
+    // R07: reset/unload advances the epoch; queued/running turns from an older
+    // epoch are cancelled and may not write replies, faults, status or usage.
+    this.epoch = 0
+    this.#loadBindings()
+  }
+
+  #warn(text) {
+    try { this.logger?.warn?.(`[dsh-crew] ${text}`) } catch { /* ignore */ }
+  }
+
+  #loadBindings() {
+    try {
+      if (!existsSync(this.bindingsFile)) return
+      const parsed = JSON.parse(readFileSync(this.bindingsFile, 'utf8'))
+      if (parsed && parsed.bindings && typeof parsed.bindings === 'object') {
+        this.bindings = { version: 1, bindings: parsed.bindings }
+      }
+    } catch (err) { this.#warn(`bindings load failed: ${formatError(err)}`) }
+  }
+
+  #saveBindings() {
+    try {
+      mkdirSync(dirname(this.bindingsFile), { recursive: true })
+      const tmp = `${this.bindingsFile}.tmp-${process.pid}`
+      writeFileSync(tmp, `${JSON.stringify(this.bindings, null, 2)}\n`, 'utf8')
+      renameSync(tmp, this.bindingsFile)
+    } catch (err) { this.#warn(`bindings save failed: ${formatError(err)}`) }
+  }
+
+  #key(roomId, employeeId) { return `${roomId}:${employeeId}` }
+  #getBinding(key) { return this.bindings.bindings[key] || null }
+  #setBinding(key, value) {
+    this.bindings.bindings[key] = { ...(this.bindings.bindings[key] || {}), ...value }
+    this.#saveBindings()
+  }
+
+  async #saveMemory(employeeId, payload) {
+    const out = await this.store.command('employee.memory.set', { employeeId, ...payload })
+    if (this.memory) {
+      try { this.memory.syncFromState(out.state) } catch (err) { this.#warn(`memory file sync failed: ${formatError(err)}`) }
+    }
+    return out.result
+  }
+
+  // ── model catalog / availability ──────────────────────────────────────────
+  async getCatalog() {
+    try {
+      const mc = this.ctx.get('modelController')
+      if (mc && typeof mc.catalog === 'function') {
+        const cat = await mc.catalog()
+        const groups = (cat.groups || []).map(g => ({
+          id: g.id,
+          name: g.name || g.id,
+          models: (g.models || []).map(m => ({
+            id: m.id,
+            name: m.name || m.id,
+            ...(m.reasoning ? {
+              reasoning: {
+                efforts: (m.reasoning.efforts || []).map(e => ({ id: e.id, name: e.name || e.id })),
+                defaultEffort: m.reasoning.defaultEffort,
+              },
+            } : {}),
+          })),
+        }))
+        return { source: 'dsh', groups, default: cat.default || null, failures: cat.failures || [] }
+      }
+    } catch (err) {
+      this.#warn(`model catalog unavailable: ${formatError(err)}`)
+    }
+    return {
+      source: 'fallback',
+      groups: MODEL_CATALOG.map(g => ({ id: g.id, name: g.name, models: g.models.map(m => ({ id: m.id, name: m.name })) })),
+      default: null, failures: [],
+    }
+  }
+
+  #modelEntry(catalog, binding) {
+    if (!binding || !binding.provider || !binding.model) return null
+    const group = (catalog.groups || []).find(g => g.id === binding.provider)
+    const model = group && (group.models || []).find(m => m.id === binding.model)
+    return group && model ? { group, model } : null
+  }
+
+  availabilityFor(emp, state, catalog) {
+    const entry = this.#modelEntry(catalog, emp.model)
+    if (!entry) {
+      const b = emp.model || {}
+      return { ok: false, reason: `模型 ${b.provider || '?'} / ${b.model || '?'} 不在当前 DSH 模型目录中` }
+    }
+    const fault = state.runtimeFaults && state.runtimeFaults[emp.id]
+    if (fault) return { ok: false, fault: true, reason: `调用故障：${fault.reason}` }
+    return { ok: true, providerName: entry.group.name, modelName: entry.model.name, reason: '' }
+  }
+
+  async #availabilitySnapshot() {
+    const snap = await this.store.snapshot()
+    const catalog = await this.getCatalog()
+    const availability = {}
+    for (const emp of snap.state.employees) availability[emp.id] = this.availabilityFor(emp, snap.state, catalog)
+    return { state: snap.state, catalog, availability }
+  }
+
+  async getModelsPayload() {
+    const { catalog, availability } = await this.#availabilitySnapshot()
+    return { catalog, availability, agents: true, permissions: await this.getPermissionCatalog() }
+  }
+
+  async getPermissionCatalog() {
+    try {
+      const pp = this.ctx.get('permissionPresets')
+      if (pp && typeof pp.catalog === 'function') {
+        const cat = pp.catalog()
+        return {
+          available: true,
+          defaultPreset: String(cat.defaultPreset || ''),
+          options: (cat.options || []).map(o => ({
+            value: String(o.value), name: String(o.name || o.value), description: o.description ? String(o.description) : '',
+          })),
+        }
+      }
+    } catch (err) { this.#warn(`permission catalog unavailable: ${formatError(err)}`) }
+    return { available: false, defaultPreset: '', options: [] }
+  }
+
+  async availableEmployeeIds() {
+    // A runtime fault grays the avatar in the UI, but the model route is still
+    // listed, so the user may retry. A successful retry clears the fault.
+    const snap = await this.store.snapshot()
+    const catalog = await this.getCatalog()
+    return snap.state.employees.filter(emp => Boolean(this.#modelEntry(catalog, emp.model))).map(emp => emp.id)
+  }
+
+  // ── queueing / cancellation ───────────────────────────────────────────────
+  activeTurns() {
+    const out = []
+    for (const run of this.active.values()) {
+      out.push({ roomId: run.roomId, employeeId: run.employeeId, status: 'running' })
+    }
+    for (const list of this.queues.values()) {
+      for (const task of list) out.push({ roomId: task.roomId, employeeId: task.employeeId, status: 'queued' })
+    }
+    return out
+  }
+
+  async handleUserMessage(roomId, text, result) {
+    const targets = result && Array.isArray(result.targets) ? result.targets : []
+    if (!targets.length) return []
+    const snap = await this.store.snapshot()
+    const room = snap.state.rooms.find(r => r.id === roomId)
+    const configured = normalizeHandoffLimit(room && room.handoffLimit, DEFAULT_HANDOFF_LIMIT)
+    // Human-explicit mentions always run; the configured limit applies to how
+    // many total turns this human message chain may consume, including initial
+    // targets and automatic handoffs.
+    const chain = {
+      id: randomUUID(), roomId, limit: Math.max(configured, targets.length), turns: 0,
+      visited: new Set(), active: 0, createdAt: Date.now(),
+    }
+    this.chains.set(chain.id, chain)
+    const started = []
+    for (const target of targets) {
+      chain.turns += 1
+      chain.visited.add(target.id)
+      this.enqueueTurn({
+        roomId, employeeId: target.id, employeeName: target.name,
+        userText: text, userMessageId: result.messageId || null, depth: 0, via: 'human',
+      }, chain)
+      started.push(target.id)
+    }
+    return started
+  }
+
+  enqueueTurn(task, chainArg = null) {
+    if (this.disposed) return
+    if (chainArg && this.chains.get(chainArg.id) !== chainArg) return
+    task.epoch = this.epoch
+    let chain = chainArg
+    if (!chain) {
+      // Direct enqueue (tests / single-turn callers): one ad-hoc chain that
+      // still allows bounded auto handoff from this employee's reply.
+      chain = {
+        id: randomUUID(), roomId: task.roomId, limit: DEFAULT_HANDOFF_LIMIT, turns: 1,
+        visited: new Set([task.employeeId]), active: 0, createdAt: Date.now(),
+      }
+      this.chains.set(chain.id, chain)
+    }
+    if (!Number.isInteger(task.depth)) task.depth = 0
+    if (!task.chainId) task.chainId = chain.id
+    chain.active = (chain.active || 0) + 1
+    const key = this.#key(task.roomId, task.employeeId)
+    if (!this.queues.has(key)) this.queues.set(key, [])
+    this.queues.get(key).push(task)
+    if (this.loops.has(key)) return
+    const loop = (async () => {
+      try {
+        while (true) {
+          if (this.disposed) break
+          const queue = this.queues.get(key)
+          if (!queue || queue.length === 0) break
+          const next = queue.shift()
+          if (next.epoch !== this.epoch) { this.#releaseChain(next); continue }
+          await this.#runTurn(next)
+        }
+      } finally {
+        this.loops.delete(key)
+        const queue = this.queues.get(key)
+        if (queue && queue.length === 0) this.queues.delete(key)
+      }
+    })()
+    this.loops.set(key, loop)
+  }
+
+  cancel(roomId, employeeId) {
+    let cancelled = 0
+    for (const [key, queue] of [...this.queues.entries()]) {
+      const [r, e] = key.split(':')
+      if (r !== roomId || (employeeId && e !== employeeId)) continue
+      const keep = []
+      for (const task of queue) {
+        if (employeeId && task.employeeId !== employeeId) keep.push(task)
+        else { cancelled += 1; this.#releaseChain(task) }
+      }
+      if (keep.length) this.queues.set(key, keep)
+      else this.queues.delete(key)
+    }
+    for (const run of [...this.active.values()]) {
+      if (run.roomId !== roomId || (employeeId && run.employeeId !== employeeId)) continue
+      try {
+        run.cancelled = true
+        if (run.agent && typeof run.agent.cancel === 'function') run.agent.cancel({ kind: 'user' })
+        cancelled += 1
+      } catch (err) { this.#warn(`cancel failed: ${formatError(err)}`) }
+    }
+    for (const entry of [...this.pendingHitl.values()]) {
+      if (entry.roomId !== roomId || (employeeId && entry.employeeId !== employeeId)) continue
+      try { entry.cancelByStop() } catch { /* ignore */ }
+    }
+    return { cancelled }
+  }
+
+  disposeAll() {
+    this.disposed = true
+    this.epoch += 1
+    // Stop accepting/starting queued turns and drop pending work first.
+    for (const list of this.queues.values()) for (const task of list) this.#releaseChain(task)
+    this.queues.clear()
+    this.chains.clear()
+    for (const run of this.active.values()) {
+      run.abandoned = true
+      try { run.cancelled = true; run.agent?.cancel?.({ kind: 'user' }) } catch { /* ignore */ }
+    }
+    for (const rec of this.handles.values()) {
+      try { rec.handle?.dispose?.() } catch { /* ignore */ }
+    }
+    for (const entry of [...this.pendingHitl.values()]) {
+      try { entry.cancelByStop() } catch { /* ignore */ }
+    }
+    this.pendingHitl.clear()
+    this.runsBySession.clear()
+    this.handles.clear()
+    this.chains.clear()
+  }
+
+  // R07: state.reset stop protocol. Advance the epoch, cancel queued/running
+  // turns and pending HITL, dispose live handles, and cut Crew's persisted
+  // session bindings so the next turn uses a fresh DSH Session. DSH's own
+  // session history is never deleted here.
+  resetForNewState() {
+    this.epoch += 1
+    for (const list of this.queues.values()) for (const task of list) this.#releaseChain(task)
+    this.queues.clear()
+    this.chains.clear()
+    for (const run of this.active.values()) {
+      run.abandoned = true
+      try { run.cancelled = true; run.agent?.cancel?.({ kind: 'user' }) } catch { /* ignore */ }
+    }
+    for (const [id, entry] of [...this.pendingHitl.entries()]) {
+      this.pendingHitl.delete(id)
+      try { entry.cancelByStop() } catch { /* ignore */ }
+    }
+    for (const rec of this.handles.values()) {
+      try { rec.handle?.dispose?.() } catch { /* ignore */ }
+    }
+    this.handles.clear()
+    this.runsBySession.clear()
+    this.attachedSessions.clear()
+    this.bindings = { version: 1, bindings: {} }
+    this.#saveBindings()
+    return { epoch: this.epoch }
+  }
+
+  #isObsolete(run) {
+    return Boolean(this.disposed || !run || run.abandoned || run.epoch !== this.epoch)
+  }
+
+  #releaseChain(task) {
+    if (!task || !task.chainId) return
+    const chain = this.chains.get(task.chainId)
+    if (!chain) return
+    chain.active = Math.max(0, (chain.active || 0) - 1)
+    if (chain.active === 0) this.chains.delete(task.chainId)
+  }
+
+  // ── E6.5 human-in-the-loop: AI questions + DSH approval requests ──────────
+  #isCrewAgent(agent) {
+    const sid = agent && agent.session && agent.session.id
+    if (!sid) return false
+    if (this.runsBySession.has(sid)) return true
+    for (const rec of this.handles.values()) if (rec.sessionId === sid) return true
+    return Object.values(this.bindings.bindings).some(b => b && b.sessionId === sid)
+  }
+
+  async #hitlContextForAgent(agent) {
+    const sid = agent && agent.session && agent.session.id
+    if (!sid) return null
+    let roomId = null
+    let employeeId = null
+    const run = this.runsBySession.get(sid)
+    if (run) { roomId = run.roomId; employeeId = run.employeeId }
+    if (!roomId) {
+      for (const rec of this.handles.values()) {
+        if (rec.sessionId === sid) { roomId = rec.roomId || null; employeeId = rec.employeeId || null; break }
+      }
+    }
+    if (!roomId) {
+      const entry = Object.entries(this.bindings.bindings).find(([, b]) => b && b.sessionId === sid)
+      if (entry) { const [r, e] = entry[0].split(':'); roomId = r; employeeId = e }
+    }
+    if (!roomId || !employeeId) return null
+    const snap = await this.store.snapshot()
+    const room = snap.state.rooms.find(r => r.id === roomId)
+    const emp = snap.state.employees.find(e => e.id === employeeId)
+    if (!room || !emp) return null
+    return { roomId, employeeId, employeeName: emp.name, room, sessionId: sid }
+  }
+
+  pendingRequests() {
+    return [...this.pendingHitl.values()].map(e => {
+      const base = {
+        id: e.id, kind: e.kind, roomId: e.roomId, employeeId: e.employeeId, employeeName: e.employeeName,
+        sessionId: e.sessionId, createdAt: e.createdAt, expiresAt: e.expiresAt, timeoutSec: e.timeoutSec,
+      }
+      if (e.kind === 'approval') return { ...base, toolName: e.toolName, reason: e.reason, callId: e.callId }
+      return { ...base, questions: e.questions }
+    })
+  }
+
+  // Waterfall listeners registered at the Host root in index.js. Requests from
+  // non-Crew DSH sessions delegate to the built-in/native answerers unchanged.
+  async approvalAnswerer(req, next) {
+    if (!this.#isCrewAgent(req && req.agent)) return next()
+    try {
+      return await this.#requestHitlApproval(req)
+    } catch (err) {
+      this.#warn(`approval answerer failed: ${formatError(err)}`)
+      return 'unavailable'
+    }
+  }
+
+  async questionAnswerer(req, next) {
+    if (!this.#isCrewAgent(req && req.agent)) return next()
+    return await this.#requestHitlQuestion(req)
+  }
+
+  async #requestHitlApproval(req) {
+    const info = await this.#hitlContextForAgent(req.agent)
+    if (!info) return 'unavailable'
+    if (req.signal && req.signal.aborted) return 'cancelled'
+    const { roomId, employeeId, employeeName, room, sessionId } = info
+    const timeoutSec = normalizeHitlTimeoutSec(room.hitlTimeoutSec, DEFAULT_HITL_TIMEOUT_SEC)
+    const createdAt = Date.now()
+    const expiresAt = timeoutSec > 0 ? createdAt + timeoutSec * 1000 : null
+    const toolName = String(req.toolName || 'tool')
+    const reason = String(req.reason || (req.displayReason && (req.displayReason.zh || req.displayReason.en)) || '')
+    const id = randomUUID()
+    let settled = false
+    let timer = null
+    let resolveFn = null
+    const promise = new Promise(resolve => { resolveFn = resolve })
+    const cleanup = () => {
+      if (timer) { clearTimeout(timer); timer = null }
+      if (req.signal && typeof req.signal.removeEventListener === 'function') req.signal.removeEventListener('abort', onAbort)
+      this.pendingHitl.delete(id)
+    }
+    const finish = (outcome, notice) => {
+      if (settled) return false
+      settled = true
+      cleanup()
+      resolveFn(outcome)
+      if (notice) this.#addSystem(roomId, notice, 'info', 1).catch(() => {})
+      return true
+    }
+    const onAbort = () => { finish('cancelled', null) }
+    if (req.signal && typeof req.signal.addEventListener === 'function') req.signal.addEventListener('abort', onAbort, { once: true })
+    if (expiresAt) {
+      timer = setTimeout(() => {
+        finish('rejected', `⏱ ${employeeName} 的权限请求等待超时（${timeoutSec} 秒），按拒绝处理：${toolName}`)
+      }, timeoutSec * 1000)
+    }
+    const entry = {
+      id, kind: 'approval', roomId, employeeId, employeeName, sessionId, createdAt, expiresAt, timeoutSec,
+      toolName, reason, callId: req.callId || null,
+      settle: decision => {
+        const allow = decision === 'allow' || decision === 'allowed-once'
+        return finish(allow ? 'allowed-once' : 'rejected', `${allow ? '✅ 已允许一次' : '⛔ 已拒绝'}：${employeeName} 的权限请求（${toolName}${reason ? ' · ' + reason : ''}）`)
+      },
+      cancelByStop: () => { finish('cancelled', null) },
+    }
+    this.pendingHitl.set(id, entry)
+    await this.#addSystem(roomId, `⏳ ${employeeName} 请求权限：${toolName}${reason ? ' · ' + reason : ''}（等待 ${timeoutSec > 0 ? timeoutSec + ' 秒' : '回答'}）`, 'info', 1)
+    return promise
+  }
+
+  async #requestHitlQuestion(req) {
+    const info = await this.#hitlContextForAgent(req.agent)
+    if (!info) throw new Error('无法定位这条询问所属的 Crew 房间/员工')
+    const { roomId, employeeId, employeeName, room, sessionId } = info
+    if (req.signal && req.signal.aborted) throw new Error('等待你的回答已取消')
+    const timeoutSec = normalizeHitlTimeoutSec(room.hitlTimeoutSec, DEFAULT_HITL_TIMEOUT_SEC)
+    const createdAt = Date.now()
+    const expiresAt = timeoutSec > 0 ? createdAt + timeoutSec * 1000 : null
+    const questions = sanitizeHitlQuestions(req.questions)
+    const id = randomUUID()
+    let settled = false
+    let timer = null
+    let resolveFn = null
+    let rejectFn = null
+    const promise = new Promise((resolve, reject) => { resolveFn = resolve; rejectFn = reject })
+    // R15: cancellation/timeout can settle this promise while the initial
+    // system notice is still being written (before the async function returns
+    // the promise to its caller). Attach a no-op rejection handler immediately
+    // so such an early rejection is never reported as unhandled; the caller
+    // still receives the original promise and its rejection.
+    promise.catch(() => {})
+    const cleanup = () => {
+      if (timer) { clearTimeout(timer); timer = null }
+      if (req.signal && typeof req.signal.removeEventListener === 'function') req.signal.removeEventListener('abort', onAbort)
+      this.pendingHitl.delete(id)
+    }
+    const fail = (message, notice) => {
+      if (settled) return false
+      settled = true
+      cleanup()
+      rejectFn(new Error(message))
+      if (notice) this.#addSystem(roomId, notice, 'info', 1).catch(() => {})
+      return true
+    }
+    const onAbort = () => { fail('等待你的回答已取消', null) }
+    if (req.signal && typeof req.signal.addEventListener === 'function') req.signal.addEventListener('abort', onAbort, { once: true })
+    if (expiresAt) {
+      timer = setTimeout(() => {
+        fail(
+          `等待你的回答超时（${timeoutSec} 秒），未收到回答。不要假设用户已回答或同意；请说明当前假设并继续，或把需要用户决定的问题写在最终回复里。`,
+          `⏱ ${employeeName} 的询问等待超时（${timeoutSec} 秒），未收到回答`,
+        )
+      }, timeoutSec * 1000)
+    }
+    const entry = {
+      id, kind: 'question', roomId, employeeId, employeeName, sessionId, createdAt, expiresAt, timeoutSec, questions,
+      settle: answers => {
+        if (settled) return false
+        settled = true
+        cleanup()
+        resolveFn({ answers })
+        this.#addSystem(roomId, `✅ 已回复 ${employeeName} 的询问`, 'info', 1).catch(() => {})
+        return true
+      },
+      cancelByStop: () => { fail('员工本轮工作已停止，询问已取消', null) },
+    }
+    this.pendingHitl.set(id, entry)
+    await this.#addSystem(roomId, `❓ ${employeeName} 向你提问，等待回答（${timeoutSec > 0 ? '最多 ' + timeoutSec + ' 秒' : '一直等待'}）`, 'info', 1)
+    return promise
+  }
+
+  answerHitl(id, payload) {
+    const entry = this.pendingHitl.get(String(id || ''))
+    if (!entry) throw new CrewError('hitl_not_found', '该询问或权限请求已结束或不存在', 404)
+    if (entry.kind === 'approval') {
+      const p = payload || {}
+      const decision = p.decision === 'allow' || p.allow === true || p.outcome === 'allowed-once' ? 'allow' : 'reject'
+      if (!entry.settle(decision)) throw new CrewError('hitl_already_resolved', '该权限请求已结束', 409)
+      return { resolved: true, kind: 'approval', outcome: decision === 'allow' ? 'allowed-once' : 'rejected' }
+    }
+    const answers = normalizeQuestionAnswers(entry.questions, payload && payload.answers)
+    if (!entry.settle(answers)) throw new CrewError('hitl_already_resolved', '该询问已结束', 409)
+    return { resolved: true, kind: 'question' }
+  }
+
+  // Crew's own write tools participate in DSH's approval policy/seam: under
+  // ask they pause for the same human decision path; under never the DSH
+  // service rejects before prompting. There is no Crew-specific allow-always.
+  async #requireCrewApproval(exec, toolName, reason) {
+    const approval = this.ctx.get('approval')
+    if (!approval || typeof approval.request !== 'function') {
+      throw new Error(`DSH 审批服务不可用，无法执行写入工具 ${toolName}（fail-closed）`)
+    }
+    const agent = exec && exec.agent
+    if (!agent) throw new Error(`工具 ${toolName} 缺少 Agent 上下文，无法请求 DSH 权限`)
+    let outcome
+    try {
+      outcome = await approval.request({
+        agent, toolName, ...(exec && (exec.callId || exec.toolCallId) ? { callId: exec.callId || exec.toolCallId } : {}),
+        reason: `${reason}（Crew 工具权限，遵循当前 DSH 审批策略）`,
+      })
+    } catch (err) {
+      throw new Error(`DSH 权限校验失败：${formatError(err)}`)
+    }
+    if (outcome !== 'allowed-once') {
+      throw new Error(`权限请求未通过（${outcome}），未执行 ${toolName}。请勿绕过权限；请向用户说明需要授权或调整 DSH 权限预设。`)
+    }
+  }
+
+  #applyRoomPermission(room, agent) {
+    const preset = typeof room.permissionPreset === 'string' ? room.permissionPreset.trim() : ''
+    if (!preset) return { applied: false, preset: '' }
+    const fail = reason => {
+      const err = new Error(`应用房间权限预设失败（${preset}）：${reason}；本轮未启动，请检查 DSH 权限服务或房间权限预设后重试`)
+      err.code = 'agent_permission_failed'
+      return err
+    }
+    if (!agent || !agent.session) throw fail('Agent 会话不可用')
+    const pp = this.ctx.get('permissionPresets')
+    if (!pp || typeof pp.set !== 'function') throw fail('DSH 权限预设服务不可用')
+    try {
+      pp.set(agent.session, preset)
+    } catch (err) {
+      throw fail(formatError(err))
+    }
+    return { applied: true, preset }
+  }
+
+  // E4: read-only trace of one DSH employee session, used by the "DSH 会话"
+  // link in the Crew chat. Reads the actual DSH session log (not a Crew copy).
+  async getSessionTrace(sessionId) {
+    if (typeof sessionId !== 'string' || !sessionId) throw new CrewError('session_id_required', '缺少 sessionId', 400)
+    // R16: trace viewing is read-only with respect to Crew state. Use a live
+    // handle or temporarily resume the bound session; never create a session,
+    // never mutate bindings/cursors/handles, and dispose a temporary handle.
+    let events = null
+    const live = [...this.handles.values()].find(x => x.sessionId === sessionId)
+    if (live) {
+      const actual = live.handle && live.handle.agent && live.handle.agent.session && live.handle.agent.session.id
+      if (actual && actual !== sessionId) throw new CrewError('session_id_mismatch', `会话 ID 不一致（期望 ${sessionId}，实际 ${actual}）`, 409)
+      events = await live.handle.agent.session.readEvents()
+    } else {
+      const entry = Object.entries(this.bindings.bindings).find(([, b]) => b && b.sessionId === sessionId)
+      if (!entry) throw new CrewError('session_not_found', '找不到该 DSH 会话（没有 Crew 绑定，也未在运行）', 404)
+      const [roomId, employeeId] = entry[0].split(':')
+      const snap = await this.store.snapshot()
+      const room = snap.state.rooms.find(r => r.id === roomId)
+      const emp = snap.state.employees.find(e => e.id === employeeId)
+      if (!room || !emp) throw new CrewError('session_not_found', '该会话绑定的员工或群聊已不存在，无法只读查看', 404)
+      const agents = this.ctx.get('agents')
+      if (!agents || typeof agents.resume !== 'function') throw new CrewError('agents_unavailable', 'DSH Agent 服务不可用，无法恢复会话读取轨迹', 503)
+      const catalog = await this.getCatalog()
+      const agentOptions = this.#agentOptions(emp, catalog)
+      const setup = (agentCtx, agent) => {
+        this.#setupScope(agentCtx, { room, emp })
+        if (agent && agent.model && typeof agent.model.select === 'function') agent.model.select(agentOptions)
+      }
+      let handle = null
+      try {
+        handle = await agents.resume({ resumeSessionId: sessionId, agentOptions, setup })
+        const actual = handle && handle.agent && handle.agent.session && handle.agent.session.id
+        if (actual !== sessionId) throw new Error(`恢复的会话 ID 不一致（期望 ${sessionId}，实际 ${actual || '未知'}）`)
+        events = await handle.agent.session.readEvents()
+      } catch (err) {
+        throw new CrewError('session_resume_failed', `无法只读恢复该 DSH 会话：${formatError(err)}；未新建会话，Crew 绑定与游标保持不变`, 409)
+      } finally {
+        if (handle) { try { await handle.dispose?.() } catch { /* ignore */ } }
+      }
+    }
+    const items = []
+    const toolNames = new Map()
+    for (const ev of events) {
+      if (ev.type === 'user/message') {
+        const text = messageText(ev.data)
+        if (text) items.push({ type: 'user', text: truncate(text, 6000) })
+      } else if (ev.type === 'assistant/message') {
+        const text = messageText(ev.data && ev.data.message)
+        if (text) items.push({ type: 'assistant', text: truncate(text, 6000) })
+      } else if (ev.type === 'tool/call') {
+        toolNames.set(ev.data.callId, ev.data.name)
+        items.push({ type: 'tool_call', name: ev.data.name, text: truncate(String(ev.data.arguments || ''), 2000) })
+      } else if (ev.type === 'tool/result') {
+        const msg = ev.data && ev.data.message
+        const name = (msg && toolNames.get(msg.toolCallId)) || 'tool'
+        items.push({ type: 'tool_result', name, text: truncate(messageText(msg), 2000), isError: Boolean(msg && msg.isError) })
+      }
+    }
+    return { sessionId, items }
+  }
+
+  // ── live progress via session/event ───────────────────────────────────────
+  onSessionEvent(session, event) {
+    try {
+      const run = this.runsBySession.get(session.id)
+      if (!run || run.finished || this.#isObsolete(run)) return
+      if (event.type === 'tool/call') {
+        const name = event.data && event.data.name ? String(event.data.name) : 'tool'
+        const detail = summarizeArgs(event.data && event.data.arguments)
+        run.toolEvents.push({ name, argsPreview: truncate(detail, 140) })
+        this.#patchStatus(run, { statusKind: 'tool', toolName: name, toolDetail: detail, minRank: 1 })
+      } else if (event.type === 'assistant/message') {
+        const text = messageText(event.data && event.data.message)
+        if (text) run.lastText = text
+      }
+    } catch (err) { this.#warn(`session event handling failed: ${formatError(err)}`) }
+  }
+
+  #patchStatus(run, patch) {
+    if (!run.statusId || run.finished || this.#isObsolete(run)) return
+    this.store.command('message.status.patch', { id: run.statusId, patch }).catch(() => {})
+  }
+
+  async #addSystem(roomId, content, tone = 'danger', minRank = 0) {
+    await this.store.command('message.system.add', { roomId, content, tone, minRank }).catch(err => this.#warn(`system message failed: ${formatError(err)}`))
+  }
+
+  async #removeStatus(run) {
+    if (!run.statusId) return
+    const id = run.statusId
+    run.statusId = null
+    await this.store.command('message.status.remove', { id }).catch(() => {})
+  }
+
+  // ── one agent turn ────────────────────────────────────────────────────────
+  async #runTurn(task) {
+    if (this.disposed || (task.epoch !== undefined && task.epoch !== this.epoch)) return
+    const key = this.#key(task.roomId, task.employeeId)
+    const run = {
+      ...task, key, statusId: null, finished: false, cancelled: false, agent: null, sessionId: null,
+      toolEvents: [], startedAt: Date.now(), lastText: '', epoch: this.epoch, abandoned: false,
+    }
+    this.active.set(key, run)
+    let usageRecorded = false
+    let runReachedModel = false
+    const recordUsage = async usage => {
+      if (usageRecorded) return
+      if (this.#isObsolete(run)) { usageRecorded = true; return }
+      usageRecorded = true
+      try {
+        await this.store.command('usage.record', {
+          roomId: task.roomId, employeeId: task.employeeId, usage: usage || emptyUsage(),
+          durationMs: Date.now() - run.startedAt,
+        })
+      } catch (err) { this.#warn(`usage record failed: ${formatError(err)}`) }
+    }
+    try {
+      const snap = await this.store.snapshot()
+      if (this.#isObsolete(run)) return
+      const state = snap.state
+      const room = state.rooms.find(r => r.id === task.roomId)
+      const emp = state.employees.find(e => e.id === task.employeeId)
+      if (!room || !emp) return
+      const catalog = await this.getCatalog()
+      if (this.#isObsolete(run)) return
+      const entry = this.#modelEntry(catalog, emp.model)
+      if (!entry) {
+        const b = emp.model || {}
+        await this.#addSystem(room.id, `⚠ ${emp.name} 当前不可用：模型 ${b.provider || '?'} / ${b.model || '?'} 不在当前 DSH 模型目录中`, 'danger')
+        return
+      }
+      let projectOverview = null
+      try { projectOverview = await this.pk.overview(room.workspacePath) } catch { projectOverview = null }
+      if (this.#isObsolete(run)) return
+
+      const st = await this.store.command('message.status.add', { roomId: room.id, senderId: emp.id })
+      run.statusId = st.result.id
+      if (this.#isObsolete(run)) return
+      if (run.cancelled) { await this.#removeStatus(run); await this.#addSystem(room.id, `已停止 ${emp.name} 的本轮工作。`); return }
+
+    // Room delta since this employee's last seen public message.
+    const all = st.state.messages.filter(m => m.roomId === room.id && m.type !== 'status')
+    const workspaceKey = workspaceKeyOf(room.workspacePath)
+    const binding = this.#getBinding(key)
+    // R08: when the room's workspace changed, do not inject the old project's
+    // public room history into the fresh Session's first prompt.
+    // R08 re-review: bindings without a valid workspaceKey cannot be verified as
+    // belonging to the current workspace; treat them as unverified/rebound too.
+    const workspaceRebound = Boolean(binding && binding.sessionId && binding.workspaceKey !== workspaceKey)
+    let start = 0
+    if (workspaceRebound) {
+      start = all.length
+    } else if (binding && binding.cursorMessageId) {
+      const idx = all.findIndex(m => m.id === binding.cursorMessageId)
+      if (idx >= 0) start = idx + 1
+    }
+    let delta = workspaceRebound ? [] : all.slice(start)
+      const lastMessageId = all.length ? all[all.length - 1].id : null
+      // R17: commit the incremental cursor only after the prompt is actually
+      // handed to a live agent, so failed creation/resume can be retried.
+    let relevant = delta.filter(m => !(m.type === 'assistant' && m.senderId === emp.id))
+    let prompt = this.#buildPrompt({ room, emp, state, delta: relevant, projectOverview, userText: task.userText })
+
+    const ensured = await this.#ensureAgent({ room, emp, catalog, projectOverview })
+    if (this.#isObsolete(run)) return
+    if (ensured.freshSession && !workspaceRebound && binding && binding.cursorMessageId) {
+      // R17: a fresh Session created after a failed resume must not inherit the
+      // old Session's cursor; rebuild with the complete public room delta.
+      relevant = all.filter(m => !(m.type === 'assistant' && m.senderId === emp.id))
+      prompt = this.#buildPrompt({ room, emp, state, delta: relevant, projectOverview, userText: task.userText })
+    }
+      const handle = ensured.handle
+      run.agent = handle.agent
+      run.sessionId = ensured.sessionId
+      this.runsBySession.set(ensured.sessionId, run)
+      if (run.cancelled) { await this.#removeStatus(run); await this.#addSystem(room.id, `已停止 ${emp.name} 的本轮工作。`); return }
+
+      const fromSeq = handle.agent.session.seq
+      const userMessage = { id: randomUUID(), role: 'user', content: [{ type: 'text', text: prompt }], source: { kind: 'user' } }
+      runReachedModel = true
+      handle.agent.followup(userMessage)
+      if (lastMessageId) this.#setBinding(key, { ...(this.#getBinding(key) || {}), cursorMessageId: lastMessageId, updatedAt: Date.now() })
+      await handle.agent.whenIdle()
+      if (this.#isObsolete(run)) return
+      run.finished = true
+
+      let events = []
+      let readError = ''
+      try { events = await handle.agent.session.readEvents(fromSeq) } catch (err) {
+        readError = formatError(err)
+        this.#warn(`readEvents failed: ${readError}`)
+      }
+      if (this.#isObsolete(run)) return
+      let lastText = ''
+      let reason = null
+      let errorText = ''
+      const tools = []
+      for (const ev of events) {
+        if (ev.type === 'tool/call') tools.push({ name: ev.data.name, argsPreview: summarizeArgs(ev.data.arguments) })
+        else if (ev.type === 'assistant/message') {
+          const text = messageText(ev.data && ev.data.message)
+          if (text) lastText = text
+        } else if (ev.type === 'turn/end') {
+          reason = ev.data && ev.data.reason
+          if (reason && reason.kind === 'error') errorText = formatError(reason.error)
+        }
+      }
+      const usage = collectUsage(events)
+      await recordUsage(usage)
+      if (this.#isObsolete(run)) return
+      if (run.cancelled || (reason && reason.kind === 'aborted')) {
+        await this.#removeStatus(run)
+        await this.#addSystem(room.id, `已停止 ${emp.name} 的本轮工作。`)
+        return
+      }
+      if (reason && reason.kind === 'error') throw new Error(errorText || '模型调用失败')
+      if (readError) throw new Error(`读取本轮会话事件失败：${readError}；本轮未完成，未清除故障，也未自动接棒`)
+      const endLabel = labelForEndReason(reason)
+      const completed = Boolean(reason && reason.kind === 'completed')
+      const observedText = lastText || run.lastText || ''
+      if (!completed) {
+        // R14: non-completed turns (blocked/max-tokens/interrupted/missing end/
+        // read failure) never clear faults and never trigger auto handoff.
+        // Partial text may be shown, but is explicitly labelled incomplete.
+        if (!observedText) {
+          await this.#removeStatus(run)
+          await this.#addSystem(room.id, `⚠ ${emp.name} 的本轮工作未完成（${endLabel}），没有生成最终回复；未清除故障，也未自动接棒。`, 'info', 1)
+          return
+        }
+        const partialTrace = {
+          sessionId: ensured.sessionId, tools: tools.slice(0, 40), durationMs: Date.now() - run.startedAt,
+          usage, incomplete: true, endReason: reason && reason.kind ? String(reason.kind) : 'missing',
+        }
+        await this.store.command('message.reply', {
+          roomId: room.id, statusId: run.statusId, senderId: emp.id,
+          content: `${observedText}\n\n（未完成：本轮在「${endLabel}」结束，以上内容可能不完整；未清除故障，也未自动派发后续同事。）`,
+          demo: false, sessionId: ensured.sessionId, trace: partialTrace,
+        })
+        if (this.#isObsolete(run)) return
+        run.statusId = null
+        await this.#addSystem(room.id, `⚠ ${emp.name} 的本轮工作未完成（${endLabel}）；已保留可显示的部分内容，未自动接棒。`, 'info', 1)
+        return
+      }
+      const canFinalize = Boolean(observedText) && completed
+      if (!observedText) lastText = '（本轮没有生成可显示的文字回复）'
+      else lastText = observedText
+      const trace = {
+        sessionId: ensured.sessionId,
+        tools: tools.slice(0, 40),
+        durationMs: Date.now() - run.startedAt,
+        usage,
+        ...(canFinalize ? {} : { incomplete: true, endReason: reason && reason.kind ? String(reason.kind) : 'missing' }),
+      }
+      await this.store.command('message.reply', {
+        roomId: room.id, statusId: run.statusId, senderId: emp.id, content: lastText,
+        demo: false, sessionId: ensured.sessionId, trace,
+      })
+      if (this.#isObsolete(run)) return
+      run.statusId = null
+      if (canFinalize) {
+        await this.store.command('agent.fault.clear', { employeeId: emp.id }).catch(() => {})
+        try { await this.#scheduleHandoff({ run, room, emp, text: lastText }) } catch (err) { this.#warn(`auto handoff failed: ${formatError(err)}`) }
+      } else {
+        await this.#addSystem(room.id, `⚠ ${emp.name} 的本轮工作未产生可确认的最终正文；未清除故障，也未自动接棒。`, 'info', 1)
+      }
+    } catch (err) {
+      run.finished = true
+      if (this.#isObsolete(run)) return
+      if (!usageRecorded && runReachedModel) await recordUsage(emptyUsage())
+      try {
+        const snap = await this.store.snapshot()
+        const emp = snap.state.employees.find(e => e.id === task.employeeId)
+        const name = emp ? emp.name : '员工'
+        await this.#removeStatus(run)
+        const reason = formatError(err)
+        await this.store.command('agent.fault.set', { employeeId: task.employeeId, reason }).catch(() => {})
+        await this.#addSystem(task.roomId, `⚠ ${name} 调用失败：${reason}`, 'danger')
+      } catch (err2) { this.#warn(`turn failure cleanup failed: ${formatError(err2)}`) }
+    } finally {
+      run.finished = true
+      if (this.active.get(key) === run) this.active.delete(key)
+      if (run.sessionId && this.runsBySession.get(run.sessionId) === run) this.runsBySession.delete(run.sessionId)
+      this.#releaseChain(run)
+    }
+  }
+
+  // E6: AI-to-AI auto handoff. A successful employee reply may mention other
+  // room members in its final text. Each human message owns one chain; the
+  // chain enforces total turns, max depth and once-per-employee anti-loop.
+  async #scheduleHandoff({ run, room: roomSnapshot, emp, text }) {
+    if (!run.chainId || this.#isObsolete(run)) return
+    const chain = this.chains.get(run.chainId)
+    if (!chain) return
+    const snap = await this.store.snapshot()
+    if (this.#isObsolete(run) || this.chains.get(run.chainId) !== chain) return
+    const state = snap.state
+    const room = state.rooms.find(r => r.id === run.roomId)
+    if (!room || !roomAutoHandoff(room)) return
+    const mentioned = parseHandoffMentions(text, room, state.employees).filter(x => x.id !== emp.id)
+    if (mentioned.length === 0) return
+    const nextDepth = (run.depth || 0) + 1
+    // R12: resolve the async catalog BEFORE the reservation loop. The loop
+    // below has no awaits: checking visited/turns/limit/model availability,
+    // reserving the budget/visited slot and enqueueing happen atomically in one
+    // event-loop turn, so parallel replies cannot oversubscribe the chain or
+    // wake the same employee twice.
+    let catalog = null
+    if (mentioned.some(t => !chain.visited.has(t.id))) {
+      catalog = await this.getCatalog()
+      if (this.#isObsolete(run) || this.chains.get(run.chainId) !== chain) return
+    }
+    const notices = []
+    const pushNotice = text => { if (!notices.includes(text)) notices.push(text) }
+    for (const target of mentioned) {
+      if (chain.visited.has(target.id)) {
+        pushNotice(`防循环：@${target.name} 在本轮已自动接棒过，未重复唤起`)
+        continue
+      }
+      if (chain.turns >= chain.limit) {
+        pushNotice(`已达自动接棒上限（${chain.limit} 轮），未继续唤起 @${target.name}`)
+        continue
+      }
+      if (nextDepth > MAX_HANDOFF_DEPTH) {
+        pushNotice(`已达自动接棒深度上限（最多 ${MAX_HANDOFF_DEPTH} 次接棒），未继续唤起 @${target.name}`)
+        continue
+      }
+      if (!catalog || !this.#modelEntry(catalog, target.model)) {
+        pushNotice(`@${target.name} 当前模型不可用，未自动接棒`)
+        continue
+      }
+      // Atomic reservation (no await between checks above and updates below).
+      chain.turns += 1
+      chain.visited.add(target.id)
+      this.enqueueTurn({
+        roomId: room.id, employeeId: target.id, employeeName: target.name,
+        userText: `自动接棒：${emp.name} 在回复中提到了你（@${target.name}），请阅读房间上下文并接手下一步。`,
+        userMessageId: run.userMessageId, depth: nextDepth, via: 'handoff', fromEmployeeId: emp.id,
+      }, chain)
+      pushNotice(`自动接棒：${emp.name} → ${target.name}（第 ${chain.turns}/${chain.limit} 轮，深度 ${nextDepth}）`)
+    }
+    if (notices.length && !this.#isObsolete(run) && this.chains.get(run.chainId) === chain) await this.#addSystem(room.id, notices.join('；'), 'info')
+  }
+
+  // ── prompt assembly ───────────────────────────────────────────────────────
+  #buildPrompt({ room, emp, state, delta, projectOverview, userText }) {
+    const me = room.members.find(m => m.employeeId === emp.id)
+    const role = (me && me.role) || '群成员'
+    const members = room.members.map(m => {
+      const e = state.employees.find(x => x.id === m.employeeId)
+      return e ? `- ${e.name}（${e.title || '团队成员'}）：${m.role || '群成员'}` : ''
+    }).filter(Boolean).join('\n')
+    const summary = projectOverview && projectOverview.initialized
+      ? truncate(projectOverview.summary, 6000)
+      : '（当前工作区尚未初始化 .project/；如需可调用 crew_init_project）'
+    const deltaContext = buildRoomDeltaContext({ delta, state })
+    const deltaText = deltaContext.text
+    const autoOn = roomAutoHandoff(room)
+    const handoffLimit = normalizeHandoffLimit(room.handoffLimit, DEFAULT_HANDOFF_LIMIT)
+    const handoffLine = autoOn
+      ? `自动接棒：已开启。每条用户消息链路的自动接棒上限为 ${handoffLimit} 轮（含最初点名；若用户一条消息显式点名更多人，则以显式人数为准），自动接棒深度最多 ${MAX_HANDOFF_DEPTH} 次，同一位同事在同一链路只自动接棒一次。只在确实需要某位同事行动时，在最终回复正文里直接 @对方姓名 或 @成员id；系统会自动把接力棒交给对方，不要 @all，不要客套式 @。`
+      : '自动接棒：已关闭。你可以在回复里 @同事，但系统不会自动唤醒对方，由用户决定下一步。'
+    const deltaTitle = deltaContext.compressed
+      ? `房间新动态（自你上次同步以来；更早内容已自动压缩为摘要，完整记录仍在房间日志与 .project/）：`
+      : `房间新动态（自你上次同步以来，按时间顺序；其他成员的发言都来自同一房间上下文）：`
+    return [
+      '【Crew 群聊上下文同步】',
+      `你是「${emp.name}」（${emp.title || '团队成员'}），当前在群聊「${room.name}」中工作。`,
+      `群聊主题：${room.topic || '（未填写）'}`,
+      `你在本群的责任定位：${role}`,
+      `项目工作区：${room.workspacePath}。项目知识只位于该工作区的 .project/ 目录，不能读取或修改其他项目的知识。`,
+      `群规：\n${room.rules || '（无）'}`,
+      `当前小组成员：\n${members || '- 无'}`,
+      '你可以使用工具：crew_list_project / crew_read_project 按需读取项目知识；crew_update_project_status / crew_create_issue / crew_append_decision / crew_upsert_project_task / crew_init_project 维护 .project/；crew_task_list / crew_task_create / crew_task_update 维护本群任务卡；crew_skill 加载分配给你的技能；crew_memory_read / crew_memory_write 读取和维护你的个人长期记忆文件；crew_ask_user 在确实需要用户拍板、澄清方向或缺少关键信息时向用户提问（等待时间受群设置“人工响应等待”限制，超时会返回未回答错误；不要假设用户已同意）。对项目文件与任务卡的修改会自动同步到房间记录，并遵守 .project/README.md 的编辑规则（决策只追加、摘要由工具生成）；写入类 Crew 工具会按 DSH 审批策略向你请求一次人工授权，被拒绝时不要绕过，向用户说明即可。',
+      `项目知识摘要（由工具根据 .project 生成，细节请按需读取）：\n${summary}`,
+      handoffLine,
+      `${deltaTitle}\n${deltaText || '（暂无）'}`,
+      `本轮用户消息：${userText || '（见上方最新消息）'}`,
+      `回复要求：你是群聊中的这位 AI 员工。先用工具完成必要的工作（如读取项目知识、更新状态/任务卡），然后用简洁自然的中文给出最终回复，直接面向群里的同事和用户。不要输出工具调用 JSON。${autoOn ? '需要同事接手时请在最终回复正文里明确 @同事姓名或 @成员id（系统会自动接棒，有轮数/深度/防循环上限）。' : '本群自动接棒已关闭，@同事不会自动唤醒对方。'}`,
+    ].join('\n\n')
+  }
+
+  #agentOptions(emp, catalog) {
+    const opts = { provider: emp.model.provider, model: emp.model.model }
+    const entry = this.#modelEntry(catalog, emp.model)
+    const effort = emp.model.reasoningEffort
+    if (effort && entry && entry.model.reasoning && entry.model.reasoning.efforts.some(e => e.id === effort)) opts.reasoningEffort = effort
+    return opts
+  }
+
+  // ── agent lifecycle + scoped persona / skills / tools ──────────────────────
+  async #ensureAgent({ room, emp, catalog, projectOverview }) {
+    const key = this.#key(room.id, emp.id)
+    const workspaceKey = workspaceKeyOf(room.workspacePath)
+    const role = (room.members.find(m => m.employeeId === emp.id) || {}).role || ''
+    const fingerprint = JSON.stringify({
+      emp: {
+        name: emp.name, title: emp.title, soul: emp.soul, skills: emp.skills || [], model: emp.model,
+        memory: normalizeMemoryText(emp.memory), memoryCapacity: emp.memoryCapacity || DEFAULT_MEMORY_CAPACITY,
+      },
+      room: {
+        name: room.name, topic: room.topic, rules: room.rules, role, workspacePath: room.workspacePath,
+        autoHandoff: roomAutoHandoff(room), handoffLimit: normalizeHandoffLimit(room.handoffLimit, DEFAULT_HANDOFF_LIMIT),
+        members: room.members.map(m => ({ id: m.employeeId, role: m.role || '' })),
+      },
+    })
+    let binding = this.#getBinding(key)
+    // R08: a room rebound to a different workspace must not resume the old
+    // project's DSH Session. Cut the Crew binding so a fresh session is created
+    // (DSH's own session history is left untouched), and drop the old handle.
+    if (binding && binding.sessionId && binding.workspaceKey !== workspaceKey) {
+      const legacyUnverified = typeof binding.workspaceKey !== 'string' || !binding.workspaceKey
+      if (legacyUnverified) {
+        this.#warn(`legacy binding for ${key} has no workspaceKey; refusing to resume it and starting a fresh DSH session`)
+        await this.#addSystem(room.id, `⚠ ${emp.name} 的旧会话绑定缺少工作区标识，无法确认其是否仍属于当前项目；已为当前工作区新建 DSH 会话（旧 DSH 历史日志保留，不会删除）。`, 'info', 1)
+      } else {
+        this.#warn(`workspace changed for ${key}; cutting Crew binding and starting a fresh DSH session`)
+      }
+      delete this.bindings.bindings[key]
+      this.#saveBindings()
+      binding = null
+    }
+    const existing = this.handles.get(key)
+    if (existing && existing.fingerprint === fingerprint) {
+      try {
+        this.#applyRoomPermission(room, existing.handle && existing.handle.agent)
+      } catch (err) {
+        // A handle whose required permission preset could not be applied is not
+        // a valid cached handle: dispose it and surface the failure.
+        try { await existing.handle?.dispose?.() } catch { /* ignore */ }
+        this.handles.delete(key)
+        throw err
+      }
+      return existing
+    }
+    if (existing) {
+      try { await existing.handle.dispose() } catch { /* ignore */ }
+      this.handles.delete(key)
+    }
+    const agents = this.ctx.get('agents')
+    if (!agents || typeof agents.create !== 'function') throw new Error('DSH Agent 服务不可用')
+    const agentOptions = this.#agentOptions(emp, catalog)
+    const makeSetup = isResume => (agentCtx, agent) => {
+      this.#setupScope(agentCtx, { room, emp })
+      if (isResume && agent && agent.model && typeof agent.model.select === 'function') {
+        try { agent.model.select(agentOptions) } catch (err) {
+          const e = new Error(`DSH 模型选择失败：${formatError(err)}；本轮未启动，请检查模型绑定后重试`)
+          e.code = 'agent_model_select_failed'
+          throw e
+        }
+      }
+    }
+
+    let handle = null
+    let sessionId = null
+    let freshSession = false
+    if (binding && binding.sessionId) {
+      try {
+        handle = await agents.resume({ resumeSessionId: binding.sessionId, agentOptions, setup: makeSetup(true) })
+        sessionId = binding.sessionId
+        if (handle && handle.agent && handle.agent.session && handle.agent.session.id && handle.agent.session.id !== binding.sessionId) {
+          const actual = handle.agent.session.id
+          try { await handle.dispose?.() } catch { /* ignore */ }
+          const e = new Error(`恢复的 DSH 会话 ID 不一致（期望 ${binding.sessionId}，实际 ${actual}）；本轮未启动`)
+          e.code = 'agent_session_mismatch'
+          throw e
+        }
+      } catch (err) {
+        if (err && (err.code === 'agent_scope_failed' || err.code === 'agent_model_select_failed' || err.code === 'agent_session_mismatch')) throw err
+        this.#warn(`resume ${key} failed (${formatError(err)}); creating a fresh session`)
+        handle = null
+        sessionId = null
+      }
+    }
+    if (!handle) {
+      sessionId = randomUUID()
+      freshSession = true
+      handle = await agents.create({ sessionId, agentOptions, meta: { cwd: room.workspacePath }, setup: makeSetup(false) })
+      if (handle && handle.agent && handle.agent.session && handle.agent.session.id && handle.agent.session.id !== sessionId) {
+        const actual = handle.agent.session.id
+        try { await handle.dispose?.() } catch { /* ignore */ }
+        const e = new Error(`新建的 DSH 会话 ID 不一致（期望 ${sessionId}，实际 ${actual}）；本轮未启动`)
+        e.code = 'agent_session_mismatch'
+        throw e
+      }
+      // R17: a brand-new Session gets a fresh binding without an inherited
+      // cursor; a retry can therefore re-deliver context the failed session
+      // never actually consumed.
+      this.#setBinding(key, { sessionId, workspaceKey, updatedAt: Date.now() })
+    }
+    try {
+      this.#applyRoomPermission(room, handle.agent)
+    } catch (err) {
+      try { await handle.dispose?.() } catch { /* ignore */ }
+      const current = this.#getBinding(key)
+      if (freshSession && current && current.sessionId === sessionId) {
+        delete this.bindings.bindings[key]
+        this.#saveBindings()
+      }
+      throw err
+    }
+    const rec = { handle, fingerprint, sessionId, roomId: room.id, employeeId: emp.id, freshSession }
+    this.handles.set(key, rec)
+    this.#attachSession(sessionId, room).catch(() => {})
+    return rec
+  }
+
+  // Make the crew employee's DSH session visible in its project workspace in the
+  // native DSH sidebar. Membership is an explicit list (workspace.attachSession),
+  // not implied by the session cwd. Failure never blocks the employee turn.
+  async #attachSession(sessionId, room) {
+    if (this.attachedSessions.has(sessionId)) return
+    try {
+      const reg = this.ctx.get('workspaceRegistry')
+      if (!reg || typeof reg.create !== 'function') return
+      let ws
+      try { ws = await reg.create(room.workspacePath, `${room.name} · Crew 员工会话`) }
+      catch { ws = await reg.create(room.workspacePath) }
+      if (!ws || typeof ws.attachSession !== 'function') return
+      if (Array.isArray(ws.sessionIds) && ws.sessionIds.includes(sessionId)) { this.attachedSessions.add(sessionId); return }
+      for (const delay of [0, 150, 400]) {
+        if (delay) await new Promise(resolve => setTimeout(resolve, delay))
+        try {
+          await ws.attachSession(sessionId)
+          this.attachedSessions.add(sessionId)
+          return
+        } catch (err) {
+          if (delay === 400) this.#warn(`attach session ${sessionId} failed: ${formatError(err)}`)
+        }
+      }
+    } catch (err) { this.#warn(`workspace attach failed: ${formatError(err)}`) }
+  }
+
+  #setupScope(agentCtx, { room, emp }) {
+    const role = (room.members.find(m => m.employeeId === emp.id) || {}).role || '群成员'
+    const persona = [
+      '【Crew 员工身份】',
+      `你是「${emp.name}」，岗位：${emp.title || '团队成员'}。`,
+      '',
+      emp.soul || '（未填写人设）',
+      '',
+      `你当前服务的群聊：「${room.name}」。你在本群的责任定位：${role}。`,
+      `项目工作区：${room.workspacePath}。项目知识只在该工作区的 .project/ 目录。`,
+      '请始终以这位员工的身份、性格与工作方式回应；遵守群规与 .project/README.md 的编辑规则。',
+    ].join('\n')
+    const skillDefs = (emp.skills || []).map(getSkill).filter(Boolean)
+    const skillsText = [
+      '【你的专属技能包】以下技能只分配给你本人；需要时调用 crew_skill 工具加载全文：',
+      ...(skillDefs.length ? skillDefs.map(s => `- ${s.name}@${s.version || '1.0.0'}：${s.description}`) : ['- （尚未分配技能包）']),
+      '内置通用 skill 工具已对你关闭；不要尝试加载未分配给你的技能，也不要读取其他员工的技能包。',
+    ].join('\n')
+    const memoryText = normalizeMemoryText(emp.memory)
+    const memoryCapacity = emp.memoryCapacity || DEFAULT_MEMORY_CAPACITY
+    const memoryUsed = memoryCharCount(memoryText)
+    const memoryPrompt = [
+      `【你的长期记忆文件 · ${memoryUsed}/${memoryCapacity} 字符】`,
+      '这是只属于你的跨项目长期记忆。项目事实、正文和细节留在项目工作区的 .project/；这里只记长期有效的偏好、职责教训、关键结论与导航指针，不要写密钥或编造事实。',
+      `你可以调用 crew_memory_read 读取当前记忆文件，用 crew_memory_write 维护它（mode=replace 全量重写/整理，mode=append 追加）。记忆文件容量为 ${memoryCapacity} 字符，超出会被拒绝；请主动压缩、合并、删旧，保持精简有用。`,
+      '--- 当前记忆文件开始 ---',
+      memoryText || '（空）',
+      '--- 当前记忆文件结束 ---',
+    ].join('\n')
+    // R10: scope initialization is fail-closed. A missing or throwing
+    // restriction/registration/prompt setup must prevent the turn from starting;
+    // a partially initialized handle is never treated as ready.
+    const scopeFail = (message, err) => {
+      const e = new Error(`${message}：${formatError(err)}；本轮未启动，请检查 DSH Agent 能力或插件配置后重试`)
+      e.code = 'agent_scope_failed'
+      return e
+    }
+    try {
+      if (!agentCtx.systemPrompt || typeof agentCtx.systemPrompt.section !== 'function') throw new Error('systemPrompt.section 不可用')
+      agentCtx.systemPrompt.section({ name: 'dsh-crew:identity', order: 30, interpolate: false, text: persona })
+      agentCtx.systemPrompt.section({ name: 'dsh-crew:memory', order: 35, interpolate: false, text: memoryPrompt })
+      agentCtx.systemPrompt.section({ name: 'dsh-crew:skills', order: 40, interpolate: false, text: skillsText })
+    } catch (err) { throw scopeFail('人设/记忆/技能提示初始化失败（systemPrompt）', err) }
+    try {
+      if (!agentCtx.tools || typeof agentCtx.tools.restrict !== 'function') throw new Error('tools.restrict 不可用，无法确认全局 skill 工具已关闭')
+      // Structural skill isolation: the global skills catalog/tool is not available to
+      // crew employees; they only get the crew_skill tool scoped to their assigned packs.
+      agentCtx.tools.restrict({ deny: ['skill'] })
+    } catch (err) { throw scopeFail('技能隔离初始化失败（tools.restrict）', err) }
+    try {
+      if (!agentCtx.tools || typeof agentCtx.tools.register !== 'function') throw new Error('tools.register 不可用，无法注册 Crew 工具')
+      for (const def of this.#buildTools({ room, emp, skillDefs })) {
+        agentCtx.tools.register(def)
+      }
+    } catch (err) { throw scopeFail('Crew 工具注册失败（tools.register）', err) }
+  }
+
+  // ── crew tools (project knowledge + task cards + skills) ──────────────────
+  #buildTools({ room, emp, skillDefs }) {
+    const path = room.workspacePath
+    const self = this
+    const skills = new Map(skillDefs.map(s => [s.name, s]))
+    const statusNames = { todo: '待办', doing: '进行中', blocked: '阻塞', done: '已完成' }
+
+    const tasksOfRoom = async () => {
+      const snap = await self.store.snapshot()
+      return snap.state.tasks.filter(t => t.roomId === room.id)
+    }
+    const resolveAssignee = async value => {
+      if (value === undefined || value === null) return undefined
+      const s = String(value).trim()
+      if (!s) return ''
+      if (s === 'you' || s === '你' || s === '用户') return 'you'
+      const snap = await self.store.snapshot()
+      const found = snap.state.employees.find(e => e.id === s || e.name === s)
+      if (!found) throw new Error(`找不到员工负责人：${s}`)
+      return found.id
+    }
+
+    return [
+      stringTool({
+        name: 'crew_skill',
+        description: '加载分配给你的某个技能包的完整说明。只能加载你自己的技能；名称必须来自你的专属技能包列表。',
+        properties: { name: { type: 'string', description: '技能名称（如 software-development）' } },
+        required: ['name'],
+        execute: async args => {
+          const skill = skills.get(String(args.name || ''))
+          if (!skill) throw new Error(`技能「${String(args.name || '')}」未分配给你。可用技能：${[...skills.keys()].join('、') || '无'}`)
+          return `# 技能：${skill.name}@${skill.version || '1.0.0'}\n\n${skill.body}`
+        },
+      }),
+      stringTool({
+        name: 'crew_memory_read',
+        description: '读取你的个人长期记忆文件全文与容量（已用/上限字符）。该记忆只属于你，会跨项目/群聊携带。',
+        execute: async () => {
+          const snap = await self.store.snapshot()
+          const current = snap.state.employees.find(e => e.id === emp.id) || emp
+          const text = normalizeMemoryText(current.memory)
+          const capacity = current.memoryCapacity || DEFAULT_MEMORY_CAPACITY
+          const used = memoryCharCount(text)
+          return `我的长期记忆文件（${used}/${capacity} 字符，剩余 ${Math.max(0, capacity - used)}）\n\n${text || '（空）'}`
+        },
+      }),
+      stringTool({
+        name: 'crew_memory_write',
+        description: '维护你的个人长期记忆文件：mode=replace（默认）用新内容整体重写/压缩记忆；mode=append 追加到末尾。写入后总字符数不能超过你的记忆容量，超出会被拒绝（不会静默截断）。',
+        properties: {
+          content: { type: 'string', description: '要写入的 Markdown 记忆内容（replace 时为整份新记忆；append 时为追加片段）' },
+          mode: { type: 'string', enum: ['replace', 'append'], description: 'replace 全量重写（默认）或 append 追加' },
+        },
+        required: ['content'],
+        execute: async (args, exec) => {
+          await self.#requireCrewApproval(exec, 'crew_memory_write', `更新 ${emp.name} 的长期记忆文件`)
+          const incoming = normalizeMemoryText(args.content)
+          const mode = args.mode === 'append' ? 'append' : 'replace'
+          // R05: append sends only the delta; the domain command merges it with
+          // the latest memory inside the store's serial queue and validates
+          // capacity there. Replace carries the observed memory version so a
+          // concurrent append cannot be silently overwritten.
+          let payload
+          if (mode === 'append') {
+            payload = { append: incoming }
+          } else {
+            const snap = await self.store.snapshot()
+            const current = snap.state.employees.find(e => e.id === emp.id)
+            if (!current) throw new Error('员工已不存在，无法写入记忆')
+            payload = { text: incoming, expectedMemoryUpdatedAt: current.memoryUpdatedAt, expectedMemoryVersion: Number.isInteger(current.memoryVersion) && current.memoryVersion >= 0 ? current.memoryVersion : 0 }
+          }
+          const saved = await self.#saveMemory(emp.id, payload)
+          const used = Number(saved && saved.used) || 0
+          const capacity = Number(saved && saved.capacity) || (emp.memoryCapacity || DEFAULT_MEMORY_CAPACITY)
+          return `已${mode === 'append' ? '追加' : '更新'}你的长期记忆文件：${used}/${capacity} 字符，剩余 ${Math.max(0, capacity - used)} 字符。`
+        },
+      }),
+      stringTool({
+        name: 'crew_list_project',
+        description: '列出当前群聊绑定项目的 .project/ 摘要、条目索引与文件列表（只读，不返回全文）。',
+        execute: async () => {
+          const ov = await self.pk.overview(path)
+          if (!ov.initialized) return '当前项目工作区尚未初始化 .project/，可调用 crew_init_project。'
+          return `${ov.summary}\n\n文件列表：\n${ov.files.map(f => `- ${f.path}${f.generated ? '（工具生成）' : ''}`).join('\n')}`
+        },
+      }),
+      stringTool({
+        name: 'crew_read_project',
+        description: '按需读取当前项目 .project/ 下的某个文件全文，例如 SUMMARY.md、README.md、features/F-xxx.md、decisions/D-001-xxx.md。',
+        properties: { file: { type: 'string', description: '相对 .project/ 的文件路径' } },
+        required: ['file'],
+        execute: async args => (await self.pk.readFile(path, String(args.file || ''))).content,
+      }),
+      stringTool({
+        name: 'crew_init_project',
+        description: '初始化当前项目的 .project/ 目录：创建默认目录、README 编辑规则与 SUMMARY.md（已有文件不会被覆盖）。',
+        execute: async (_args, exec) => {
+          await self.#requireCrewApproval(exec, 'crew_init_project', `初始化 ${room.name} 的 .project/ 知识目录`)
+          const ov = await self.pk.ensureInit(path)
+          return `已初始化 .project/：${ov.manifest.name}，文件 ${ov.files.length} 个。`
+        },
+      }),
+      stringTool({
+        name: 'crew_ask_user',
+        description: '向用户提出一个或多个问题并等待回答（支持选项、多选与补充文字）。当需要用户拍板、授权方向或缺少关键信息时使用；用户等待时间受群设置的“人工响应等待”限制，超时会返回未回答错误。返回值是包含 answers 的 JSON。',
+        properties: {
+          questions: {
+            type: 'array', description: '问题列表',
+            items: {
+              type: 'object',
+              properties: {
+                id: { type: 'string', description: '问题 id（可选，默认 q1/q2…）' },
+                header: { type: 'string', description: '短标题（可选）' },
+                question: { type: 'string', description: '要问用户的问题' },
+                detail: { type: 'string', description: '补充说明（可选）' },
+                options: {
+                  type: 'array', description: '可选项（可选）',
+                  items: { type: 'object', properties: { label: { type: 'string' }, description: { type: 'string' } }, required: ['label'] },
+                },
+                multiSelect: { type: 'boolean', description: '是否允许多选（可选）' },
+              },
+              required: ['question'],
+            },
+          },
+        },
+        required: ['questions'],
+        execute: async (args, exec) => {
+          const raw = Array.isArray(args.questions) ? args.questions : []
+          const prepared = raw.map((q, i) => ({
+            ...(q && typeof q === 'object' ? q : {}),
+            id: q && typeof q.id === 'string' && q.id.trim() ? q.id.trim() : `q${i + 1}`,
+            question: q && typeof q.question === 'string' ? q.question.trim() : '',
+          }))
+          const questions = sanitizeHitlQuestions(prepared).filter(q => q.question)
+          if (!questions.length) throw new Error('至少需要一个有效的问题')
+          if (new Set(questions.map(q => q.id)).size !== questions.length) throw new Error('问题 id 不能重复')
+          const uq = self.ctx.get('userQuestions')
+          if (!uq || typeof uq.ask !== 'function') throw new Error('DSH 用户询问服务不可用')
+          const answer = await uq.ask({
+            agent: exec && exec.agent, questions,
+            ...(exec && exec.signal ? { signal: exec.signal } : {}),
+          })
+          return JSON.stringify(answer)
+        },
+      }),
+      stringTool({
+        name: 'crew_update_project_status',
+        description: '更新 .project/ 下某条目的 frontmatter status（issues: fixed 等；plans: dropped 等；decisions 只允许改状态，正文不变；tasks: todo/doing/blocked/done）。',
+        properties: {
+          kind: { type: 'string', enum: ['features', 'issues', 'plans', 'decisions', 'tasks'], description: '条目类型' },
+          id: { type: 'string', description: '条目前端 id，例如 I-001 / D-001 / T-001 / task-silver-1' },
+          status: { type: 'string', description: '目标状态，例如 fixed / dropped / done / accepted / superseded' },
+        },
+        required: ['kind', 'id', 'status'],
+        execute: async (args, exec) => {
+          await self.#requireCrewApproval(exec, 'crew_update_project_status', `更新 .project/${String(args.kind)}/${String(args.id)} 状态为 ${String(args.status)}`)
+          const r = await self.pk.updateStatus(path, { kind: String(args.kind), id: String(args.id), status: String(args.status) })
+          return `${r.kind}/${r.id} 状态：${r.oldStatus || '（空）'} → ${r.status}（${r.file}）`
+        },
+      }),
+      stringTool({
+        name: 'crew_create_issue',
+        description: '在当前项目 .project/issues/ 下新建一个 issue 文件（status: open），并自动刷新 SUMMARY.md。',
+        properties: {
+          title: { type: 'string', description: '问题标题' },
+          severity: { type: 'string', enum: ['low', 'medium', 'high', 'critical'], description: '严重程度' },
+          module: { type: 'string', description: '所属模块（可选）' },
+          description: { type: 'string', description: '现象或问题描述' },
+          workaround: { type: 'string', description: '临时方案（可选）' },
+        },
+        required: ['title'],
+        execute: async (args, exec) => {
+          await self.#requireCrewApproval(exec, 'crew_create_issue', `在 .project/issues/ 新建 Issue：${String(args.title || '')}`)
+          const r = await self.pk.createIssue(path, {
+            title: String(args.title || ''), severity: args.severity || 'medium', module: args.module || '',
+            description: args.description || '', workaround: args.workaround || '',
+          })
+          return `已创建 Issue ${r.id}：.project/${r.file}`
+        },
+      }),
+      stringTool({
+        name: 'crew_append_decision',
+        description: '追加一条决策（写入新的 .project/decisions/D-xxx-*.md，不修改旧决策正文）；如指定 supersedes，旧决策状态标为 superseded。',
+        properties: {
+          title: { type: 'string', description: '决策标题' },
+          body: { type: 'string', description: 'Markdown 正文：背景、决定、后果' },
+          supersedes: { type: 'string', description: '可选：被取代的旧决策 id，例如 D-001' },
+        },
+        required: ['title', 'body'],
+        execute: async (args, exec) => {
+          await self.#requireCrewApproval(exec, 'crew_append_decision', `追加项目决策：${String(args.title || '')}`)
+          const r = await self.pk.appendDecision(path, { title: String(args.title || ''), body: String(args.body || ''), status: 'accepted', supersedes: args.supersedes || undefined })
+          return `已追加决策 ${r.id}：.project/${r.file}${r.supersedes ? `；旧决策 ${r.supersedes} 已标为 superseded` : ''}`
+        },
+      }),
+      stringTool({
+        name: 'crew_upsert_project_task',
+        description: '在 .project/tasks/ 写入或更新一个项目任务文件（与群聊任务板分开的项目知识文件）。',
+        properties: {
+          id: { type: 'string', description: '可选：已有任务 id；省略则生成 T-xxx' },
+          title: { type: 'string', description: '任务标题（新建必填）' },
+          description: { type: 'string', description: '说明与验收标准' },
+          assignee: { type: 'string', description: '负责人名字或 id（可选）' },
+          status: { type: 'string', enum: ['todo', 'doing', 'blocked', 'done'], description: '状态' },
+          priority: { type: 'string', enum: ['low', 'medium', 'high'], description: '优先级' },
+        },
+        execute: async (args, exec) => {
+          await self.#requireCrewApproval(exec, 'crew_upsert_project_task', `写入 .project/tasks/ 任务文件：${String(args.title || args.id || '')}`)
+          const r = await self.pk.upsertTask(path, { ...args })
+          return `${r.created ? '已创建' : '已更新'}项目任务文件 ${r.id}：.project/${r.file}`
+        },
+      }),
+      stringTool({
+        name: 'crew_task_list',
+        description: '列出当前群聊任务板上的任务卡（id、标题、状态、优先级、负责人、说明）。',
+        execute: async () => {
+          const tasks = await tasksOfRoom()
+          return JSON.stringify(tasks.map(t => ({ id: t.id, title: t.title, status: t.status, priority: t.priority, assignee: t.assignee || '', description: t.description || '' })), null, 2)
+        },
+      }),
+      stringTool({
+        name: 'crew_task_create',
+        description: '在当前群聊任务板上创建一张任务卡（会写入房间系统事件，所有成员可见）。负责人可填员工姓名、员工 id、you（用户）或留空；省略则默认自己。',
+        properties: {
+          title: { type: 'string', description: '任务标题' },
+          description: { type: 'string', description: '说明与验收标准' },
+          assignee: { type: 'string', description: '负责人（姓名 / id / you），省略表示自己' },
+          priority: { type: 'string', enum: ['low', 'medium', 'high'], description: '优先级' },
+        },
+        required: ['title'],
+        execute: async (args, exec) => {
+          const title = String(args.title || '').trim()
+          if (!title) throw new Error('任务标题不能为空')
+          await self.#requireCrewApproval(exec, 'crew_task_create', `创建群聊任务卡：${title}`)
+          const assignee = args.assignee === undefined ? emp.id : (await resolveAssignee(args.assignee) || '')
+          const priority = ['low', 'medium', 'high'].includes(args.priority) ? args.priority : 'medium'
+          const out = await self.store.command('task.save', {
+            roomId: room.id, taskId: null,
+            operator: emp.name,
+            draft: { title, description: String(args.description || '').trim(), assignee, status: 'todo', priority },
+          })
+          return `已创建任务卡 ${out.result.taskId}：「${title}」，负责人：${assignee || '未分配'}，状态：待办`
+        },
+      }),
+      stringTool({
+        name: 'crew_task_update',
+        description: '更新当前群聊任务板上某张任务卡的标题、说明、负责人、状态或优先级（会写入房间系统事件）。',
+        properties: {
+          taskId: { type: 'string', description: '任务卡 id（可用 crew_task_list 查看）' },
+          title: { type: 'string', description: '新标题' },
+          description: { type: 'string', description: '新说明与验收标准' },
+          assignee: { type: 'string', description: '负责人（姓名 / id / you / 留空表示未分配）' },
+          status: { type: 'string', enum: ['todo', 'doing', 'blocked', 'done'], description: '新状态' },
+          priority: { type: 'string', enum: ['low', 'medium', 'high'], description: '新优先级' },
+        },
+        required: ['taskId'],
+        execute: async (args, exec) => {
+          await self.#requireCrewApproval(exec, 'crew_task_update', `更新任务卡 ${String(args.taskId || '')}`)
+          const snap = await self.store.snapshot()
+          const old = snap.state.tasks.find(t => t.id === String(args.taskId) && t.roomId === room.id)
+          if (!old) throw new Error(`当前群聊没有任务卡：${args.taskId}`)
+          const assignee = args.assignee !== undefined ? (await resolveAssignee(args.assignee) || '') : (old.assignee || '')
+          const draft = {
+            title: args.title !== undefined && String(args.title).trim() ? String(args.title).trim() : old.title,
+            description: args.description !== undefined ? String(args.description).trim() : (old.description || ''),
+            assignee,
+            status: ['todo', 'doing', 'blocked', 'done'].includes(args.status) ? args.status : old.status,
+            priority: ['low', 'medium', 'high'].includes(args.priority) ? args.priority : old.priority,
+          }
+          await self.store.command('task.save', { roomId: room.id, taskId: old.id, operator: emp.name, draft })
+          return `已更新任务卡 ${old.id}：「${draft.title}」，状态：${statusNames[draft.status] || draft.status}，负责人：${draft.assignee || '未分配'}`
+        },
+      }),
+    ]
+  }
+}

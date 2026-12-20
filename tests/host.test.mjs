@@ -19,7 +19,7 @@ function tempStore() {
 
 test('seed has 4 employees, 2 rooms, 5 tasks, embedded avatars and one unavailable model', () => {
   const s = fresh()
-  assert.equal(s.version, 1)
+  assert.equal(s.version, 2)
   assert.equal(s.employees.length, 4)
   assert.equal(s.rooms.length, 2)
   assert.equal(s.tasks.length, 5)
@@ -29,6 +29,10 @@ test('seed has 4 employees, 2 rooms, 5 tasks, embedded avatars and one unavailab
   for (const e of s.employees) assert.match(e.avatar, /^data:image\/jpeg;base64,/)
   assert.equal(s.rooms.find(r => r.id === 'room-bizfin').rules, DEFAULT_ROOM_RULES)
   assert.ok(MODEL_CATALOG.length >= 2)
+  // E2: seed workspaces live under the isolated HOST-owned workspace root, never real project paths
+  assert.equal(s.rooms.some(r => /^[A-Za-z]:\\(workspaces|agentool)/i.test(r.workspacePath)), false)
+  assert.match(s.rooms.find(r => r.id === 'room-bizfin').workspacePath.replace(/\\/g, '/'), /crew-workspaces\/bizfin-view$/)
+  assert.match(s.rooms.find(r => r.id === 'room-novel').workspacePath.replace(/\\/g, '/'), /crew-workspaces\/linglan$/)
 })
 
 test('commands: @ name routing, @all, unavailable member skipped, no-mention hint', () => {
@@ -87,9 +91,12 @@ test('commands: employee save/delete, room creation and library import rules', (
   const saved = run(s, 'employee.save', { isNew: true, draft: { name: '测试员', title: 'QA', soul: '人设', skills: ['research'], memory: [{ text: '记住这条' }], model: { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'low' } } })
   const newId = saved.result.id
   assert.equal(s.employees.length, 5)
-  assert.equal(s.employees.find(e => e.id === newId).memory[0].text, '记住这条')
-  run(s, 'employee.save', { isNew: false, draft: { id: newId, name: '测试员二号', title: 'QA', soul: '新人设', skills: [], memory: [], model: { provider: 'yitian', model: 'glm-5.2-retried', reasoningEffort: '' } } })
+  assert.equal(s.employees.find(e => e.id === newId).memory, '记住这条')
+  assert.equal(s.employees.find(e => e.id === newId).memoryCapacity, 4000)
+  run(s, 'employee.save', { isNew: false, draft: { id: newId, name: '测试员二号', title: 'QA', soul: '新人设', skills: [], memory: '', memoryCapacity: 8000, model: { provider: 'yitian', model: 'glm-5.2-retried', reasoningEffort: '' } } })
   assert.equal(s.employees.find(e => e.id === newId).name, '测试员二号')
+  assert.equal(s.employees.find(e => e.id === newId).memory, '')
+  assert.equal(s.employees.find(e => e.id === newId).memoryCapacity, 8000)
   assert.equal(s.employees.find(e => e.id === newId).handle, '')
 
   const room = run(s, 'room.create', { draft: { name: '新群', topic: '主题', rules: '规则', displayMode: 'concise', workspacePath: 'D:\\w', projectId: 'p', members: [{ employeeId: newId, role: '负责测试' }] } })
@@ -142,7 +149,8 @@ test('store persists atomically, keeps transient status in memory only, and rehy
   assert.ok(snap2.state.tasks.some(t => t.title === '持久化任务'))
   assert.ok(snap2.state.messages.some(m => m.content === '回复'))
   assert.equal(snap2.state.messages.filter(m => m.type === 'status').length, 0)
-  assert.equal(snap2.rev, 1)
+  // R19: revision is durable and monotonic across reloads.
+  assert.equal(snap2.rev, 6)
 })
 
 test('store serializes concurrent commands without losing writes', async () => {
@@ -171,11 +179,11 @@ test('store backs up corrupt state and reseeds; state.reset restores the seed', 
   const recovered = new CrewStore({ file, createSeed: createSeedState })
   const snap = await recovered.snapshot()
   assert.equal(snap.state.employees.length, 4)
-  assert.ok(snap.warning && snap.warning.includes('reseed'))
+  assert.ok(snap.warning && /备份|恢复|corrupt/.test(snap.warning))
   const backups = readdirSync(join(file, '..')).filter(n => n.includes('.corrupt-') && n.endsWith('.bak'))
   assert.equal(backups.length, 1)
   disk = JSON.parse(readFileSync(file, 'utf8'))
-  assert.equal(disk.version, 1)
+  assert.equal(disk.version, 2)
 })
 
 test('defaultDataDir honors DSH_CREW_DATA_DIR and DSH_HOME', () => {

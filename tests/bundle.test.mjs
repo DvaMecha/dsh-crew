@@ -12,8 +12,8 @@ const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
 const libDir = process.env.CREW_LIB_DIR ? resolve(process.env.CREW_LIB_DIR) : join(root, 'lib')
 const client = readFileSync(join(libDir, 'client.js'), 'utf8')
 
-const CLIENT_FILES = ['avatars.generated.js', 'styles.js', 'api.js', 'core.js', 'rooms.js', 'people.js', 'projects.js', 'index.js']
-const HOST_FILES = ['index.js', 'domain.js', 'store.js', 'seed.js', 'catalog.js']
+const CLIENT_FILES = ['avatars.generated.js', 'styles.js', 'api.js', 'core.js', 'rooms.js', 'people.js', 'projects.js', 'projects-host.js', 'usage.js', 'index.js']
+const HOST_FILES = ['index.js', 'domain.js', 'store.js', 'seed.js', 'catalog.js', 'project-format.js', 'project.js', 'workspaces.js', 'demo-workspaces.js', 'skills.js', 'memory.js', 'handoff.js', 'context.js', 'hitl.js', 'employee-format.js', 'crew-agents.js']
 
 test('manifest describes an installable DSH web bundle', () => {
   assert.equal(pkg.name, 'dsh-crew')

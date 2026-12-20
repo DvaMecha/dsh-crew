@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "employees": {
+    "sample-rs": {
+      "displayName": "旧同事·样本",
+      "title": "旧系统资料整理员",
+      "accent": "#0ea5e9",
+      "styleSummary": "来自 RS 的合成示例员工，仅用于导入测试"
+    }
+  }
+}

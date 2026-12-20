@@ -2,6 +2,10 @@
 // of the current state; applyCommand mutates that clone and returns { state, result }.
 // Keeping transitions here makes them independently testable without HTTP or DSH.
 import { modelAvailable } from './catalog.js'
+import { DEFAULT_MEMORY_CAPACITY, MAX_MEMORY_CAPACITY, MIN_MEMORY_CAPACITY, memoryCharCount, normalizeMemoryText } from './memory.js'
+import { DEFAULT_HANDOFF_LIMIT, MAX_HANDOFF_LIMIT, MIN_HANDOFF_LIMIT, normalizeHandoffLimit, parseHumanMentions, roomAutoHandoff } from './handoff.js'
+import { DEFAULT_HITL_TIMEOUT_SEC, MAX_HITL_TIMEOUT_SEC, cleanPermissionPreset, normalizeHitlTimeoutSec } from './hitl.js'
+import { safeAvatarDataUrl } from './employee-format.js'
 
 export class CrewError extends Error {
   constructor(code, message, status = 400) {
@@ -56,7 +60,7 @@ function nextId(state, prefix) {
 }
 
 function cleanAvatar(v) {
-  return typeof v === 'string' && v.startsWith('data:image/') ? v : ''
+  return safeAvatarDataUrl(v)
 }
 
 function cleanModel(v) {
@@ -64,11 +68,21 @@ function cleanModel(v) {
   return { provider: String(m.provider || ''), model: String(m.model || ''), reasoningEffort: String(m.reasoningEffort || '') }
 }
 
-function cleanMemory(v, now) {
-  if (!Array.isArray(v)) return []
-  return v
-    .filter(m => m && typeof m === 'object' && typeof m.text === 'string' && m.text.trim())
-    .map(m => ({ id: typeof m.id === 'string' && m.id ? m.id : newId('mem'), text: m.text.trim(), updatedAt: Number(m.updatedAt) || now }))
+function cleanMemoryCapacity(value) {
+  if (value === undefined || value === null || value === '') return DEFAULT_MEMORY_CAPACITY
+  const n = Number(value)
+  if (!Number.isInteger(n) || n < MIN_MEMORY_CAPACITY || n > MAX_MEMORY_CAPACITY) {
+    throw new CrewError('memory_capacity_invalid', `记忆容量需为 ${MIN_MEMORY_CAPACITY}–${MAX_MEMORY_CAPACITY} 之间的整数（字符数）`)
+  }
+  return n
+}
+
+function validateMemoryFits(text, capacity) {
+  const used = memoryCharCount(text)
+  if (used > capacity) {
+    throw new CrewError('memory_capacity_exceeded', `记忆内容超出容量：已用 ${used} 字符 / 容量 ${capacity} 字符，超出 ${used - capacity} 字符。请精简内容或提高容量后再保存。`, 409)
+  }
+  return used
 }
 
 function cleanSkills(v) {
@@ -87,10 +101,34 @@ function validateMembers(state, members) {
   })
 }
 
+function cleanAutoHandoff(value, fallback = true) {
+  if (value === undefined) return fallback
+  return Boolean(value)
+}
+
+function cleanHandoffLimit(value, fallback = DEFAULT_HANDOFF_LIMIT) {
+  if (value === undefined) return fallback
+  const n = Number(value)
+  if (!Number.isInteger(n) || n < MIN_HANDOFF_LIMIT || n > MAX_HANDOFF_LIMIT) {
+    throw new CrewError('invalid_handoff_limit', `自动接棒上限需为 ${MIN_HANDOFF_LIMIT}–${MAX_HANDOFF_LIMIT} 之间的整数（轮）`)
+  }
+  return n
+}
+
+function cleanHitlTimeoutSec(value, fallback = DEFAULT_HITL_TIMEOUT_SEC) {
+  if (value === undefined) return fallback
+  const n = Number(value)
+  if (n === 0) return 0
+  if (!Number.isInteger(n) || n < 1 || n > MAX_HITL_TIMEOUT_SEC) {
+    throw new CrewError('invalid_hitl_timeout', `人工响应超时需为 0–${MAX_HITL_TIMEOUT_SEC} 之间的整数秒（0 表示一直等待）`)
+  }
+  return n
+}
+
 // ── commands ────────────────────────────────────────────────────────────────
 function viewSet(state, payload) {
   const view = payload && payload.view
-  if (!['rooms', 'employees', 'projects'].includes(view)) throw new CrewError('invalid_view', '未知的视图')
+  if (!['rooms', 'employees', 'projects', 'usage'].includes(view)) throw new CrewError('invalid_view', '未知的视图')
   state.activeView = view
   return {}
 }
@@ -116,6 +154,10 @@ function roomCreate(state, payload) {
     workspacePath: String(draft.workspacePath || ''),
     projectId: String(draft.projectId || ''),
     displayMode: mode,
+    autoHandoff: cleanAutoHandoff(draft.autoHandoff, true),
+    handoffLimit: cleanHandoffLimit(draft.handoffLimit),
+    hitlTimeoutSec: cleanHitlTimeoutSec(draft.hitlTimeoutSec),
+    permissionPreset: cleanPermissionPreset(draft.permissionPreset),
     members,
     createdAt: now, lastActivityAt: now,
   }
@@ -135,6 +177,10 @@ function roomUpdate(state, payload) {
   const now = Date.now()
   const oldMode = room.displayMode
   const oldIds = room.members.map(m => m.employeeId).join(',')
+  const oldAutoHandoff = roomAutoHandoff(room)
+  const oldHandoffLimit = normalizeHandoffLimit(room.handoffLimit, DEFAULT_HANDOFF_LIMIT)
+  const oldHitlTimeout = normalizeHitlTimeoutSec(room.hitlTimeoutSec, DEFAULT_HITL_TIMEOUT_SEC)
+  const oldPermissionPreset = cleanPermissionPreset(room.permissionPreset)
   const events = []
   if ('name' in patch) {
     const name = String(patch.name || '').trim()
@@ -150,6 +196,10 @@ function roomUpdate(state, payload) {
   if ('projectId' in patch) room.projectId = String(patch.projectId || '')
   if ('workspacePath' in patch) room.workspacePath = String(patch.workspacePath || '')
   if ('members' in patch) room.members = validateMembers(state, patch.members)
+  if ('autoHandoff' in patch) room.autoHandoff = Boolean(patch.autoHandoff)
+  if ('handoffLimit' in patch) room.handoffLimit = cleanHandoffLimit(patch.handoffLimit)
+  if ('hitlTimeoutSec' in patch) room.hitlTimeoutSec = cleanHitlTimeoutSec(patch.hitlTimeoutSec)
+  if ('permissionPreset' in patch) room.permissionPreset = cleanPermissionPreset(patch.permissionPreset)
   if (oldMode !== room.displayMode) {
     events.push({
       id: nextId(state, 'sys'), roomId: room.id, type: 'system', minRank: 0, time: now,
@@ -160,6 +210,31 @@ function roomUpdate(state, payload) {
     events.push({
       id: nextId(state, 'sys'), roomId: room.id, type: 'system', minRank: 1, time: now + 1,
       content: `群成员已更新 · 当前 ${room.members.length} 人：${room.members.map(m => personLabel(m.employeeId, state.employees)).join('、')}`,
+    })
+  }
+  if (oldAutoHandoff !== roomAutoHandoff(room)) {
+    events.push({
+      id: nextId(state, 'sys'), roomId: room.id, type: 'system', minRank: 1, time: now + 2,
+      content: `AI 自动接棒已${roomAutoHandoff(room) ? '开启' : '关闭'}`,
+    })
+  }
+  if (oldHandoffLimit !== normalizeHandoffLimit(room.handoffLimit, DEFAULT_HANDOFF_LIMIT)) {
+    events.push({
+      id: nextId(state, 'sys'), roomId: room.id, type: 'system', minRank: 1, time: now + 3,
+      content: `自动接棒上限已改为 ${normalizeHandoffLimit(room.handoffLimit, DEFAULT_HANDOFF_LIMIT)} 轮`,
+    })
+  }
+  if (oldHitlTimeout !== normalizeHitlTimeoutSec(room.hitlTimeoutSec, DEFAULT_HITL_TIMEOUT_SEC)) {
+    const t = normalizeHitlTimeoutSec(room.hitlTimeoutSec, DEFAULT_HITL_TIMEOUT_SEC)
+    events.push({
+      id: nextId(state, 'sys'), roomId: room.id, type: 'system', minRank: 1, time: now + 4,
+      content: t === 0 ? '人工响应等待已设为一直等待（不超时）' : `人工响应超时已改为 ${t} 秒`,
+    })
+  }
+  if (oldPermissionPreset !== cleanPermissionPreset(room.permissionPreset)) {
+    events.push({
+      id: nextId(state, 'sys'), roomId: room.id, type: 'system', minRank: 1, time: now + 5,
+      content: `DSH 权限预设已改为：${cleanPermissionPreset(room.permissionPreset) || '不覆盖（沿用各员工会话的 DSH 预设）'}`,
     })
   }
   if (events.length) state.messages.push(...events)
@@ -174,16 +249,26 @@ function messageSend(state, payload) {
   const entries = room.members
     .map(m => ({ member: m, emp: state.employees.find(e => e.id === m.employeeId) }))
     .filter(x => x.emp)
-  const available = entries.filter(x => modelAvailable(x.emp))
-  const unavailable = entries.filter(x => !modelAvailable(x.emp))
-  const wantsAll = /@(all|所有人)(?=\s|$|[，。,.!?！？:：;；])/i.test(text)
-  let targets = wantsAll
-    ? available.map(x => x.emp)
-    : available.filter(x => text.includes('@' + x.emp.name)).map(x => x.emp)
+  // E3: the orchestrator may pass the live DSH catalog availability so routing
+  // matches the real model directory rather than the static demo catalog.
+  const hasLiveAvailability = Array.isArray(payload.availabilityIds)
+  const available = hasLiveAvailability
+    ? entries.filter(x => payload.availabilityIds.includes(x.emp.id))
+    : entries.filter(x => modelAvailable(x.emp))
+  const unavailable = entries.filter(x => !available.includes(x))
+// E4/R13 mention routing shares the longest-token resolver in handoff.js:
+// quoted blocks (> ...) are context and never wake an employee; tokens match
+// either the stable member id or the display name, preferring the longer
+// token so "@甲（导入）" does not also wake a different member named "甲".
+const { wantsAll, mentioned } = parseHumanMentions(text, room, state.employees)
+const mentionedIds = new Set(mentioned.map(e => e.id))
+let targets = wantsAll
+? available.map(x => x.emp)
+: available.filter(x => mentionedIds.has(x.emp.id)).map(x => x.emp)
   const seen = new Set()
   targets = targets.filter(e => { if (seen.has(e.id)) return false; seen.add(e.id); return true })
-  const skipped = unavailable
-    .filter(x => wantsAll || text.includes('@' + x.emp.name))
+const skipped = unavailable
+.filter(x => wantsAll || mentionedIds.has(x.emp.id))
     .map(x => x.emp)
 
   const userMsg = { id: nextId(state, 'msg'), roomId: room.id, type: 'user', senderId: 'you', content: text, time: now, minRank: 0 }
@@ -252,15 +337,92 @@ function messageReply(state, payload) {
   state.messages.push({
     id, roomId: room.id, type: 'assistant', senderId: emp.id, content, demo: Boolean(payload.demo),
     time: now, minRank: 0,
+    ...(typeof payload.sessionId === 'string' && payload.sessionId ? { sessionId: payload.sessionId } : {}),
+    ...(payload.trace && typeof payload.trace === 'object' ? { trace: payload.trace } : {}),
   })
   touchRoom(room, now)
   return { id }
+}
+
+function statusRemove(state, payload) {
+  const before = state.messages.length
+  const id = payload && payload.id
+  state.messages = state.messages.filter(m => !(m.id === id && m.type === 'status'))
+  return { removed: state.messages.length !== before }
+}
+
+function systemAdd(state, payload) {
+  const room = requireRoom(state, payload && payload.roomId)
+  const content = typeof payload.content === 'string' ? payload.content.trim() : ''
+  if (!content) throw new CrewError('empty_system_message', '系统消息内容不能为空')
+  const now = Date.now()
+  const id = nextId(state, 'sys')
+  const tone = payload.tone === 'danger' ? 'danger' : undefined
+  const minRank = Number.isInteger(payload.minRank) && payload.minRank >= 0 && payload.minRank <= 2 ? payload.minRank : 0
+  state.messages.push({ id, roomId: room.id, type: 'system', content, time: now, minRank, ...(tone ? { tone } : {}) })
+  touchRoom(room, now)
+  return { id }
+}
+
+function faultSet(state, payload) {
+  const emp = requireEmployee(state, payload && payload.employeeId)
+  if (!state.runtimeFaults || typeof state.runtimeFaults !== 'object') state.runtimeFaults = {}
+  state.runtimeFaults[emp.id] = { reason: String((payload && payload.reason) || '模型调用失败'), at: Date.now() }
+  return {}
+}
+
+function faultClear(state, payload) {
+  if (state.runtimeFaults && typeof state.runtimeFaults === 'object' && payload && payload.employeeId) delete state.runtimeFaults[payload.employeeId]
+  return {}
+}
+
+function zeroUsageBucket() {
+  return { runs: 0, inputTokens: 0, outputTokens: 0, totalTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0, durationMs: 0 }
+}
+
+function usageInt(value) {
+  const n = Number(value)
+  return Number.isFinite(n) && n > 0 ? Math.round(n) : 0
+}
+
+function usageRecord(state, payload) {
+  const emp = requireEmployee(state, payload && payload.employeeId)
+  const room = requireRoom(state, payload && payload.roomId)
+  const raw = (payload && payload.usage) || {}
+  const inputTokens = usageInt(raw.inputTokens)
+  const outputTokens = usageInt(raw.outputTokens)
+  const delta = {
+    inputTokens,
+    outputTokens,
+    totalTokens: usageInt(raw.totalTokens) || (inputTokens + outputTokens),
+    cacheReadTokens: usageInt(raw.cacheReadTokens),
+    cacheWriteTokens: usageInt(raw.cacheWriteTokens),
+    reasoningTokens: usageInt(raw.reasoningTokens),
+    durationMs: usageInt(payload && payload.durationMs),
+  }
+  if (!state.usage || typeof state.usage !== 'object') state.usage = {}
+  const usage = state.usage
+  if (!usage.totals || typeof usage.totals !== 'object') usage.totals = zeroUsageBucket()
+  if (!usage.byEmployee || typeof usage.byEmployee !== 'object') usage.byEmployee = {}
+  if (!usage.byRoom || typeof usage.byRoom !== 'object') usage.byRoom = {}
+  const buckets = [
+    usage.totals,
+    usage.byEmployee[emp.id] || (usage.byEmployee[emp.id] = zeroUsageBucket()),
+    usage.byRoom[room.id] || (usage.byRoom[room.id] = zeroUsageBucket()),
+  ]
+  for (const bucket of buckets) {
+    for (const key of Object.keys(zeroUsageBucket())) bucket[key] = usageInt(bucket[key])
+    bucket.runs += 1
+    for (const key of Object.keys(delta)) bucket[key] += delta[key]
+  }
+  return { employeeId: emp.id, roomId: room.id, delta }
 }
 
 function taskSave(state, payload) {
   const room = requireRoom(state, payload && payload.roomId)
   const draft = (payload && payload.draft) || {}
   const now = Date.now()
+  const operator = typeof payload.operator === 'string' && payload.operator.trim() ? payload.operator.trim() : '你'
   const title = String(draft.title || '').trim()
   if (!title) throw new CrewError('task_title_required', '请填写任务标题')
   const status = TASK_STATUSES[draft.status] ? draft.status : 'todo'
@@ -287,19 +449,19 @@ function taskSave(state, payload) {
     if (changes.length) {
       events.push({
         id: nextId(state, 'sys'), roomId: room.id, type: 'system', minRank: 1, time: now,
-        content: `任务卡「${next.title}」已更新：${changes.join('；')} · 操作人：你`,
+        content: `任务卡「${next.title}」已更新：${changes.join('；')} · 操作人：${operator}`,
       })
     }
   } else {
     const task = {
       id: nextId(state, 'task'), roomId: room.id, title, description, assignee, status, priority,
-      createdBy: 'you', createdAt: now, updatedAt: now,
+      createdBy: payload.operator ? operator : 'you', createdAt: now, updatedAt: now,
     }
     state.tasks.push(task)
     taskId = task.id
     events.push({
       id: nextId(state, 'sys'), roomId: room.id, type: 'system', minRank: 1, time: now,
-      content: `任务卡「${task.title}」已创建 · 负责人：${personLabel(task.assignee, state.employees)} · 状态：${TASK_STATUSES[task.status]} · 操作人：你`,
+      content: `任务卡「${task.title}」已创建 · 负责人：${personLabel(task.assignee, state.employees)} · 状态：${TASK_STATUSES[task.status]} · 操作人：${operator}`,
     })
   }
   if (events.length) state.messages.push(...events)
@@ -314,7 +476,7 @@ function taskDelete(state, payload) {
   state.tasks = state.tasks.filter(t => t.id !== task.id)
   state.messages.push({
     id: nextId(state, 'sys'), roomId: task.roomId, type: 'system', minRank: 1, time: now,
-    content: `任务卡「${task.title}」已删除 · 操作人：你`,
+    content: `任务卡「${task.title}」已删除 · 操作人：${typeof payload.operator === 'string' && payload.operator.trim() ? payload.operator.trim() : '你'}`,
   })
   const room = state.rooms.find(r => r.id === task.roomId)
   if (room) touchRoom(room, now)
@@ -324,6 +486,9 @@ function taskDelete(state, payload) {
 function employeeFields(draft, now) {
   const name = String(draft.name || '').trim()
   if (!name) throw new CrewError('employee_name_required', '请填写员工姓名')
+  const memory = normalizeMemoryText(draft.memory)
+  const memoryCapacity = cleanMemoryCapacity(draft.memoryCapacity)
+  validateMemoryFits(memory, memoryCapacity)
   return {
     name,
     title: String(draft.title || '').trim() || '团队成员',
@@ -332,15 +497,117 @@ function employeeFields(draft, now) {
     soul: String(draft.soul || '').trim(),
     model: cleanModel(draft.model),
     skills: cleanSkills(draft.skills),
-    memory: cleanMemory(draft.memory, now),
+    memory,
+    memoryCapacity,
+    memoryUpdatedAt: now,
+    memoryVersion: 0,
   }
+}
+
+function memoryVersionOf(emp) {
+  const n = Number(emp && emp.memoryVersion)
+  return Number.isInteger(n) && n >= 0 ? n : 0
+}
+
+// R05 re-review: a logical monotonic timestamp, independent of clock resolution.
+// Even when Date.now() is frozen (or moves backwards), every successful memory
+// content change advances this token so stale expected tokens cannot match.
+function nextMemoryStamp(old, now) {
+  const previous = Number(old && old.memoryUpdatedAt)
+  const wall = Number(now)
+  return Math.max(Number.isFinite(wall) ? wall : 0, (Number.isFinite(previous) && previous > 0 ? previous : 0) + 1)
+}
+
+function assertMemoryExpected(emp, payload, message) {
+  if (!payload) return
+  const hasVersion = Object.prototype.hasOwnProperty.call(payload, 'expectedMemoryVersion') && payload.expectedMemoryVersion !== undefined && payload.expectedMemoryVersion !== null
+  if (hasVersion) {
+    const expectedVersion = Number(payload.expectedMemoryVersion)
+    if (!Number.isInteger(expectedVersion) || expectedVersion !== memoryVersionOf(emp)) {
+      throw new CrewError('memory_conflict', message, 409)
+    }
+  }
+  const hasTimestamp = payload.expectedMemoryUpdatedAt !== undefined && payload.expectedMemoryUpdatedAt !== null
+  if (hasTimestamp) {
+    const expectedTs = Number(payload.expectedMemoryUpdatedAt)
+    if (!Number.isFinite(expectedTs) || expectedTs !== Number(emp.memoryUpdatedAt || 0)) {
+      throw new CrewError('memory_conflict', message, 409)
+    }
+  }
+}
+
+// R05/R26: existing employees are patched field-by-field. Memory fields are
+// touched only when the caller actually submits them; a full memory replacement
+// can carry expectedMemoryUpdatedAt for optimistic concurrency. Ordinary profile
+// edits never overwrite memory or its timestamp.
+function employeePatchFields(old, draft, now) {
+  const patch = {}
+  if (Object.prototype.hasOwnProperty.call(draft, 'name')) {
+    const name = String(draft.name || '').trim()
+    if (!name) throw new CrewError('employee_name_required', '请填写员工姓名')
+    patch.name = name
+  }
+  if (Object.prototype.hasOwnProperty.call(draft, 'title')) patch.title = String(draft.title || '').trim() || '团队成员'
+  if (Object.prototype.hasOwnProperty.call(draft, 'color')) patch.color = String(draft.color || '#3b82f6')
+  if (Object.prototype.hasOwnProperty.call(draft, 'avatar')) patch.avatar = cleanAvatar(draft.avatar)
+  if (Object.prototype.hasOwnProperty.call(draft, 'soul')) patch.soul = String(draft.soul || '').trim()
+  if (Object.prototype.hasOwnProperty.call(draft, 'model')) patch.model = cleanModel(draft.model)
+  if (Object.prototype.hasOwnProperty.call(draft, 'skills')) patch.skills = cleanSkills(draft.skills)
+  const hasMemory = Object.prototype.hasOwnProperty.call(draft, 'memory')
+  const hasCapacity = Object.prototype.hasOwnProperty.call(draft, 'memoryCapacity')
+  const oldMemory = normalizeMemoryText(old.memory)
+  const oldCapacity = cleanMemoryCapacity(old.memoryCapacity)
+  const capacity = hasCapacity ? cleanMemoryCapacity(draft.memoryCapacity) : oldCapacity
+  if (hasMemory) {
+    assertMemoryExpected(old, draft, '记忆已被其他操作更新，请刷新员工资料后重试；本次未保存，避免覆盖新的记忆')
+    const memory = normalizeMemoryText(draft.memory)
+    validateMemoryFits(memory, capacity)
+    if (memory !== oldMemory) {
+      patch.memory = memory
+      patch.memoryUpdatedAt = nextMemoryStamp(old, now)
+      patch.memoryVersion = memoryVersionOf(old) + 1
+    }
+    if (capacity !== oldCapacity || memory !== oldMemory) patch.memoryCapacity = capacity
+  } else if (hasCapacity) {
+    validateMemoryFits(oldMemory, capacity)
+    if (capacity !== oldCapacity) patch.memoryCapacity = capacity
+  }
+  return patch
+}
+
+function employeeMemorySet(state, payload) {
+  const emp = requireEmployee(state, payload && payload.employeeId)
+  const isAppend = Object.prototype.hasOwnProperty.call(payload || {}, 'append') && payload.append !== undefined
+  const current = normalizeMemoryText(emp.memory)
+  const memoryCapacity = payload && payload.capacity !== undefined
+    ? cleanMemoryCapacity(payload.capacity)
+    : cleanMemoryCapacity(emp.memoryCapacity)
+  let memory
+  if (isAppend) {
+    const incoming = normalizeMemoryText(payload.append)
+    memory = [current, incoming].filter(Boolean).join('\n')
+  } else {
+    assertMemoryExpected(emp, payload, '记忆已被其他操作更新，请重新读取后再写入（本次未改动）')
+    memory = normalizeMemoryText(payload && payload.text)
+  }
+  const used = validateMemoryFits(memory, memoryCapacity)
+  const now = Date.now()
+  const changed = memory !== current
+  if (changed) {
+    emp.memory = memory
+    emp.memoryUpdatedAt = nextMemoryStamp(emp, now)
+    emp.memoryVersion = memoryVersionOf(emp) + 1
+  }
+  emp.memoryCapacity = memoryCapacity
+  emp.updatedAt = now
+  return { employeeId: emp.id, used, capacity: memoryCapacity, memoryUpdatedAt: emp.memoryUpdatedAt, memoryVersion: memoryVersionOf(emp), mode: isAppend ? 'append' : 'replace' }
 }
 
 function employeeSave(state, payload) {
   const draft = (payload && payload.draft) || {}
   const now = Date.now()
-  const fields = employeeFields(draft, now)
   if (payload.isNew) {
+    const fields = employeeFields(draft, now)
     const emp = { ...fields, id: nextId(state, 'emp'), handle: '', createdAt: now, updatedAt: now }
     state.employees.push(emp)
     return { id: emp.id, isNew: true }
@@ -349,9 +616,11 @@ function employeeSave(state, payload) {
   const idx = state.employees.findIndex(e => e.id === id)
   if (idx < 0) throw new CrewError('employee_not_found', '员工不存在', 404)
   const old = state.employees[idx]
+  const patch = employeePatchFields(old, draft, now)
   state.employees[idx] = {
-    ...old, ...fields, id: old.id, handle: old.handle || '', createdAt: old.createdAt || now, updatedAt: now,
+    ...old, ...patch, id: old.id, handle: old.handle || '', createdAt: old.createdAt || now, updatedAt: now,
   }
+  if (state.runtimeFaults && typeof state.runtimeFaults === 'object') delete state.runtimeFaults[old.id]
   return { id: old.id, isNew: false }
 }
 
@@ -364,6 +633,7 @@ function employeeDelete(state, payload) {
     content: `员工「${emp.name}」已从公司删除，并从本群移出；其负责的任务卡改为未分配。`,
   }))
   state.employees = state.employees.filter(e => e.id !== emp.id)
+  if (state.runtimeFaults && typeof state.runtimeFaults === 'object') delete state.runtimeFaults[emp.id]
   state.rooms = state.rooms.map(r => r.members.some(m => m.employeeId === emp.id)
     ? { ...r, members: r.members.filter(m => m.employeeId !== emp.id) }
     : r)
@@ -392,9 +662,19 @@ function libraryImport(state, payload) {
       name = candidate
     }
     names.add(name)
+    const memory = normalizeMemoryText(raw.memory)
+    const memoryCapacity = cleanMemoryCapacity(raw.memoryCapacity)
+    validateMemoryFits(memory, memoryCapacity)
+    const importedFrom = raw.importedFrom && typeof raw.importedFrom === 'object' && typeof raw.importedFrom.kind === 'string' && raw.importedFrom.kind.trim()
+      ? {
+          kind: raw.importedFrom.kind.trim().slice(0, 40),
+          ...(typeof raw.importedFrom.profile === 'string' && raw.importedFrom.profile.trim() ? { profile: raw.importedFrom.profile.trim().slice(0, 80) } : {}),
+          importedAt: Number.isFinite(Number(raw.importedFrom.importedAt)) ? Number(raw.importedFrom.importedAt) : now,
+        }
+      : undefined
     added.push({
       id: nextId(state, 'emp'),
-      handle: typeof raw.handle === 'string' ? raw.handle : '',
+      handle: typeof raw.handle === 'string' ? raw.handle.trim().slice(0, 64) : '',
       name,
       title: typeof raw.title === 'string' && raw.title.trim() ? raw.title.trim() : '团队成员',
       color: typeof raw.color === 'string' && raw.color ? raw.color : EMP_COLORS[(state.employees.length + added.length) % EMP_COLORS.length],
@@ -402,7 +682,13 @@ function libraryImport(state, payload) {
       soul: typeof raw.soul === 'string' ? raw.soul : '',
       model: cleanModel(raw.model),
       skills: cleanSkills(raw.skills),
-      memory: cleanMemory(raw.memory, now),
+      memory,
+      memoryCapacity,
+      // R26: preserve a valid historical memory timestamp on round-trip/import;
+      // only missing/invalid timestamps fall back to the import time.
+      memoryUpdatedAt: Number.isFinite(Number(raw.memoryUpdatedAt)) ? Number(raw.memoryUpdatedAt) : now,
+      memoryVersion: Number.isInteger(Number(raw.memoryVersion)) && Number(raw.memoryVersion) >= 0 ? Number(raw.memoryVersion) : 0,
+      ...(importedFrom ? { importedFrom } : {}),
       createdAt: now, updatedAt: now,
     })
   }
@@ -419,10 +705,16 @@ const COMMANDS = {
   'message.send': messageSend,
   'message.status.add': statusAdd,
   'message.status.patch': statusPatch,
+  'message.status.remove': statusRemove,
+  'message.system.add': systemAdd,
   'message.reply': messageReply,
+  'agent.fault.set': faultSet,
+  'agent.fault.clear': faultClear,
+  'usage.record': usageRecord,
   'task.save': taskSave,
   'task.delete': taskDelete,
   'employee.save': employeeSave,
+  'employee.memory.set': employeeMemorySet,
   'employee.delete': employeeDelete,
   'library.import': libraryImport,
 }

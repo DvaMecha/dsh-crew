@@ -2,15 +2,105 @@
 // HTTP routes under /dsh-crew/api/*. Optional webServer injection keeps the
 // bundle inert in profiles without a Web server; apply() never throws.
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join, resolve } from 'node:path'
 import { CrewStore, defaultDataDir } from './store.js'
 import { createSeedState } from './seed.js'
 import { CrewError } from './domain.js'
+import { ProjectKnowledge } from './project.js'
+import { ensureDemoWorkspaces } from './demo-workspaces.js'
+import { CrewOrchestrator } from './crew-agents.js'
+import { MemoryStore } from './memory.js'
+import { normalizeImportPayload, previewImportPayload } from './employee-format.js'
 
 export const name = 'dsh-crew'
 
 const API_PREFIX = '/dsh-crew/api'
 const MAX_BODY_BYTES = 4 * 1024 * 1024
+
+function normalizeFsPath(p) {
+  const s = String(p || '').trim()
+  if (!s) return ''
+  let abs
+  try { abs = resolve(s) } catch { return '' }
+  return process.platform === 'win32' ? abs.toLowerCase() : abs
+}
+
+// Coordinates project-knowledge operations with the persisted room bindings:
+// only workspaces bound to at least one room can be touched through the API.
+export function createProjectCoordinator(store, pk = new ProjectKnowledge(), ready) {
+  const waitReady = Promise.resolve(ready).catch(() => [])
+  async function boundWorkspace(workspacePath) {
+    if (!workspacePath || typeof workspacePath !== 'string') throw new CrewError('workspace_required', '缺少项目工作区路径')
+    const snap = await store.snapshot()
+    const target = normalizeFsPath(workspacePath)
+    const match = snap.state.rooms.find(r => normalizeFsPath(r.workspacePath) === target)
+    if (!match) throw new CrewError('workspace_not_bound', '该工作区没有被任何群聊绑定，不能通过 Crew API 访问', 403)
+    return match.workspacePath
+  }
+  async function listProjects() {
+    await waitReady
+    const snap = await store.snapshot()
+    const map = new Map()
+    for (const room of snap.state.rooms) {
+      const key = normalizeFsPath(room.workspacePath)
+      if (!key) continue
+      if (!map.has(key)) map.set(key, { workspacePath: room.workspacePath, projectId: room.projectId || '', rooms: [] })
+      map.get(key).rooms.push({ id: room.id, name: room.name })
+    }
+    const projects = []
+    for (const item of map.values()) {
+      try {
+        const ov = await pk.overview(item.workspacePath)
+        projects.push({
+          id: item.projectId || item.workspacePath,
+          projectId: item.projectId,
+          workspacePath: item.workspacePath,
+          path: item.workspacePath,
+          name: ov.manifest.name || basename(item.workspacePath),
+          description: ov.manifest.description || '',
+          stack: ov.manifest.stack || [],
+          initialized: ov.initialized,
+          counts: ov.counts,
+          rooms: item.rooms,
+        })
+      } catch (err) {
+        projects.push({
+          id: item.projectId || item.workspacePath, projectId: item.projectId,
+          workspacePath: item.workspacePath, path: item.workspacePath,
+          name: basename(item.workspacePath), description: '', stack: [],
+          initialized: false, counts: { files: 0, features: 0, issues: 0, plans: 0, decisions: 0, tasks: 0 },
+          rooms: item.rooms,
+          error: { code: err instanceof CrewError ? err.code : 'project_error', message: String(err && err.message || err) },
+        })
+      }
+    }
+    return projects
+  }
+  async function getOverview(workspacePath) {
+    await waitReady
+    const path = await boundWorkspace(workspacePath)
+    return pk.overview(path)
+  }
+  async function readFile(workspacePath, file) {
+    await waitReady
+    const path = await boundWorkspace(workspacePath)
+    const f = await pk.readFile(path, file)
+    let overview = null
+    try { overview = await pk.overview(path) } catch { /* leave null */ }
+    return { file: f, overview }
+  }
+  async function execute(command, payload = {}) {
+    await waitReady
+    const path = await boundWorkspace(payload.path)
+    if (command === 'project.overview') return { result: null, project: await pk.overview(path) }
+    const out = await pk.execute(command, { ...payload, path })
+    return {
+      result: out.result !== undefined ? out.result : (out.file !== undefined ? out.file : null),
+      project: out.overview || await pk.overview(path),
+    }
+  }
+  return { listProjects, getOverview, readFile, execute }
+}
 
 function sendJson(res, status, body) {
   if (res.writableEnded) return
@@ -55,7 +145,7 @@ async function readJsonBody(req) {
   }
 }
 
-export function createApiHandler(store, { logger } = {}) {
+export function createApiHandler(store, { logger, projects, orchestrator, memory } = {}) {
   const report = err => {
     try { logger?.warn?.(`[dsh-crew] ${String(err && (err.stack || err.message) || err)}`) } catch { /* logging must not break the handler */ }
   }
@@ -67,6 +157,14 @@ export function createApiHandler(store, { logger } = {}) {
     report(err)
     sendJson(res, 500, { ok: false, error: { code: 'internal_error', message: 'Host 内部错误，请查看开发实例日志' } })
   }
+  // R09: Host explicitly declares how employee replies are executed. Clients
+  // must not infer a free scripted mode from a failed /models request.
+  const executionInfo = () => ({
+    mode: orchestrator ? 'agents' : 'store-only',
+    realAgents: Boolean(orchestrator),
+    scriptedReplies: !orchestrator,
+    declaredBy: 'host',
+  })
 
   return async function handler(req, res) {
     try {
@@ -81,8 +179,26 @@ export function createApiHandler(store, { logger } = {}) {
         }
         const snap = await store.snapshot()
         return sendJson(res, 200, {
-          ok: true, mode: 'host', storage: 'json', rev: snap.rev,
-          state: snap.state, ...(snap.warning ? { warning: snap.warning } : {}),
+    ok: true, mode: 'host', storage: 'json', rev: snap.rev,
+    state: snap.state, activeTurns: orchestrator ? orchestrator.activeTurns() : [],
+    pendingRequests: orchestrator ? orchestrator.pendingRequests() : [],
+    execution: executionInfo(),
+          ...(snap.warning ? { warning: snap.warning } : {}),
+          ...(snap.recovery ? { recovery: snap.recovery } : {}),
+        })
+      }
+
+      if (pathname === `${API_PREFIX}/models`) {
+        if (req.method !== 'GET') {
+          res.setHeader('allow', 'GET')
+          return sendJson(res, 405, { ok: false, error: { code: 'method_not_allowed', message: '仅支持 GET' } })
+        }
+        if (!orchestrator) return sendJson(res, 503, { ok: false, error: { code: 'agents_unavailable', message: '员工 Agent 服务不可用' } })
+        const info = await orchestrator.getModelsPayload()
+        return sendJson(res, 200, {
+          ok: true, mode: 'host', source: info.catalog.source, groups: info.catalog.groups,
+          default: info.catalog.default, failures: info.catalog.failures, availability: info.availability, agents: Boolean(info.agents),
+          permissions: info.permissions || null,
         })
       }
 
@@ -99,8 +215,151 @@ export function createApiHandler(store, { logger } = {}) {
         const command = body.command
         if (typeof command !== 'string' || !command) throw new CrewError('missing_command', '缺少 command')
         const payload = body.payload === undefined ? {} : body.payload
-        const out = await store.command(command, payload)
-        return sendJson(res, 200, { ok: true, mode: 'host', rev: out.rev, state: out.state, result: out.result })
+        if (command === 'agent.cancel') {
+          if (!orchestrator) return sendJson(res, 503, { ok: false, error: { code: 'agents_unavailable', message: '员工 Agent 服务不可用' } })
+          const result = orchestrator.cancel(payload.roomId, payload.employeeId)
+          return sendJson(res, 200, { ok: true, mode: 'host', result, activeTurns: orchestrator.activeTurns(), pendingRequests: orchestrator.pendingRequests() })
+        }
+        if (command === 'hitl.answer') {
+          if (!orchestrator) return sendJson(res, 503, { ok: false, error: { code: 'agents_unavailable', message: '员工 Agent 服务不可用' } })
+          const result = orchestrator.answerHitl(payload.id, payload)
+          return sendJson(res, 200, { ok: true, mode: 'host', result, activeTurns: orchestrator.activeTurns(), pendingRequests: orchestrator.pendingRequests() })
+        }
+        if (command === 'library.preview') {
+          const rawPayload = payload && Object.prototype.hasOwnProperty.call(payload, 'payload') ? payload.payload : payload
+          return sendJson(res, 200, { ok: true, mode: 'host', preview: previewImportPayload(rawPayload) })
+        }
+        if (command === 'library.importPackage') {
+          const rawPayload = payload && Object.prototype.hasOwnProperty.call(payload, 'payload') ? payload.payload : payload
+          const normalized = normalizeImportPayload(rawPayload)
+          if (!normalized.items.length) {
+            throw new CrewError('empty_import', normalized.skipped.length ? `没有可导入的员工（${normalized.skipped[0]}）` : '没有可导入的员工数据')
+          }
+          const out = await store.command('library.import', { items: normalized.items })
+          if (memory) { try { memory.syncFromState(out.state, { prune: !(store && store.recovery && store.recovery.preserveUnknownMemories) }) } catch (err) { report(err) } }
+          return sendJson(res, 200, {
+            ok: true, mode: 'host', rev: out.rev, state: out.state,
+            result: { ...out.result, warnings: normalized.warnings, skipped: normalized.skipped, format: normalized.format },
+            activeTurns: orchestrator ? orchestrator.activeTurns() : [],
+            pendingRequests: orchestrator ? orchestrator.pendingRequests() : [],
+          })
+        }
+        if (command.startsWith('project.')) {
+          if (!projects) return sendJson(res, 503, { ok: false, error: { code: 'projects_unavailable', message: '项目知识服务不可用' } })
+          const out = await projects.execute(command, payload)
+          return sendJson(res, 200, { ok: true, mode: 'host', command, result: out.result, project: out.project })
+        }
+        // R03: the Host is authoritative about project bindings. Changing or
+        // creating a binding requires a working authoritative project service
+        // (fail-closed 503 if absent/broken); ordinary saves without a binding
+        // change remain available even when the project service is down.
+        if (command === 'room.update' || command === 'room.create') {
+          const hasOwn = (obj, key) => Object.prototype.hasOwnProperty.call(obj || {}, key)
+          let bindingChange = false
+          let nextPath = ''
+          let nextProjectId = ''
+          let room = null
+          if (command === 'room.update') {
+            const snap = await store.snapshot()
+            room = snap.state.rooms.find(r => r.id === payload.roomId) || null
+            const patch = (payload && payload.patch) || {}
+            if (room && (hasOwn(patch, 'workspacePath') || hasOwn(patch, 'projectId'))) {
+              nextPath = hasOwn(patch, 'workspacePath') ? String(patch.workspacePath || '') : room.workspacePath
+              nextProjectId = hasOwn(patch, 'projectId') ? String(patch.projectId || '') : room.projectId
+              bindingChange = nextPath !== room.workspacePath || nextProjectId !== room.projectId
+            }
+          } else {
+            const draft = (payload && payload.draft) || {}
+            nextPath = String(draft.workspacePath || '')
+            nextProjectId = String(draft.projectId || '')
+            bindingChange = Boolean(hasOwn(draft, 'workspacePath') && nextPath || hasOwn(draft, 'projectId') && nextProjectId)
+          }
+          if (bindingChange) {
+            if (!projects || typeof projects.listProjects !== 'function') {
+              throw new CrewError('projects_unavailable', '项目服务不可用，无法校验项目绑定变更；本次未保存任何群设置', 503)
+            }
+            let known
+            try { known = await projects.listProjects() } catch (err) {
+              throw new CrewError('projects_unavailable', `项目服务不可用，无法校验项目绑定变更：${String(err && err.message || err)}；本次未保存`, 503)
+            }
+            if (!Array.isArray(known)) throw new CrewError('projects_unavailable', '项目服务返回了无效的项目目录，无法校验项目绑定；本次未保存', 503)
+            const knownByPath = new Map(known.map(p => [normalizeFsPath(p.path || p.workspacePath), p]))
+            if (command === 'room.update') {
+              if (room) {
+                const target = knownByPath.get(normalizeFsPath(nextPath))
+                if (!target) throw new CrewError('project_binding_not_allowed', '目标工作区不是已注册的项目工作区，不能通过保存群设置改绑', 403)
+                if (nextProjectId && nextProjectId !== target.projectId && nextProjectId !== target.id) {
+                  throw new CrewError('project_binding_not_allowed', '项目标识与工作区不匹配，不能改绑', 403)
+                }
+              }
+            } else {
+              const target = knownByPath.get(normalizeFsPath(nextPath))
+              if (!target) throw new CrewError('project_binding_not_allowed', '新建群聊必须绑定已注册的项目工作区', 403)
+              if (nextProjectId && nextProjectId !== target.projectId && nextProjectId !== target.id) {
+                throw new CrewError('project_binding_not_allowed', '项目标识与工作区不匹配', 403)
+              }
+            }
+          }
+        }
+        let effectivePayload = payload
+        if (command === 'state.reset' && orchestrator) {
+          // R07: stop accepting work, cancel queued/running turns + pending HITL,
+          // dispose handles and cut Crew bindings before replacing the state.
+          try { orchestrator.resetForNewState() } catch (err) { report(err) }
+        }
+        if (command === 'message.send' && orchestrator && payload.live !== false) {
+          try {
+            const ids = await orchestrator.availableEmployeeIds()
+            effectivePayload = { ...payload, availabilityIds: ids }
+          } catch (err) {
+            report(err)
+          }
+        }
+        const out = await store.command(command, effectivePayload)
+        if (memory) {
+          try { memory.syncFromState(out.state, { prune: !(store && store.recovery && store.recovery.preserveUnknownMemories) }) } catch (err) { report(err) }
+        }
+        if (command === 'message.send' && orchestrator) {
+          try {
+            await orchestrator.handleUserMessage(effectivePayload.roomId, effectivePayload.text, out.result || {})
+          } catch (err) { report(err) }
+        }
+        return sendJson(res, 200, {
+          ok: true, mode: 'host', rev: out.rev, state: out.state, result: out.result,
+          activeTurns: orchestrator ? orchestrator.activeTurns() : [],
+          pendingRequests: orchestrator ? orchestrator.pendingRequests() : [],
+          execution: executionInfo(),
+        })
+      }
+
+      if (pathname === `${API_PREFIX}/projects`) {
+        if (req.method !== 'GET') { res.setHeader('allow', 'GET'); return sendJson(res, 405, { ok: false, error: { code: 'method_not_allowed', message: '仅支持 GET' } }) }
+        if (!projects) return sendJson(res, 503, { ok: false, error: { code: 'projects_unavailable', message: '项目知识服务不可用' } })
+        return sendJson(res, 200, { ok: true, mode: 'host', projects: await projects.listProjects() })
+      }
+
+      if (pathname === `${API_PREFIX}/project`) {
+        if (req.method !== 'GET') { res.setHeader('allow', 'GET'); return sendJson(res, 405, { ok: false, error: { code: 'method_not_allowed', message: '仅支持 GET' } }) }
+        if (!projects) return sendJson(res, 503, { ok: false, error: { code: 'projects_unavailable', message: '项目知识服务不可用' } })
+        const q = new URL(req.url || '/', 'http://localhost').searchParams
+        const ov = await projects.getOverview(q.get('path') || '')
+        return sendJson(res, 200, { ok: true, mode: 'host', project: ov })
+      }
+
+      if (pathname === `${API_PREFIX}/project/file`) {
+        if (req.method !== 'GET') { res.setHeader('allow', 'GET'); return sendJson(res, 405, { ok: false, error: { code: 'method_not_allowed', message: '仅支持 GET' } }) }
+        if (!projects) return sendJson(res, 503, { ok: false, error: { code: 'projects_unavailable', message: '项目知识服务不可用' } })
+        const q = new URL(req.url || '/', 'http://localhost').searchParams
+        const out = await projects.readFile(q.get('path') || '', q.get('file') || '')
+        return sendJson(res, 200, { ok: true, mode: 'host', file: out.file, project: out.overview })
+      }
+
+      if (pathname === `${API_PREFIX}/session-trace`) {
+        if (req.method !== 'GET') { res.setHeader('allow', 'GET'); return sendJson(res, 405, { ok: false, error: { code: 'method_not_allowed', message: '仅支持 GET' } }) }
+        if (!orchestrator) return sendJson(res, 503, { ok: false, error: { code: 'agents_unavailable', message: '员工 Agent 服务不可用' } })
+        const q = new URL(req.url || '/', 'http://localhost').searchParams
+        const trace = await orchestrator.getSessionTrace(q.get('sessionId') || '')
+        return sendJson(res, 200, { ok: true, mode: 'host', trace })
       }
 
       return sendJson(res, 404, { ok: false, error: { code: 'not_found', message: '未知的 dsh-crew API 路径' } })
@@ -112,26 +371,94 @@ export function createApiHandler(store, { logger } = {}) {
 
 export function apply(ctx) {
   let store = null
+  let pk = null
+  let dataDirResolved = null
+  let memoryStore = null
   try {
     const dshHome = process.env.DSH_HOME && String(process.env.DSH_HOME).trim()
       ? String(process.env.DSH_HOME).trim()
       : join(homedir(), '.dsh')
     const dir = defaultDataDir(process.env, dshHome)
-    store = new CrewStore({ file: join(dir, 'state.json'), createSeed: createSeedState })
+    dataDirResolved = dir
+    pk = new ProjectKnowledge()
+    store = new CrewStore({ file: join(dir, 'state.json'), createSeed: createSeedState, memoryDir: join(dir, 'memories') })
+    memoryStore = new MemoryStore({ dir, logger: ctx.logger })
   } catch (err) {
     try { ctx.logger?.warn?.(`[dsh-crew] store setup failed: ${String(err && err.message || err)}`) } catch { /* ignore */ }
     store = null
+  }
+
+  let demoReady = Promise.resolve([])
+  try {
+    demoReady = ensureDemoWorkspaces().catch(err => {
+      try { ctx.logger?.warn?.(`[dsh-crew] demo workspaces init failed: ${String(err && err.message || err)}`) } catch { /* ignore */ }
+      return []
+    })
+  } catch (err) {
+    try { ctx.logger?.warn?.(`[dsh-crew] demo workspaces setup failed: ${String(err && err.message || err)}`) } catch { /* ignore */ }
+  }
+  let projects = null
+  try {
+    if (store && pk) projects = createProjectCoordinator(store, pk, demoReady)
+  } catch (err) {
+    try { ctx.logger?.warn?.(`[dsh-crew] project service setup failed: ${String(err && err.message || err)}`) } catch { /* ignore */ }
+  }
+  let orchestrator = null
+  try {
+    if (store && pk && dataDirResolved) {
+      orchestrator = new CrewOrchestrator({ ctx, store, pk, memory: memoryStore, dataDir: dataDirResolved, logger: ctx.logger })
+      if (memoryStore) {
+        store.snapshot().then(snap => { try { memoryStore.syncFromState(snap.state, { prune: !(store && store.recovery && store.recovery.preserveUnknownMemories) }) } catch { /* ignore */ } }).catch(() => {})
+      }
+      try {
+        const off = ctx.on('session/event', (session, event) => {
+          try { orchestrator.onSessionEvent(session, event) } catch { /* event observers must not throw */ }
+        })
+        if (typeof ctx.effect === 'function' && typeof off === 'function') {
+          ctx.effect(() => () => { try { off() } catch { /* ignore */ } }, 'dsh-crew: session trace')
+        }
+      } catch (err) {
+        try { ctx.logger?.warn?.(`[dsh-crew] session/event hook unavailable: ${String(err && err.message || err)}`) } catch { /* ignore */ }
+      }
+      try {
+        // E6.5: answer DSH user-questions + approval watermarks only for
+        // Crew-owned employee agents; everything else delegates to native
+        // DSH answerers unchanged.
+        const offApproval = ctx.on('approval/request', (request, next) => orchestrator.approvalAnswerer(request, next))
+        const offQuestions = ctx.on('user-questions/request', (request, next) => orchestrator.questionAnswerer(request, next))
+        if (typeof ctx.effect === 'function') {
+          ctx.effect(() => () => {
+            try { offApproval?.() } catch { /* ignore */ }
+            try { offQuestions?.() } catch { /* ignore */ }
+          }, 'dsh-crew: hitl answerers')
+        }
+      } catch (err) {
+        try { ctx.logger?.warn?.(`[dsh-crew] hitl answerers hook unavailable: ${String(err && err.message || err)}`) } catch { /* ignore */ }
+      }
+      try {
+        if (typeof ctx.effect === 'function') {
+          ctx.effect(() => () => { try { orchestrator.disposeAll() } catch { /* ignore */ } }, 'dsh-crew: agents cleanup')
+        }
+      } catch { /* ignore */ }
+    }
+  } catch (err) {
+    try { ctx.logger?.warn?.(`[dsh-crew] agent orchestrator setup failed: ${String(err && err.message || err)}`) } catch { /* ignore */ }
   }
 
   try {
     ctx.inject(['webServer'], child => {
       try {
         child.effect(() => {
-          const handler = createApiHandler(store, { logger: ctx.logger || child.logger })
+          const handler = createApiHandler(store, { logger: ctx.logger || child.logger, projects, orchestrator, memory: memoryStore })
           const disposers = []
           try {
             disposers.push(child.webServer.register({ kind: 'exact', path: `${API_PREFIX}/state`, handler: (req, res) => handler(req, res) }))
             disposers.push(child.webServer.register({ kind: 'exact', path: `${API_PREFIX}/command`, handler: (req, res) => handler(req, res) }))
+            disposers.push(child.webServer.register({ kind: 'exact', path: `${API_PREFIX}/projects`, handler: (req, res) => handler(req, res) }))
+            disposers.push(child.webServer.register({ kind: 'exact', path: `${API_PREFIX}/project`, handler: (req, res) => handler(req, res) }))
+            disposers.push(child.webServer.register({ kind: 'exact', path: `${API_PREFIX}/project/file`, handler: (req, res) => handler(req, res) }))
+            disposers.push(child.webServer.register({ kind: 'exact', path: `${API_PREFIX}/session-trace`, handler: (req, res) => handler(req, res) }))
+            disposers.push(child.webServer.register({ kind: 'exact', path: `${API_PREFIX}/models`, handler: (req, res) => handler(req, res) }))
           } catch (err) {
             try { ctx.logger?.warn?.(`[dsh-crew] route registration failed: ${String(err && err.message || err)}`) } catch { /* ignore */ }
           }

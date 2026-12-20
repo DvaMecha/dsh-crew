@@ -1,12 +1,29 @@
 // ── App: state, actions, top bar, view switch ──────────────────────────────
-function App({ mode = 'demo', initialState = null, initialRev = 0 }) {
+function App({ mode = 'demo', initialState = null, initialRev = 0, capabilities = {}, initialActiveTurns = [], initialPendingRequests = [], initialWarning = '', initialRecovery = null, onRefreshModels = null }) {
   const isHost = mode === 'host';
+  const realAgents = Boolean(isHost && capabilities.realAgents);
+  const executionMode = isHost ? (capabilities.executionMode || 'unknown') : 'demo';
+  const scriptedReplies = !isHost || capabilities.scriptedReplies === true;
+  // R09 re-review: an undeclared/legacy Host must not get scripted replies,
+  // but if its responses report active turns/pending requests we still poll so
+  // real background work/hitl cards are not invisible.
+  const pollingAllowed = realAgents || Boolean(isHost && executionMode === 'unknown');
   const [state, setState] = useState(() => initialState || loadState());
+  const [pendingRequests, setPendingRequests] = useState(() => Array.isArray(initialPendingRequests) ? initialPendingRequests : []);
+  CREW_RUNTIME_FAULTS = (state && state.runtimeFaults) || {};
   const [toasts, setToasts] = useState([]);
   const [resetOpen, setResetOpen] = useState(false);
+  const [traceModal, setTraceModal] = useState({ open: false, sessionId: '', trace: null, loading: false, error: '' });
+  const [projectApi, setProjectApi] = useState(() => isHost ? { available: false, list: [] } : { available: false, list: DEMO_PROJECTS });
   const timersRef = useRef(new Set());
   const toastTimersRef = useRef(new Set());
   const revRef = useRef(initialRev || 0);
+  const pollTimerRef = useRef(null);
+  const pollingRef = useRef(false);
+  const pollInFlightRef = useRef(false);
+  const pollAttemptRef = useRef(0);
+  const pollNowRef = useRef(null);
+  const [pollIssue, setPollIssue] = useState('');
 
   const applyHostResult = useCallback(res => {
     if (!res) return false;
@@ -17,6 +34,7 @@ function App({ mode = 'demo', initialState = null, initialRev = 0 }) {
       revRef.current = res.rev;
     }
     if (res.state) setState(res.state);
+    if (Array.isArray(res.pendingRequests)) setPendingRequests(res.pendingRequests);
     return true;
   }, []);
 
@@ -26,14 +44,89 @@ function App({ mode = 'demo', initialState = null, initialRev = 0 }) {
     return id;
   }, []);
 
+  const stopPolling = useCallback(() => {
+    pollingRef.current = false;
+    if (pollTimerRef.current) { window.clearTimeout(pollTimerRef.current); pollTimerRef.current = null; }
+    pollNowRef.current = null;
+  }, []);
+
+  const startPolling = useCallback(() => {
+    if (!pollingAllowed || pollingRef.current) return;
+    pollingRef.current = true;
+    pollAttemptRef.current = 0;
+    const tick = async () => {
+      if (!pollingRef.current) return;
+      if (pollInFlightRef.current) return;
+      pollInFlightRef.current = true;
+      let result = null;
+      try {
+        result = await hostGetStateDetailed();
+      } catch (e) {
+        result = { ok: false, unavailable: true }
+      } finally {
+        pollInFlightRef.current = false;
+      }
+      if (!pollingRef.current) return;
+      if (result && result.ok === true) {
+        // R18: only a confirmed "no active turns" state stops polling.
+        pollAttemptRef.current = 0;
+        setPollIssue('');
+        const accepted = applyHostResult(result.data);
+        if (pollingRef.current) {
+          if (!accepted) {
+            // R18 re-review: a stale low-rev response (typically an old idle
+            // snapshot arriving after a newer active response) must NOT stop a
+            // poller driven by newer state. Keep polling; the next fresh state
+            // decides whether work has really finished.
+            pollTimerRef.current = window.setTimeout(() => { pollTimerRef.current = null; tick(); }, 650);
+          } else {
+            const active = Array.isArray(result.data && result.data.activeTurns) ? result.data.activeTurns.length : 0;
+            const pendingCount = Array.isArray(result.data && result.data.pendingRequests) ? result.data.pendingRequests.length : 0;
+            if (active > 0 || pendingCount > 0) {
+              pollTimerRef.current = window.setTimeout(() => { pollTimerRef.current = null; tick(); }, 650);
+            } else {
+              pollingRef.current = false;
+              pollNowRef.current = null;
+            }
+          }
+        }
+      } else {
+        // R18: a transient read failure is "disconnected", not idle. Keep
+        // retrying with capped backoff and surface the connection state.
+        const message = (result && result.error && result.error.message) || '无法连接 Crew Host'
+        setPollIssue(message);
+        const attempt = pollAttemptRef.current++;
+        const delay = Math.min(5000, 650 * Math.pow(2, Math.min(attempt, 3)));
+        pollTimerRef.current = window.setTimeout(() => { pollTimerRef.current = null; tick(); }, delay);
+      }
+    };
+    pollNowRef.current = () => {
+      if (!pollingRef.current) return;
+      pollAttemptRef.current = 0;
+      setPollIssue('');
+      if (pollTimerRef.current) { window.clearTimeout(pollTimerRef.current); pollTimerRef.current = null; }
+      if (!pollInFlightRef.current) tick();
+    };
+    tick();
+  }, [pollingAllowed, applyHostResult]);
+
   useEffect(() => {
     return () => {
       for (const id of timersRef.current) window.clearTimeout(id);
       timersRef.current.clear();
       for (const id of toastTimersRef.current) window.clearTimeout(id);
       toastTimersRef.current.clear();
+    pollingRef.current = false;
+    if (pollTimerRef.current) { window.clearTimeout(pollTimerRef.current); pollTimerRef.current = null; }
+    pollInFlightRef.current = false;
+    pollNowRef.current = null;
     };
   }, []);
+
+  useEffect(() => {
+    if (pollingAllowed && Array.isArray(initialActiveTurns) && initialActiveTurns.length > 0) startPolling();
+    return () => stopPolling();
+  }, [pollingAllowed]);
 
   useEffect(() => {
     if (isHost) return;
@@ -53,6 +146,30 @@ function App({ mode = 'demo', initialState = null, initialRev = 0 }) {
     toastTimersRef.current.add(timer);
   }, []);
 
+  const openTrace = useCallback(async sessionId => {
+    const sid = String(sessionId || '');
+    if (!sid) return;
+    setTraceModal({ open: true, sessionId: sid, trace: null, loading: true, error: '' });
+    const out = await hostGetSessionTrace(sid);
+    setTraceModal(prev => prev.sessionId !== sid ? prev : {
+      ...prev, loading: false,
+      trace: out && out.trace ? out.trace : null,
+      error: out && out.error ? `无法读取该 DSH 会话：${out.error}` : (!out || !out.trace ? '无法读取该 DSH 会话' : ''),
+    });
+  }, []);
+
+  const answerHitl = useCallback(async (id, payload) => {
+    try {
+      const res = await hostCommand('hitl.answer', { id, ...(payload || {}) });
+      if (res && Array.isArray(res.pendingRequests)) setPendingRequests(res.pendingRequests);
+      startPolling();
+      return res;
+    } catch (e) {
+      notify((e && e.message) || '提交失败', 'error');
+      throw e;
+    }
+  }, [startPolling, notify]);
+
   const runHostAction = async (command, payload, successMessage) => {
     try {
       const res = await hostCommand(command, payload);
@@ -64,6 +181,16 @@ function App({ mode = 'demo', initialState = null, initialRev = 0 }) {
       throw e;
     }
   };
+
+  const refreshProjects = useCallback(() => {
+    if (!isHost) { setProjectApi({ available: false, list: DEMO_PROJECTS }); return; }
+    hostGetProjects().then(list => {
+      if (Array.isArray(list)) setProjectApi({ available: true, list });
+      else setProjectApi({ available: false, list: [] });
+    }).catch(() => setProjectApi({ available: false, list: [] }));
+  }, [isHost]);
+
+  useEffect(() => { refreshProjects(); }, [refreshProjects]);
 
   const setView = view => {
     if (isHost) { hostCommand('view.set', { view }).then(applyHostResult).catch(() => {}); return; }
@@ -167,11 +294,12 @@ function App({ mode = 'demo', initialState = null, initialRev = 0 }) {
 
   const sendMessage = (roomId, rawText) => {
     const text = String(rawText || '').trim();
-    if (!text) return;
+    if (!text) return Promise.resolve(false);
     if (isHost) {
       const knownRoom = state.rooms.find(r => r.id === roomId);
-      if (!knownRoom) return;
-      (async () => {
+      if (!knownRoom) return Promise.resolve(false);
+      const priorUserIds = new Set((state.messages || []).filter(m => m.type === 'user').map(m => m.id));
+      return (async () => {
         try {
           const res = await hostCommand('message.send', { roomId, text });
           applyHostResult(res);
@@ -179,29 +307,72 @@ function App({ mode = 'demo', initialState = null, initialRev = 0 }) {
           const targets = targetRefs
             .map(ref => state.employees.find(e => e.id === ref.id) || state.employees.find(e => e.name === ref.name))
             .filter(Boolean);
-          if (targets.length > 0) scheduleHostReplies(knownRoom, targets, text);
+              // R09: one reply source only. The Host response's explicit
+              // execution declaration wins over any cached/initial capability.
+              const exec = res && res.execution && typeof res.execution === 'object' ? res.execution : null;
+              const execReal = exec ? exec.realAgents === true : realAgents;
+              const execMode = exec && typeof exec.mode === 'string' ? exec.mode : executionMode;
+              const execScripted = exec ? exec.scriptedReplies === true : scriptedReplies;
+              const hasActive = (Array.isArray(res.activeTurns) && res.activeTurns.length > 0)
+                || (Array.isArray(res.pendingRequests) && res.pendingRequests.length > 0);
+              if (execReal) {
+              // Real DSH Agent turns are already queued by the Host orchestrator.
+              // Poll /state until they finish; never append local scripted replies,
+              // even when /models failed and the live catalog is unavailable.
+              if (targets.length > 0 || hasActive) startPolling();
+              } else if (execScripted && execMode !== 'unknown') {
+              if (targets.length > 0) scheduleHostReplies(knownRoom, targets, text);
+              } else {
+              // Unknown/undeclared legacy Host: do not claim a free demo reply
+              // and do not generate one. Poll only if the Host itself reports
+              // active background work.
+              if (hasActive) startPolling();
+              else if (targets.length > 0) notify('Host 未声明执行方式：未追加脚本演示回复，避免与真实执行混淆', 'info');
+              }
+          return true;
         } catch (e) {
-          notify((e && e.message) || '发送失败', 'error');
+          // R24: a timeout/disconnect may still have committed on the Host.
+          // Reconcile against /state before telling the user to retry; if the
+          // user message is confirmed in the log, treat the send as succeeded
+          // (no duplicate send). Otherwise keep the draft and report failure.
+          const maybeCommitted = e && (e.code === 'network_error' || /超时|timeout/i.test(String(e.message || '')));
+          if (maybeCommitted) {
+            try {
+              const latest = await hostGetState();
+              if (latest && Array.isArray(latest.state && latest.state.messages)) {
+                const landed = latest.state.messages.some(m => m.type === 'user' && m.roomId === roomId && m.senderId === 'you' && m.content === text && !priorUserIds.has(m.id));
+                applyHostResult(latest);
+                if (landed) {
+                  notify('发送响应超时，但已确认消息写入 Host；未重复发送', 'info');
+                  if (realAgents || (Array.isArray(latest.activeTurns) && latest.activeTurns.length > 0)) startPolling();
+                  return true;
+                }
+              }
+            } catch { /* reconciliation unavailable: keep draft */ }
+          }
+          notify(((e && e.message) || '发送失败') + '；草稿已保留', 'error');
+          return false;
         }
       })();
-      return;
     }
     const room = state.rooms.find(r => r.id === roomId);
-    if (!room) return;
+    if (!room) return Promise.resolve(false);
     const now = Date.now();
     const entries = room.members
       .map(m => ({ member: m, emp: state.employees.find(e => e.id === m.employeeId) }))
       .filter(x => x.emp);
     const available = entries.filter(x => modelAvailable(x.emp));
     const unavailable = entries.filter(x => !modelAvailable(x.emp));
-    const wantsAll = /@(all|所有人)(?=\s|$|[，。,.!?！？:：;；])/i.test(text);
+    const parsedMention = clientParseMentions(text, room, state.employees);
+    const wantsAll = parsedMention.wantsAll;
+    const mentionedIds = new Set(parsedMention.employees.map(e => e.id));
     let targets = wantsAll
-      ? available.map(x => x.emp)
-      : available.filter(x => text.includes('@' + x.emp.name)).map(x => x.emp);
+    ? available.map(x => x.emp)
+    : available.filter(x => mentionedIds.has(x.emp.id)).map(x => x.emp);
     const seen = new Set();
     targets = targets.filter(e => { if (seen.has(e.id)) return false; seen.add(e.id); return true; });
     const skipped = unavailable
-      .filter(x => wantsAll || text.includes('@' + x.emp.name))
+    .filter(x => wantsAll || mentionedIds.has(x.emp.id))
       .map(x => x.emp);
 
     const extra = [];
@@ -225,6 +396,7 @@ function App({ mode = 'demo', initialState = null, initialRev = 0 }) {
       rooms: prev.rooms.map(r => r.id === roomId ? { ...r, lastActivityAt: now } : r),
     }));
     if (targets.length > 0) scheduleReplies(room, targets, text);
+    return Promise.resolve(true);
   };
 
   const createRoom = draft => {
@@ -280,11 +452,50 @@ function App({ mode = 'demo', initialState = null, initialRev = 0 }) {
     });
   };
 
-  const saveTask = (roomId, draft, taskId) => {
+  const taskMatchesDraft = (t, draft) => Boolean(t)
+    && t.title === String(draft.title || '').trim()
+    && (t.description || '') === String(draft.description || '').trim()
+    && (t.assignee || '') === String(draft.assignee || '')
+    && t.status === draft.status
+    && t.priority === draft.priority;
+  const saveTask = async (roomId, draft, taskId) => {
     if (isHost) {
-      runHostAction('task.save', { roomId, draft, taskId: taskId || null }, taskId ? '任务卡已保存' : '任务卡已创建').catch(() => {});
-      return;
+      // R24 re-review: task.save timeout/disconnect is reconciled against the
+      // authoritative /state before deciding success vs keeping the draft.
+      const before = taskId ? (state.tasks || []).find(t => t.id === taskId) : null;
+      const priorIds = new Set((state.tasks || []).map(t => t.id));
+      try {
+        const res = await hostCommand('task.save', { roomId, draft, taskId: taskId || null });
+        applyHostResult(res);
+        notify(taskId ? '任务卡已保存' : '任务卡已创建', 'success');
+        return { ok: true, taskId: res.result && res.result.taskId ? res.result.taskId : taskId };
+      } catch (e) {
+        const maybeCommitted = e && (e.code === 'network_error' || /超时|timeout/i.test(String(e.message || '')));
+        if (maybeCommitted) {
+          try {
+            const latest = await hostGetState();
+            if (latest && latest.state) {
+              applyHostResult(latest);
+              const tasks = latest.state.tasks || [];
+              let landed = null;
+              if (taskId) {
+                const t = tasks.find(x => x.id === taskId);
+                if (taskMatchesDraft(t, draft) && (!before || t.updatedAt >= before.updatedAt)) landed = t;
+              } else {
+                landed = tasks.find(t => !priorIds.has(t.id) && t.roomId === roomId && taskMatchesDraft(t, draft));
+              }
+              if (landed) {
+                notify('保存响应异常，但已在 Host 确认任务卡写入成功；未重复提交', 'info');
+                return { ok: true, taskId: landed.id, reconciled: true };
+              }
+            }
+          } catch { /* reconciliation unavailable: keep draft */ }
+        }
+        notify(((e && e.message) || '任务卡保存失败') + '；草稿已保留', 'error');
+        return false;
+      }
     }
+    const newTaskId = taskId || uid('task');
     setState(prev => {
       const now = Date.now();
       const room = prev.rooms.find(r => r.id === roomId);
@@ -310,7 +521,7 @@ function App({ mode = 'demo', initialState = null, initialRev = 0 }) {
         tasks = prev.tasks.map(t => t.id === taskId ? next : t);
       } else {
         const task = {
-          id: uid('task'), roomId, title: draft.title, description: draft.description,
+          id: newTaskId, roomId, title: draft.title, description: draft.description,
           assignee: draft.assignee || '', status: draft.status, priority: draft.priority,
           createdBy: 'you', createdAt: now, updatedAt: now,
         };
@@ -327,6 +538,7 @@ function App({ mode = 'demo', initialState = null, initialRev = 0 }) {
       };
     });
     notify(taskId ? '任务卡已保存' : '任务卡已创建', 'success');
+    return { ok: true, taskId: newTaskId };
   };
 
   const deleteTask = taskId => {
@@ -348,28 +560,113 @@ function App({ mode = 'demo', initialState = null, initialRev = 0 }) {
     notify('任务卡已删除', 'success');
   };
 
-  const saveEmployee = (draft, isNew) => {
+  const employeeMatchesDraft = (emp, draft) => {
+    if (!emp) return false;
+    const has = key => Object.prototype.hasOwnProperty.call(draft, key);
+    for (const key of ['name', 'title', 'color', 'avatar', 'soul']) {
+      if (has(key) && String(emp[key] == null ? '' : emp[key]) !== String(draft[key] == null ? '' : draft[key])) return false;
+    }
+    if (has('model')) {
+      const em = emp.model || {}, dm = draft.model || {};
+      if (String(em.provider || '') !== String(dm.provider || '') || String(em.model || '') !== String(dm.model || '') || String(em.reasoningEffort || '') !== String(dm.reasoningEffort || '')) return false;
+    }
+    if (has('skills') && JSON.stringify(Array.isArray(emp.skills) ? emp.skills : []) !== JSON.stringify(Array.isArray(draft.skills) ? draft.skills : [])) return false;
+    if (has('memory') && memoryTextOf(emp) !== memoryTextOf({ memory: draft.memory })) return false;
+    if (has('memoryCapacity') && memoryCapacityOf(emp) !== memoryCapacityOf({ memoryCapacity: draft.memoryCapacity })) return false;
+    return true;
+  };
+  const saveEmployee = async (draft, isNew) => {
+    const existing = !isNew ? state.employees.find(e => e.id === draft.id) : null;
+    const label = draft.name || (existing && existing.name) || '员工';
     if (isHost) {
-      runHostAction('employee.save', { draft, isNew }, isNew ? `已创建员工「${draft.name}」` : `已保存「${draft.name}」`).catch(() => {});
-      return;
+      // R24 re-review: employee.save timeout/disconnect is reconciled against
+      // the authoritative /state; only close the editor when the commit is
+      // confirmed (live response or reconciliation), otherwise keep the draft.
+      const priorIds = new Set((state.employees || []).map(e => e.id));
+      try {
+        const res = await hostCommand('employee.save', { draft, isNew });
+        applyHostResult(res);
+        notify(isNew ? `已创建员工「${label}」` : `已保存「${label}」`, 'success');
+        const savedId = res.result && res.result.id ? res.result.id : draft.id;
+        const savedEmployee = ((res.state && Array.isArray(res.state.employees)) ? res.state.employees : []).find(e => e.id === savedId) || null;
+        return { ok: true, id: savedId, employee: savedEmployee };
+      } catch (e) {
+        const maybeCommitted = e && (e.code === 'network_error' || /超时|timeout/i.test(String(e.message || '')));
+        if (maybeCommitted) {
+          try {
+            const latest = await hostGetState();
+            if (latest && latest.state) {
+              applyHostResult(latest);
+              const employees = latest.state.employees || [];
+              let landed = null;
+              if (isNew) {
+                // Draft for a new employee is the full clean object; Host adds
+                // id/handle/timestamps, so match every submitted business field.
+                landed = employees.find(e => !priorIds.has(e.id) && employeeMatchesDraft(e, draft));
+              } else {
+                const before = state.employees.find(e => e.id === draft.id);
+                const after = employees.find(e => e.id === draft.id);
+                if (after && employeeMatchesDraft(after, draft) && (!before || after.updatedAt >= before.updatedAt)) landed = after;
+              }
+              if (landed) {
+                notify('保存响应异常，但已在 Host 确认员工写入成功；未重复提交', 'info');
+                return { ok: true, id: landed.id, employee: landed, reconciled: true };
+              }
+            }
+          } catch { /* reconciliation unavailable: keep draft */ }
+        }
+        notify(((e && e.message) || '员工保存失败') + '；草稿已保留', 'error');
+        return false;
+      }
+    }
+    const expectedMemoryMismatch = Boolean(existing) && draft.memory !== undefined && (
+      (draft.expectedMemoryUpdatedAt !== undefined && draft.expectedMemoryUpdatedAt !== null && Number(draft.expectedMemoryUpdatedAt) !== Number(existing.memoryUpdatedAt || 0))
+      || (draft.expectedMemoryVersion !== undefined && draft.expectedMemoryVersion !== null && Number(draft.expectedMemoryVersion) !== (Number.isInteger(existing.memoryVersion) && existing.memoryVersion >= 0 ? existing.memoryVersion : 0))
+    );
+    if (!isNew && expectedMemoryMismatch) {
+      notify('记忆已被其他操作更新，请关闭并重新打开员工资料后再试；本次保存未改动', 'error');
+      return false;
+    }
+    const probe = !isNew && existing ? { ...existing, ...draft } : draft;
+    if (!isNew && memoryCharCount(memoryTextOf(probe)) > memoryCapacityOf(probe)) {
+      notify(`记忆内容超出容量：已用 ${memoryCharCount(memoryTextOf(probe))} 字符 / 容量 ${memoryCapacityOf(probe)} 字符`, 'error');
+      return false;
+    }
+    const now = Date.now();
+    if (isNew) {
+      const { expectedMemoryUpdatedAt, expectedMemoryVersion, ...rest } = draft;
+      const newId = uid('emp');
+      const emp = { ...rest, id: newId, handle: '', memoryUpdatedAt: now, memoryVersion: 0, createdAt: now, updatedAt: now, color: draft.color || EMP_COLORS[state.employees.length % EMP_COLORS.length] };
+      setState(prev => ({ ...prev, employees: [...prev.employees, emp] }));
+      notify(`已创建员工「${label}」`, 'success');
+      return { ok: true, id: newId, employee: emp };
+    }
+    let updatedEmployee = null;
+    if (existing) {
+      const { expectedMemoryUpdatedAt, expectedMemoryVersion, ...rest } = draft;
+      updatedEmployee = { ...existing, ...rest, handle: existing.handle || '', createdAt: existing.createdAt || now, updatedAt: now };
+      if (rest.memory !== undefined && memoryTextOf(rest) !== memoryTextOf(existing)) {
+        updatedEmployee.memoryUpdatedAt = Math.max(now, Number(existing.memoryUpdatedAt || 0) + 1);
+        updatedEmployee.memoryVersion = (Number.isInteger(existing.memoryVersion) && existing.memoryVersion >= 0 ? existing.memoryVersion : 0) + 1;
+      }
     }
     setState(prev => {
-      const now = Date.now();
-      if (isNew) {
-        const emp = {
-          ...draft, id: uid('emp'), handle: '', createdAt: now, updatedAt: now,
-          color: draft.color || EMP_COLORS[prev.employees.length % EMP_COLORS.length],
-        };
-        return { ...prev, employees: [...prev.employees, emp] };
-      }
       return {
         ...prev,
-        employees: prev.employees.map(e => e.id === draft.id ? {
-          ...e, ...draft, handle: e.handle || '', createdAt: e.createdAt || now, updatedAt: now,
-        } : e),
+        employees: prev.employees.map(e => {
+          if (e.id !== draft.id) return e;
+          const { expectedMemoryUpdatedAt, expectedMemoryVersion, ...rest } = draft;
+          const next = { ...e, ...rest, handle: e.handle || '', createdAt: e.createdAt || now, updatedAt: now };
+          if (rest.memory !== undefined && memoryTextOf(rest) !== memoryTextOf(e)) {
+            next.memoryUpdatedAt = Math.max(now, Number(e.memoryUpdatedAt || 0) + 1);
+            next.memoryVersion = (Number.isInteger(e.memoryVersion) && e.memoryVersion >= 0 ? e.memoryVersion : 0) + 1;
+          }
+          return next;
+        }),
       };
     });
-    notify(isNew ? `已创建员工「${draft.name}」` : `已保存「${draft.name}」`, 'success');
+    notify(`已保存「${label}」`, 'success');
+    return { ok: true, id: draft.id, employee: updatedEmployee };
   };
 
   const deleteEmployee = id => {
@@ -400,24 +697,13 @@ function App({ mode = 'demo', initialState = null, initialRev = 0 }) {
   };
 
   const exportEmployee = emp => {
-    const { id, handle, createdAt, updatedAt, ...rest } = emp;
-    const payload = {
-      format: 'dsh-crew.employee/1',
-      exportedAt: new Date().toISOString(),
-      note: '原型导出：包含员工配置、人设、记忆、技能包与头像；不含 API 密钥、会话日志、项目知识。',
-      employee: rest,
-    };
+    const payload = buildEmployeePackageClient(emp);
     if (downloadJson(`${safeFileName(emp.name)}.dsh-crew.json`, payload)) notify(`已导出「${emp.name}」`, 'success');
     else notify('导出失败：浏览器未允许下载', 'error');
   };
 
   const exportAll = () => {
-    const payload = {
-      format: 'dsh-crew.library/1',
-      exportedAt: new Date().toISOString(),
-      note: '原型导出：不含 API 密钥、会话日志、项目知识。',
-      employees: state.employees.map(({ id, handle, createdAt, updatedAt, ...rest }) => rest),
-    };
+    const payload = buildLibraryPackageClient(state.employees);
     const stamp = new Date().toISOString().slice(0, 10);
     if (downloadJson(`dsh-crew-library-${stamp}.json`, payload)) notify(`已导出 ${state.employees.length} 位员工`, 'success');
     else notify('导出失败：浏览器未允许下载', 'error');
@@ -426,27 +712,28 @@ function App({ mode = 'demo', initialState = null, initialRev = 0 }) {
   const importText = text => {
     try {
       const parsed = JSON.parse(text);
-      let items = [];
-      if (Array.isArray(parsed)) items = parsed;
-      else if (parsed && Array.isArray(parsed.employees)) items = parsed.employees;
-      else if (parsed && parsed.employee && typeof parsed.employee === 'object') items = [parsed.employee];
-      else if (parsed && typeof parsed.name === 'string') items = [parsed];
-      if (!items.length) { notify('导入失败：没有找到员工数据', 'error'); return; }
       if (isHost) {
-        hostCommand('library.import', { items })
+        hostCommand('library.importPackage', { payload: parsed })
           .then(res => {
             applyHostResult(res);
             const count = (res.result && res.result.imported) || 0;
-            notify(`已导入 ${count} 位员工`, 'success');
+            const warnings = (res.result && res.result.warnings) || [];
+            const skipped = (res.result && res.result.skipped) || [];
+            const isRs = String((res.result && res.result.format) || '').startsWith('ravendell-studio');
+            notify(`已导入 ${count} 位员工${isRs ? '（RS 旧员工适配）' : ''}`, 'success');
+            if (warnings.length) notify(`导入提醒（${warnings.length}）：${warnings[0]}${warnings.length > 1 ? ' 等' : ''}`, 'info');
+            if (skipped.length) notify(`跳过 ${skipped.length} 项：${skipped[0]}${skipped.length > 1 ? ' 等' : ''}`, 'error');
           })
           .catch(e => notify((e && e.message) || '导入失败', 'error'));
         return;
       }
+      const normalized = normalizeClientImportPayload(parsed);
+      if (!normalized.items.length) { notify(`导入失败：${normalized.skipped[0] || '没有找到员工数据'}`, 'error'); return; }
       setState(prev => {
         const now = Date.now();
         const names = new Set(prev.employees.map(e => e.name));
         const added = [];
-        for (const raw of items) {
+        for (const raw of normalized.items) {
           if (!raw || typeof raw !== 'object' || typeof raw.name !== 'string' || !raw.name.trim()) continue;
           let name = raw.name.trim();
           if (names.has(name)) {
@@ -456,9 +743,8 @@ function App({ mode = 'demo', initialState = null, initialRev = 0 }) {
           }
           names.add(name);
           const skills = Array.isArray(raw.skills) ? raw.skills.filter(s => typeof s === 'string') : [];
-          const memory = Array.isArray(raw.memory)
-            ? raw.memory.filter(m => m && typeof m.text === 'string' && m.text.trim()).map(m => ({ id: uid('mem'), text: m.text.trim(), updatedAt: now }))
-            : [];
+          const memory = memoryTextOf(raw);
+          const memoryCapacity = memoryCapacityOf(raw);
           const model = raw.model && typeof raw.model === 'object'
             ? { provider: String(raw.model.provider || ''), model: String(raw.model.model || ''), reasoningEffort: String(raw.model.reasoningEffort || '') }
             : { provider: '', model: '', reasoningEffort: '' };
@@ -466,15 +752,23 @@ function App({ mode = 'demo', initialState = null, initialRev = 0 }) {
             id: uid('emp'), handle: typeof raw.handle === 'string' ? raw.handle : '', name,
             title: typeof raw.title === 'string' && raw.title.trim() ? raw.title.trim() : '团队成员',
             color: typeof raw.color === 'string' && raw.color ? raw.color : EMP_COLORS[(prev.employees.length + added.length) % EMP_COLORS.length],
-            avatar: typeof raw.avatar === 'string' && raw.avatar.startsWith('data:image/') ? raw.avatar : '',
+            avatar: safeAvatarClient(raw.avatar || ''),
             soul: typeof raw.soul === 'string' ? raw.soul : '',
-            model, skills, memory, createdAt: now, updatedAt: now,
+            model, skills, memory, memoryCapacity,
+            memoryUpdatedAt: Number.isFinite(raw.memoryUpdatedAt) ? raw.memoryUpdatedAt : now,
+            memoryVersion: Number.isInteger(raw.memoryVersion) && raw.memoryVersion >= 0 ? raw.memoryVersion : 0,
+            ...(raw.importedFrom ? { importedFrom: raw.importedFrom } : {}), createdAt: now, updatedAt: now,
           });
         }
         if (!added.length) return prev;
-        setTimeout(() => notify(`已导入 ${added.length} 位员工`, 'success'), 0);
         return { ...prev, employees: [...prev.employees, ...added] };
       });
+      const isRs = String(normalized.format || '').startsWith('ravendell-studio');
+      setTimeout(() => {
+        notify(`已导入 ${normalized.items.length} 位员工${isRs ? '（RS 旧员工适配）' : ''}`, 'success');
+        if (normalized.warnings.length) notify(`导入提醒（${normalized.warnings.length}）：${normalized.warnings[0]}${normalized.warnings.length > 1 ? ' 等' : ''}`, 'info');
+        if (normalized.skipped.length) notify(`跳过 ${normalized.skipped.length} 项：${normalized.skipped[0]}${normalized.skipped.length > 1 ? ' 等' : ''}`, 'error');
+      }, 0);
     } catch (e) {
       notify('导入失败：文件不是有效的员工数据包（JSON）', 'error');
     }
@@ -497,16 +791,24 @@ function App({ mode = 'demo', initialState = null, initialRev = 0 }) {
     notify('已重置为演示数据', 'success');
   };
 
-  const view = ['rooms', 'employees', 'projects'].includes(state.activeView) ? state.activeView : 'rooms';
+  const cancelRoom = roomId => {
+    if (!realAgents) return;
+    hostCommand('agent.cancel', { roomId })
+      .then(() => { startPolling(); })
+      .catch(e => notify((e && e.message) || '停止失败', 'error'));
+  };
+
+  const view = ['rooms', 'employees', 'projects', 'usage'].includes(state.activeView) ? state.activeView : 'rooms';
   const tabs = [
     { id: 'rooms', label: '群聊', icon: 'chat' },
     { id: 'employees', label: '员工库', icon: 'users' },
     { id: 'projects', label: '项目', icon: 'folder' },
+    { id: 'usage', label: '用量', icon: 'clock' },
   ];
 
   return h(React.Fragment, null,
     h('style', null, CSS),
-    h('div', { className: 'crew-root', 'data-crew-version': APP_VERSION, 'data-crew-mode': mode },
+  h('div', { className: 'crew-root', 'data-crew-version': APP_VERSION, 'data-crew-mode': mode },
       h('header', { className: 'crew-topbar' },
         h('div', { className: 'crew-brand' },
           h('div', { className: 'crew-brand-mark' }, h(Icon, { name: 'crew', size: 17, strokeWidth: 2 })),
@@ -529,27 +831,61 @@ function App({ mode = 'demo', initialState = null, initialRev = 0 }) {
         h('div', { className: 'crew-top-actions' },
           h('span', {
             className: 'crew-mode-pill',
-            title: isHost
-              ? 'E1 Host 持久化：数据保存在隔离开发实例的 DSH_HOME/dsh-crew/state.json；演示回复仍为脚本，不调用模型'
-              : 'UI 交互原型：不调用模型，数据保存在浏览器本地（未连接 Host 存储）',
-          },
-            h('span', { className: 'crew-dot' }), isHost ? 'Host 持久化 · 本地' : 'UI 演示 · 本地数据',
+        title: realAgents
+        ? `真实员工：每位员工的回复由独立的 DSH Agent 生成（按其模型绑定调用真实模型）；配置/项目知识/任务卡/会话绑定由 Host 持久化${capabilities.liveCatalog ? '' : '。模型目录本次未取到，但执行方式仍是真实员工，不会追加脚本演示回复。'}`
+        : isHost && scriptedReplies
+        ? 'Host 显式声明为 store-only：数据保存在 DSH_HOME/dsh-crew/state.json；演示回复为脚本，不调用模型'
+        : isHost
+        ? '旧版/未声明执行方式的 Host：不会追加脚本演示回复，也不保证执行是否计费；仅按 Host 返回的活动回合决定是否轮询'
+        : 'UI 交互原型：不调用模型，数据保存在浏览器本地（未连接 Host 存储）',
+        },
+        h('span', { className: 'crew-dot' }), realAgents
+          ? (capabilities.liveCatalog ? '真实员工 · DSH Agent' : '真实员工 · DSH Agent（模型目录未取到）')
+          : isHost && scriptedReplies ? 'Host 持久化 · 脚本演示'
+          : isHost ? 'Host · 执行方式未知' : 'UI 演示 · 本地数据',
           ),
           h('button', { type: 'button', className: 'crew-btn crew-btn-sm crew-btn-ghost', onClick: () => setResetOpen(true), title: '清空演示数据并恢复到初始状态' },
             h(Icon, { name: 'rotate', size: 13 }), '重置演示数据'),
         ),
       ),
-      view === 'rooms'
+  initialWarning ? h('div', { className: 'crew-recovery-banner', role: 'status' },
+    h(Icon, { name: 'alert', size: 14 }),
+    h('div', null,
+      h('strong', null, initialRecovery ? '状态已从损坏中恢复 · 请先检查备份与记忆' : 'Host 提示'),
+      h('div', { style: { marginTop: '2px', fontSize: '12px', lineHeight: 1.55 } }, initialWarning),
+    ),
+  ) : null,
+  pollIssue && isHost && realAgents ? h('div', { className: 'crew-recovery-banner', role: 'status' },
+    h(Icon, { name: 'alert', size: 14 }),
+    h('div', null,
+      h('strong', null, '与 Crew Host 的连接中断，正在自动重试 · 待答卡片可能会延迟出现'),
+      h('div', { style: { marginTop: '2px', fontSize: '12px', lineHeight: 1.55 } }, pollIssue),
+    ),
+    h('button', { type: 'button', className: 'crew-btn crew-btn-sm', onClick: () => { if (pollNowRef.current) pollNowRef.current(); else startPolling(); } }, '重新连接'),
+  ) : null,
+  view === 'rooms'
         ? h(RoomsView, {
           state, notify, onSelectRoom: selectRoom, onCreateRoom: createRoom,
           onSendMessage: sendMessage, onSaveTask: saveTask, onDeleteTask: deleteTask, onSaveRoom: saveRoom,
+          projects: isHost ? (projectApi.available ? projectApi.list : []) : projectApi.list,
+          projectsReady: !isHost || projectApi.available,
+          onCancelRoom: cancelRoom, canCancel: realAgents, onOpenTrace: openTrace,
+          executionMode: isHost ? executionMode : 'demo', scriptedReplies: isHost ? scriptedReplies : true,
+          pendingRequests, onAnswerHitl: answerHitl,
         })
         : view === 'employees'
-          ? h(EmployeesView, {
-            state, notify, onSaveEmployee: saveEmployee, onDeleteEmployee: deleteEmployee,
-            onExportEmployee: exportEmployee, onExportAll: exportAll, onImportText: importText,
-          })
-          : h(ProjectsView, { state }),
+  ? h(EmployeesView, {
+    state, notify, onSaveEmployee: saveEmployee, onDeleteEmployee: deleteEmployee,
+    onExportEmployee: exportEmployee, onExportAll: exportAll, onImportText: importText,
+    liveCatalog: Boolean(isHost && capabilities.liveCatalog),
+    hostMode: isHost,
+    onRefreshModels,
+  })
+          : view === 'usage'
+            ? h(UsageView, { state })
+            : (isHost && projectApi.available)
+              ? h(HostProjectsView, { state, projects: projectApi.list, onProjectsChanged: refreshProjects, notify })
+              : h(ProjectsView, { state }),
     ),
     h('div', { className: 'crew-toasts', 'aria-live': 'polite' },
       toasts.map(t => h('div', { key: t.id, className: `crew-toast ${t.tone || 'info'}` },
@@ -566,6 +902,10 @@ function App({ mode = 'demo', initialState = null, initialRev = 0 }) {
     }, h('div', { className: 'crew-confirm-text' }, isHost
       ? '你在 Host 持久化模式里做过的修改（新建的员工、群聊、任务卡、消息）都会被清空，并恢复为初始演示数据。只影响这个隔离开发实例的 DSH_HOME/dsh-crew/state.json，不会影响日常 DSH、真实项目目录或任何模型账号。'
       : '你在演示模式里做过的修改（新建的员工、群聊、任务卡、消息）都会被清空，只影响当前浏览器里的演示数据，不会影响 DSH 的任何会话或真实项目。')) : null,
+    traceModal.open ? h(TraceModal, {
+      sessionId: traceModal.sessionId, trace: traceModal.trace, loading: traceModal.loading, error: traceModal.error,
+      onClose: () => setTraceModal({ open: false, sessionId: '', trace: null, loading: false, error: '' }),
+    }) : null,
   );
 }
 
@@ -592,15 +932,103 @@ class CrewErrorBoundary extends React.Component {
 
 function CrewBootstrap() {
   const [boot, setBoot] = useState(null);
+  const refreshModelsRef = useRef(null);
   useEffect(() => {
     let cancelled = false;
+    let timer = null;
+    let busy = false;
+    let lastSig = '';
+    const signatureOf = models => JSON.stringify({
+      source: (models && models.source) || 'dsh',
+      groups: ((models && Array.isArray(models.groups)) ? models.groups : []).map(g => ({
+        id: String(g.id), name: String(g.name || g.id),
+        models: (Array.isArray(g.models) ? g.models : []).map(m => ({
+          id: String(m.id), name: String(m.name || m.id),
+          reasoning: m.reasoning ? { defaultEffort: m.reasoning.defaultEffort || '', efforts: (m.reasoning.efforts || []).map(e => [String(e.id), String(e.name || e.id)]) } : null,
+        })),
+      })),
+    });
+    const applyModels = (models, forceRender = false) => {
+      if (cancelled || !models) return false;
+      const live = applyLiveCatalog(models);
+      const sig = signatureOf(models);
+      if (forceRender || sig !== lastSig) {
+        lastSig = sig;
+        setBoot(prev => {
+          if (!prev || prev.mode !== 'host') return prev;
+          return {
+            ...prev,
+            capabilities: {
+              ...prev.capabilities,
+              liveCatalog: Boolean(live),
+              source: live ? live.source : ((prev.capabilities && prev.capabilities.source) || ''),
+            },
+          };
+        });
+      }
+      return Boolean(live);
+    };
+    const refreshModels = async (forceRender = false) => {
+      if (cancelled || busy) return false;
+      busy = true;
+      try {
+        const models = await hostGetModels();
+        return applyModels(models, forceRender);
+      } finally { busy = false; }
+    };
+    refreshModelsRef.current = refreshModels;
+    // Model catalog refresh: account login happens outside Crew; when the live
+    // catalog changes, refresh automatically while the panel is visible and
+    // immediately when the window regains focus. No page reload is required.
+    const onFocus = () => { if (!cancelled) refreshModels(true); };
+    const onWake = () => { if (!cancelled && document.visibilityState !== 'hidden') refreshModels(true); };
+    window.addEventListener('focus', onFocus);
+    window.addEventListener('crew-refresh-models', onWake);
+    document.addEventListener('visibilitychange', onWake);
     (async () => {
-      const host = await hostGetState();
+      const [stateResult, models] = await Promise.all([hostGetStateDetailed(), hostGetModels()]);
       if (cancelled) return;
-      if (host) setBoot({ mode: 'host', state: host.state, rev: host.rev || 0 });
-      else setBoot({ mode: 'demo', state: loadState(), rev: 0 });
+      if (stateResult && stateResult.ok === false && stateResult.unavailable !== true) {
+        setBoot({ mode: 'state_error', error: stateResult.error || { code: 'host_state_error', message: 'Crew Host 状态不可用' } });
+        return;
+      }
+      const host = stateResult && stateResult.ok === true ? stateResult.data : null;
+      if (host) {
+        const live = models ? applyLiveCatalog(models) : null;
+        if (models) lastSig = signatureOf(models);
+        const execution = host.execution && typeof host.execution === 'object'
+          ? {
+              mode: typeof host.execution.mode === 'string' ? host.execution.mode : 'unknown',
+              realAgents: host.execution.realAgents === true,
+              scriptedReplies: host.execution.scriptedReplies === true,
+            }
+          : { mode: 'unknown', realAgents: false, scriptedReplies: false };
+        setBoot({
+          mode: 'host', state: host.state, rev: host.rev || 0,
+          activeTurns: Array.isArray(host.activeTurns) ? host.activeTurns : [],
+          pendingRequests: Array.isArray(host.pendingRequests) ? host.pendingRequests : [],
+          capabilities: {
+            realAgents: execution.realAgents, liveCatalog: Boolean(live), source: live ? live.source : '',
+            executionMode: execution.mode, scriptedReplies: execution.scriptedReplies,
+          },
+          warning: typeof host.warning === 'string' ? host.warning : '',
+          recovery: host.recovery && typeof host.recovery === 'object' ? host.recovery : null,
+        });
+        timer = window.setInterval(() => {
+          if (document.visibilityState !== 'hidden') refreshModels(false);
+        }, 3000);
+      } else {
+        setBoot({ mode: 'demo', state: loadState(), rev: 0, activeTurns: [], pendingRequests: [], capabilities: {} });
+      }
     })();
-    return () => { cancelled = true; };
+    return () => {
+      cancelled = true;
+      if (timer) { try { window.clearInterval(timer) } catch (e) { /* ignore */ } timer = null; }
+      window.removeEventListener('focus', onFocus);
+      window.removeEventListener('crew-refresh-models', onWake);
+      document.removeEventListener('visibilitychange', onWake);
+      refreshModelsRef.current = null;
+    };
   }, []);
   if (!boot) {
     return h(React.Fragment, null,
@@ -610,7 +1038,26 @@ function CrewBootstrap() {
       ),
     );
   }
-  return h(CrewErrorBoundary, { key: boot.mode }, h(App, { mode: boot.mode, initialState: boot.state, initialRev: boot.rev }));
+  if (boot.mode === 'state_error') {
+    return h(React.Fragment, null,
+      h('style', null, CSS),
+      h('div', { className: 'crew-root', 'data-crew-version': APP_VERSION, 'data-crew-mode': 'error' },
+        h('div', { className: 'crew-boot-error', role: 'alert' },
+          h(Icon, { name: 'alert', size: 18 }),
+          h('strong', null, 'Crew Host 状态不可用'),
+          h('div', { className: 'crew-helper', style: { marginTop: '6px', lineHeight: 1.6, wordBreak: 'break-word' } }, `${boot.error && boot.error.code ? boot.error.code + ' · ' : ''}${(boot.error && boot.error.message) || 'Host 无法加载状态'}`),
+          h('div', { className: 'crew-helper', style: { marginTop: '6px' } }, '为避免误导，界面没有回退到本地演示数据；原状态文件、备份与记忆文件均保持不变。请按提示修复后重试。'),
+          h('button', { type: 'button', className: 'crew-btn', style: { marginTop: '10px' }, onClick: () => window.location.reload() }, '重新加载'),
+        ),
+      ),
+    );
+  }
+  return h(CrewErrorBoundary, { key: boot.mode }, h(App, {
+    mode: boot.mode, initialState: boot.state, initialRev: boot.rev,
+    capabilities: boot.capabilities || {}, initialActiveTurns: boot.activeTurns || [],
+    initialPendingRequests: boot.pendingRequests || [], initialWarning: boot.warning || '', initialRecovery: boot.recovery || null,
+    onRefreshModels: () => (refreshModelsRef.current ? refreshModelsRef.current(true) : Promise.resolve(false)),
+  }));
 }
 
 function CrewPanel() {

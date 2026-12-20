@@ -1,0 +1,637 @@
+// E2 project knowledge service. All file operations are confined to a
+// workspace's real `.project/` directory and reject traversal or symlink
+// escapes. Structured operations are thin, rule-aware wrappers over the same
+// file protocol the UI uses (and that employee tools will use later).
+import { mkdir, readFile, writeFile, rename, readdir, realpath, lstat, stat, unlink, rm } from 'node:fs/promises'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { tmpdir } from 'node:os'
+import { createHash } from 'node:crypto'
+import { CrewError } from './domain.js'
+import {
+  ITEM_KINDS, SUMMARY_FILE, STATUS_BY_KIND, DEFAULT_PROJECT_README, defaultProjectYaml,
+  parseYaml, splitFrontmatter, replaceFrontmatterFields, renderSummary,
+} from './project-format.js'
+
+const MAX_READ_BYTES = 1024 * 1024
+const MAX_WRITE_BYTES = 512 * 1024
+const MAX_FILES = 600
+const MAX_SCAN_BYTES = 256 * 1024
+const MAX_DEPTH = 6
+const ALLOWED_EXT = /\.(md|markdown|ya?ml|json|txt)$/i
+const ISSUE_SEVERITIES = ['low', 'medium', 'high', 'critical']
+const TASK_PRIORITIES = ['low', 'medium', 'high']
+
+let writeSeq = 0
+// Per-real-workspace mutation queue shared by every ProjectKnowledge instance in
+// this process. Structured ID allocation + file creation + summary refresh run
+// inside one critical section; read-only helpers never take this lock.
+const workspaceLocks = new Map()
+const CROSS_PROCESS_LOCK_TTL_MS = 30_000
+const CROSS_PROCESS_LOCK_TIMEOUT_MS = 15_000
+
+function crossProcessLockDir(rootReal) {
+  let key = resolve(rootReal).replace(/\\/g, '/')
+  if (process.platform === 'win32') key = key.toLowerCase()
+  const hash = createHash('sha256').update(key).digest('hex').slice(0, 32)
+  return join(tmpdir(), 'dsh-crew-project-locks', `${hash}.lock`)
+}
+
+// R02 re-review: the in-process Map above cannot serialize independent Node
+// Host processes working in the same workspace. This OS-temp directory lock is
+// acquired atomically with mkdir and held across the whole ID allocation +
+// create/update + SUMMARY transaction. It lives outside the project tree, so
+// uninitialized projects are never created as a side effect of locking.
+async function acquireFileLock(rootReal) {
+  const lockDir = crossProcessLockDir(rootReal)
+  await mkdir(dirname(lockDir), { recursive: true })
+  const started = Date.now()
+  while (true) {
+    try {
+      await mkdir(lockDir)
+      try {
+        await writeFile(join(lockDir, 'owner.json'), JSON.stringify({ pid: process.pid, createdAt: Date.now(), workspace: rootReal }), 'utf8')
+      } catch { /* owner metadata is diagnostic only */ }
+      let released = false
+      return async () => {
+        if (released) return
+        released = true
+        try { await rm(lockDir, { recursive: true, force: true }) } catch { /* best-effort release */ }
+      }
+    } catch (err) {
+      if (!err || err.code !== 'EEXIST') throw err
+      // Recover a lock left behind by a crashed process after a generous TTL.
+      try {
+        const st = await stat(lockDir)
+        if (Date.now() - st.mtimeMs > CROSS_PROCESS_LOCK_TTL_MS) {
+          try { await rm(lockDir, { recursive: true, force: true }) } catch { /* another waiter may have won */ }
+          continue
+        }
+      } catch (statErr) {
+        if (statErr && statErr.code === 'ENOENT') continue
+      }
+      if (Date.now() - started > CROSS_PROCESS_LOCK_TIMEOUT_MS) {
+        throw new CrewError('project_locked', '项目知识目录正被另一个 Crew 进程写入，请稍后重试', 409)
+      }
+      await new Promise(resolveWait => setTimeout(resolveWait, 12 + Math.floor(Math.random() * 24)))
+    }
+  }
+}
+
+async function withWorkspaceLock(key, fn) {
+  const prev = workspaceLocks.get(key) || Promise.resolve()
+  let release
+  const gate = new Promise(resolveGate => { release = resolveGate })
+  const tail = prev.then(() => gate)
+  workspaceLocks.set(key, tail)
+  await prev.catch(() => {})
+  let releaseFile = null
+  try {
+    releaseFile = await acquireFileLock(key)
+    return await fn()
+  } finally {
+    if (releaseFile) { try { await releaseFile() } catch { /* ignore */ } }
+    release()
+    if (workspaceLocks.get(key) === tail) workspaceLocks.delete(key)
+  }
+}
+
+function isInside(base, target) {
+  const rel = relative(base, target)
+  return rel !== '' && !rel.startsWith('..') && !isAbsolute(rel)
+}
+
+function normalizeRel(input) {
+  if (typeof input !== 'string') throw new CrewError('invalid_path', '文件路径必须是字符串')
+  let s = input.trim().replace(/\\/g, '/')
+  if (!s || s.includes('\0')) throw new CrewError('invalid_path', '文件路径不能为空')
+  if (s.startsWith('/') || /^[A-Za-z]:/.test(s)) throw new CrewError('path_escape', '只接受 .project/ 内的相对路径')
+  while (s.startsWith('./')) s = s.slice(2)
+  if (!s || s.endsWith('/')) throw new CrewError('invalid_path', '文件路径必须指向一个文件')
+  const segments = s.split('/')
+  for (const seg of segments) {
+    if (!seg || seg === '.' || seg === '..') throw new CrewError('path_escape', '路径不能包含 . / .. 或空片段')
+    if (seg.includes(':')) throw new CrewError('invalid_path', '路径片段不能包含冒号')
+    if (/[. ]$/.test(seg)) throw new CrewError('invalid_path', '路径片段不能以点或空格结尾')
+  }
+  return segments.join('/')
+}
+
+function today() {
+  const d = new Date()
+  const p = n => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`
+}
+
+function slugify(title, fallback) {
+  const s = String(title || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-+|-+$/g, '').slice(0, 40)
+  return s || fallback
+}
+
+function emptyOverview(rootReal) {
+  return {
+    initialized: false, workspacePath: rootReal,
+    manifest: { name: basename(rootReal), description: '', owner: '', stack: [], modules: {}, knowledgeBasePath: '' },
+    files: [], items: Object.fromEntries(ITEM_KINDS.map(k => [k, []])),
+    summary: '', summaryFile: false,
+    counts: { files: 0, ...Object.fromEntries(ITEM_KINDS.map(k => [k, 0])) },
+    generatedAt: Date.now(),
+  }
+}
+
+export class ProjectKnowledge {
+  async resolveWorkspace(workspacePath) {
+    if (typeof workspacePath !== 'string' || !workspacePath.trim()) throw new CrewError('workspace_required', '缺少项目工作区路径')
+    const abs = resolve(workspacePath.trim())
+    let st
+    try { st = await stat(abs) } catch (err) {
+      if (err.code === 'ENOENT') throw new CrewError('workspace_not_found', `项目工作区不存在：${abs}`, 404)
+      throw err
+    }
+    if (!st.isDirectory()) throw new CrewError('workspace_not_directory', `项目工作区不是目录：${abs}`)
+    return realpath(abs)
+  }
+
+  async #requireProjectDir(rootReal) {
+    const projectDir = join(rootReal, '.project')
+    let st
+    try { st = await lstat(projectDir) } catch (err) {
+      if (err.code === 'ENOENT') throw new CrewError('project_not_initialized', '项目尚未初始化 .project，请先点击「初始化 .project」', 409)
+      throw err
+    }
+    if (st.isSymbolicLink() || !st.isDirectory()) throw new CrewError('invalid_project_dir', '.project 必须是项目根目录下的真实目录（不接受符号链接）', 409)
+    const real = await realpath(projectDir)
+    // R27: symlink and Windows junction escapes are the same class of invalid
+    // project directory. Keep one stable external error code regardless of
+    // which filesystem primitive reports the link type.
+    if (!isInside(rootReal, real)) throw new CrewError('invalid_project_dir', '.project 必须是项目根目录下的真实目录（不接受符号链接/目录联接）', 409)
+    return real
+  }
+
+  async #resolveSafe(rootReal, relPath) {
+    const rel = normalizeRel(relPath)
+    const projectDir = await this.#requireProjectDir(rootReal)
+    const candidate = join(projectDir, ...rel.split('/'))
+    if (!isInside(projectDir, candidate)) throw new CrewError('path_escape', '文件路径超出 .project/ 目录')
+    let cur = projectDir
+    const segments = rel.split('/')
+    for (let i = 0; i < segments.length; i++) {
+      cur = join(cur, segments[i])
+      let st = null
+      try { st = await lstat(cur) } catch (err) { if (err.code === 'ENOENT') break; throw err }
+      if (st.isSymbolicLink()) throw new CrewError('symlink_not_allowed', '不接受符号链接路径', 400)
+      const real = await realpath(cur)
+      if (!isInside(projectDir, real)) throw new CrewError('path_escape', '文件路径超出 .project/ 目录')
+      if (i < segments.length - 1 && !st.isDirectory()) throw new CrewError('invalid_path', '路径中的父级不是目录')
+    }
+    return { rel, abs: candidate, projectDir }
+  }
+
+  async #writeAtomic(abs, content) {
+    await mkdir(dirname(abs), { recursive: true })
+    const tmp = `${abs}.tmp-${process.pid}-${++writeSeq}`
+    await writeFile(tmp, content, 'utf8')
+    await rename(tmp, abs)
+  }
+
+  // Authoritative item reader: no display budgets (MAX_FILES / MAX_SCAN_BYTES)
+  // and no 600-entry cap. Used for ID allocation, item lookup and SUMMARY so a
+  // large entry or the 601st item can never make a new ID collide with it.
+  async #allKindFiles(rootReal, kind) {
+    const pdir = await this.#requireProjectDir(rootReal)
+    const dir = join(pdir, kind)
+    let entries
+    try { entries = await readdir(dir, { withFileTypes: true }) } catch (err) { if (err.code === 'ENOENT') return []; throw err }
+    entries.sort((a, b) => a.name.localeCompare(b.name))
+    const out = []
+    for (const ent of entries) {
+      if (!ent.isFile() || ent.isSymbolicLink() || !/\.(md|markdown)$/i.test(ent.name)) continue
+      const abs = join(dir, ent.name)
+      let fst
+      try { fst = await lstat(abs) } catch (err) { if (err.code === 'ENOENT') continue; throw err }
+      if (fst.isSymbolicLink() || !fst.isFile()) continue
+      let text
+      try { text = await readFile(abs, 'utf8') } catch (err) { if (err.code === 'ENOENT') continue; throw err }
+      const parsed = splitFrontmatter(text)
+      out.push({ rel: `${kind}/${ent.name}`, name: ent.name, abs, data: parsed.data, text })
+    }
+    return out
+  }
+
+  async #scan(rootReal) {
+    const projectDir = await this.#requireProjectDir(rootReal).catch(err => {
+      if (err instanceof CrewError && err.code === 'project_not_initialized') return null
+      throw err
+    })
+    if (!projectDir) return emptyOverview(rootReal)
+
+    let manifestRaw = {}
+    try {
+      const yamlText = await readFile(join(projectDir, 'project.yaml'), 'utf8')
+      if (yamlText.length <= MAX_READ_BYTES) manifestRaw = parseYaml(yamlText) || {}
+    } catch (err) { if (err.code !== 'ENOENT') throw err }
+
+    // `files` stays a bounded UI listing budget; structured `items`, counts
+    // and the generated summary come from the authoritative kind scan below.
+    const files = []
+    const walk = async (dirAbs, relDir, depth) => {
+      if (files.length >= MAX_FILES) return
+      let entries
+      try { entries = await readdir(dirAbs, { withFileTypes: true }) } catch (err) { if (err.code === 'ENOENT') return; throw err }
+      entries.sort((a, b) => a.name.localeCompare(b.name))
+      for (const ent of entries) {
+        if (files.length >= MAX_FILES) return
+        if (ent.name.startsWith('.') || ent.name === 'node_modules') continue
+        if (ent.isSymbolicLink()) continue
+        const abs = join(dirAbs, ent.name)
+        const rel = relDir ? `${relDir}/${ent.name}` : ent.name
+        if (ent.isDirectory()) {
+          if (depth < MAX_DEPTH) await walk(abs, rel, depth + 1)
+          continue
+        }
+        if (!ent.isFile()) continue
+        let fst
+        try { fst = await lstat(abs) } catch { continue }
+        if (fst.isSymbolicLink() || !fst.isFile()) continue
+        const top = rel.includes('/') ? rel.slice(0, rel.indexOf('/')) : ''
+        const kind = ITEM_KINDS.includes(top) ? top : 'doc'
+        files.push({ path: rel, size: fst.size, modTime: fst.mtimeMs, kind, generated: rel === SUMMARY_FILE })
+      }
+    }
+    await walk(projectDir, '', 0)
+    files.sort((a, b) => a.path.localeCompare(b.path))
+
+    const items = Object.fromEntries(ITEM_KINDS.map(k => [k, []]))
+    for (const kind of ITEM_KINDS) {
+      const list = await this.#allKindFiles(rootReal, kind)
+      for (const entry of list) {
+        const stem = entry.name.replace(/\.(md|markdown)$/i, '')
+        const item = { ...entry.data, file: entry.rel, path: entry.rel }
+        if (!item.id) item.id = stem
+        if (!item.title) item.title = stem
+        if (!item.status) item.status = kind === 'issues' ? 'open' : kind === 'decisions' ? 'proposed' : kind === 'tasks' ? 'todo' : 'planned'
+        items[kind].push(item)
+      }
+    }
+
+    const manifest = {
+      name: String(manifestRaw.name || basename(rootReal)),
+      description: String(manifestRaw.description || ''),
+      owner: String(manifestRaw.owner || ''),
+      stack: Array.isArray(manifestRaw.stack) ? manifestRaw.stack.map(String) : [],
+      modules: manifestRaw.modules && typeof manifestRaw.modules === 'object' && !Array.isArray(manifestRaw.modules) ? manifestRaw.modules : {},
+      knowledgeBasePath: String(manifestRaw.knowledgeBasePath || ''),
+    }
+    const generatedAt = Date.now()
+    const summary = renderSummary({ manifest, items, generatedAt })
+    const counts = { files: files.length }
+    for (const kind of ITEM_KINDS) counts[kind] = items[kind].length
+    return {
+      initialized: true, workspacePath: rootReal, projectDir, manifest, files, items, summary,
+      summaryFile: files.some(f => f.path === SUMMARY_FILE), counts, generatedAt,
+    }
+  }
+
+  async overview(workspacePath) {
+    const rootReal = await this.resolveWorkspace(workspacePath)
+    return this.#scan(rootReal)
+  }
+
+  async #syncSummaryUnlocked(rootReal) {
+    const info = await this.#scan(rootReal)
+    if (!info.initialized) throw new CrewError('project_not_initialized', '项目尚未初始化 .project', 409)
+    const text = renderSummary({ manifest: info.manifest, items: info.items, generatedAt: Date.now() })
+    await this.#writeAtomic(join(info.projectDir, SUMMARY_FILE), text)
+    return { path: SUMMARY_FILE, size: Buffer.byteLength(text) }
+  }
+
+  async syncSummary(workspacePath) {
+    const rootReal = await this.resolveWorkspace(workspacePath)
+    return withWorkspaceLock(rootReal, () => this.#syncSummaryUnlocked(rootReal))
+  }
+
+  async ensureInit(workspacePath, opts = {}) {
+    const rootReal = await this.resolveWorkspace(workspacePath)
+    return withWorkspaceLock(rootReal, async () => {
+      const projectDir = join(rootReal, '.project')
+      let st = null
+      try { st = await lstat(projectDir) } catch (err) { if (err.code !== 'ENOENT') throw err }
+      if (st) {
+        if (st.isSymbolicLink() || !st.isDirectory()) throw new CrewError('invalid_project_dir', '.project 必须是项目根目录下的真实目录（不接受符号链接）', 409)
+      } else {
+        await mkdir(projectDir, { recursive: false })
+      }
+      const pdir = await this.#requireProjectDir(rootReal)
+      for (const kind of ITEM_KINDS) await mkdir(join(pdir, kind), { recursive: true })
+      for (const [name, text] of [
+        ['README.md', DEFAULT_PROJECT_README],
+        ['project.yaml', defaultProjectYaml(opts.name || basename(rootReal))],
+      ]) {
+        const target = join(pdir, name)
+        let exists = true
+        try { const t = await lstat(target); if (t.isSymbolicLink() || !t.isFile()) throw new CrewError('symlink_not_allowed', `${name} 必须是真实文件`, 400) } catch (err) { if (err.code === 'ENOENT') exists = false; else throw err }
+        if (!exists) await this.#writeAtomic(target, text)
+      }
+      await this.#syncSummaryUnlocked(rootReal)
+      return this.#scan(rootReal)
+    })
+  }
+
+  async readFile(workspacePath, relPath) {
+    const rootReal = await this.resolveWorkspace(workspacePath)
+    const target = await this.#resolveSafe(rootReal, relPath)
+    let st
+    try { st = await lstat(target.abs) } catch (err) { if (err.code === 'ENOENT') throw new CrewError('file_not_found', `文件不存在：${target.rel}`, 404); throw err }
+    if (st.isSymbolicLink() || !st.isFile()) throw new CrewError('file_not_found', `不是可读文件：${target.rel}`, 404)
+    if (st.size > MAX_READ_BYTES) throw new CrewError('file_too_large', `文件超过读取上限（${Math.round(MAX_READ_BYTES / 1024)}KB）`, 413)
+    const content = await readFile(target.abs, 'utf8')
+    return { path: target.rel, content, size: st.size, modTime: st.mtimeMs }
+  }
+
+  async writeFile(workspacePath, relPath, content, opts = {}) {
+    const rootReal = await this.resolveWorkspace(workspacePath)
+    return withWorkspaceLock(rootReal, () => this.#writeFileUnlocked(rootReal, relPath, content, opts))
+  }
+
+  async #writeFileUnlocked(rootReal, relPath, content, opts = {}) {
+    const rel = normalizeRel(relPath)
+    if (!ALLOWED_EXT.test(rel)) throw new CrewError('file_type_not_allowed', '只允许写入 .md / .markdown / .yaml / .yml / .json / .txt 文件')
+    if (rel === SUMMARY_FILE) throw new CrewError('reserved_file', 'SUMMARY.md 由工具生成，不能手改或通过写文件接口覆盖', 403)
+    if (typeof content !== 'string') throw new CrewError('invalid_content', '文件内容必须是字符串')
+    if (Buffer.byteLength(content, 'utf8') > MAX_WRITE_BYTES) throw new CrewError('content_too_large', `文件内容超过写入上限（${Math.round(MAX_WRITE_BYTES / 1024)}KB）`, 413)
+    const target = await this.#resolveSafe(rootReal, rel)
+
+    let existing = null
+    try { existing = await lstat(target.abs) } catch (err) { if (err.code !== 'ENOENT') throw err }
+    if (existing) {
+      if (existing.isSymbolicLink() || !existing.isFile()) throw new CrewError('invalid_path', '目标已存在且不是普通文件')
+      if (existing.size > MAX_READ_BYTES) throw new CrewError('file_too_large', '目标文件过大', 413)
+      const oldText = await readFile(target.abs, 'utf8')
+      if (rel.startsWith('decisions/') && /\.(md|markdown)$/i.test(rel)) {
+        const oldBody = splitFrontmatter(oldText).body.trim()
+        const newBody = splitFrontmatter(content).body.trim()
+        if (oldBody !== newBody) throw new CrewError('decision_append_only', '已记录的决策正文不可修改；请追加一条新决策并把旧条目标记为 superseded', 409)
+      }
+    }
+    await this.#writeAtomic(target.abs, content)
+    await this.#syncSummaryUnlocked(rootReal)
+    const fst = await lstat(target.abs)
+    return { path: rel, size: fst.size, modTime: fst.mtimeMs }
+  }
+
+  // Create-only write used by ID-allocating structured operations. `wx` makes
+  // an existing destination fail with EEXIST instead of being overwritten.
+  async #createExclusive(rootReal, relPath, content) {
+    const rel = normalizeRel(relPath)
+    if (!ALLOWED_EXT.test(rel)) throw new CrewError('file_type_not_allowed', '只允许写入 .md / .markdown / .yaml / .yml / .json / .txt 文件')
+    if (typeof content !== 'string') throw new CrewError('invalid_content', '文件内容必须是字符串')
+    if (Buffer.byteLength(content, 'utf8') > MAX_WRITE_BYTES) throw new CrewError('content_too_large', `文件内容超过写入上限（${Math.round(MAX_WRITE_BYTES / 1024)}KB）`, 413)
+    const target = await this.#resolveSafe(rootReal, rel)
+    await mkdir(dirname(target.abs), { recursive: true })
+    await writeFile(target.abs, content, { encoding: 'utf8', flag: 'wx' })
+    try {
+      await this.#syncSummaryUnlocked(rootReal)
+    } catch (err) {
+      // R02 re-review: a failed structured create must not leave a new file
+      // behind while the caller receives an error. Roll back the created file
+      // and try to leave SUMMARY consistent with the remaining set.
+      try { await unlink(target.abs) } catch { /* best-effort rollback */ }
+      try { await this.#syncSummaryUnlocked(rootReal) } catch { /* summary will heal on next sync */ }
+      throw err
+    }
+    const fst = await lstat(target.abs)
+    return { path: rel, size: fst.size, modTime: fst.mtimeMs }
+  }
+
+  async #listKindFiles(rootReal, kind) {
+    return this.#allKindFiles(rootReal, kind)
+  }
+
+  async #findItem(rootReal, kind, { id, file }) {
+    if (!ITEM_KINDS.includes(kind)) throw new CrewError('invalid_item_kind', `未知的项目条目类型：${kind}`)
+    if (file) {
+      const rel = normalizeRel(file)
+      if (!rel.startsWith(`${kind}/`)) throw new CrewError('invalid_path', `文件必须位于 .project/${kind}/ 下`)
+      const target = await this.#resolveSafe(rootReal, rel)
+      let st; try { st = await lstat(target.abs) } catch (err) { if (err.code === 'ENOENT') throw new CrewError('item_not_found', `条目文件不存在：${rel}`, 404); throw err }
+      if (st.isSymbolicLink() || !st.isFile()) throw new CrewError('item_not_found', `条目文件不存在：${rel}`, 404)
+      const text = await readFile(target.abs, 'utf8')
+      const data = splitFrontmatter(text).data
+      return { rel, name: basename(rel), abs: target.abs, data, text }
+    }
+    if (!id) throw new CrewError('item_reference_required', '需要提供条目 id 或 file')
+    const wantedId = String(id).trim()
+    if (!wantedId) throw new CrewError('item_reference_required', '需要提供条目 id 或 file')
+    const items = await this.#listKindFiles(rootReal, kind)
+    const found = items.find(it => String(it.data.id || '').trim() === wantedId
+      || it.name.replace(/\.(md|markdown)$/i, '').trim() === wantedId
+      || it.name.startsWith(`${wantedId}-`))
+    if (!found) throw new CrewError('item_not_found', `在 .project/${kind}/ 下找不到条目：${wantedId}`, 404)
+    return found
+  }
+
+  async #nextId(rootReal, kind, prefix) {
+    const items = await this.#listKindFiles(rootReal, kind)
+    let max = 0
+    const re = new RegExp(`^${prefix}-(\\d+)$`)
+    for (const it of items) {
+      for (const candidate of [String(it.data.id || '').trim(), it.name.replace(/\.(md|markdown)$/i, '').trim().split('-').slice(0, 2).join('-')]) {
+        const m = candidate.match(re)
+        if (m) max = Math.max(max, Number(m[1]))
+      }
+    }
+    return `${prefix}-${String(max + 1).padStart(3, '0')}`
+  }
+
+  async updateStatus(workspacePath, payload = {}) {
+    const rootReal = await this.resolveWorkspace(workspacePath)
+    return withWorkspaceLock(rootReal, async () => {
+      const kind = payload.kind
+      if (!ITEM_KINDS.includes(kind)) throw new CrewError('invalid_item_kind', `未知的项目条目类型：${kind}`)
+      const status = String(payload.status || '')
+      if (!STATUS_BY_KIND[kind].includes(status)) throw new CrewError('invalid_status', `${kind} 不支持状态 ${status}（允许：${STATUS_BY_KIND[kind].join(' / ')}）`)
+      const item = await this.#findItem(rootReal, kind, { id: payload.id, file: payload.file })
+      const oldStatus = String(item.data.status || '')
+      const id = String(item.data.id || String(payload.id || '').trim()).trim()
+      if (oldStatus === status) return { kind, id, file: item.rel, oldStatus, status, changed: false }
+      const nextText = replaceFrontmatterFields(item.text, { status })
+      await this.#writeFileUnlocked(rootReal, item.rel, nextText)
+      return { kind, id, file: item.rel, oldStatus, status, changed: true }
+    })
+  }
+
+  async createIssue(workspacePath, payload = {}) {
+    const rootReal = await this.resolveWorkspace(workspacePath)
+    return withWorkspaceLock(rootReal, async () => {
+      await this.#requireProjectDir(rootReal)
+      const title = String(payload.title || '').trim()
+      if (!title) throw new CrewError('title_required', '请填写 issue 标题')
+      if (title.length > 200) throw new CrewError('title_too_long', '标题过长（最多 200 字）')
+      const severity = ISSUE_SEVERITIES.includes(payload.severity) ? payload.severity : 'medium'
+      const body = `# ${title}\n\n## 现象\n\n${String(payload.description || '').trim() || '待补充'}\n\n## 临时方案\n\n${String(payload.workaround || '').trim() || '暂无'}\n\n## 修复后\n\n把 \`status\` 改为 \`fixed\`，不要删除本文件。\n`
+      for (let attempt = 0; attempt < 50; attempt++) {
+        const id = await this.#nextId(rootReal, 'issues', 'I')
+        const rel = `issues/${id}-${slugify(title, 'issue')}.md`
+        const text = replaceFrontmatterFields(body, {
+          id, title, status: 'open', severity,
+          ...(payload.module ? { module: String(payload.module).trim() } : {}),
+          createdAt: today(),
+        })
+        try {
+          await this.#createExclusive(rootReal, rel, text)
+          return { id, file: rel, status: 'open' }
+        } catch (err) {
+          if (err && err.code === 'EEXIST') continue
+          throw err
+        }
+      }
+      throw new CrewError('id_allocation_failed', '无法分配唯一的 Issue 编号，请重试', 409)
+    })
+  }
+
+  async appendDecision(workspacePath, payload = {}) {
+    const rootReal = await this.resolveWorkspace(workspacePath)
+    return withWorkspaceLock(rootReal, async () => {
+      await this.#requireProjectDir(rootReal)
+      const title = String(payload.title || '').trim()
+      if (!title) throw new CrewError('title_required', '请填写决策标题')
+      if (title.length > 200) throw new CrewError('title_too_long', '标题过长（最多 200 字）')
+      const status = payload.status === undefined ? 'accepted' : String(payload.status)
+      if (!['proposed', 'accepted'].includes(status)) throw new CrewError('invalid_status', '新决策状态只能是 proposed 或 accepted')
+
+      let old = null
+      const supersedes = payload.supersedes ? String(payload.supersedes).trim() : ''
+      if (supersedes) old = await this.#findItem(rootReal, 'decisions', { id: supersedes })
+
+      const rawBody = String(payload.body || '').trim()
+      const body = rawBody
+        ? (rawBody.startsWith('#') ? rawBody : `# ${title}\n\n${rawBody}`)
+        : `# ${title}\n\n（待补充背景、决定与后果）`
+      for (let attempt = 0; attempt < 50; attempt++) {
+        const id = await this.#nextId(rootReal, 'decisions', 'D')
+        const rel = `decisions/${id}-${slugify(title, 'decision')}.md`
+        const text = replaceFrontmatterFields(`${body}\n`, {
+          id, title, status, date: today(),
+          ...(supersedes ? { supersedes } : {}),
+        })
+        try {
+          await this.#createExclusive(rootReal, rel, text)
+        } catch (err) {
+          if (err && err.code === 'EEXIST') continue
+          throw err
+        }
+        let superseded = null
+        if (old) {
+          const oldId = String(old.data.id || supersedes)
+          if (String(old.data.status || '') !== 'superseded') {
+            await this.#writeFileUnlocked(rootReal, old.rel, replaceFrontmatterFields(old.text, { status: 'superseded' }))
+          }
+          superseded = oldId
+        }
+        return { id, file: rel, status, supersedes: superseded }
+      }
+      throw new CrewError('id_allocation_failed', '无法分配唯一的决策编号，请重试', 409)
+    })
+  }
+
+  async upsertTask(workspacePath, payload = {}) {
+    const rootReal = await this.resolveWorkspace(workspacePath)
+    return withWorkspaceLock(rootReal, async () => {
+      await this.#requireProjectDir(rootReal)
+      const hasStatus = payload.status !== undefined
+      const status = hasStatus ? String(payload.status) : 'todo'
+      if (!STATUS_BY_KIND.tasks.includes(status)) throw new CrewError('invalid_status', `任务状态无效（允许：${STATUS_BY_KIND.tasks.join(' / ')}）`)
+      const hasPriority = payload.priority !== undefined
+      const priority = hasPriority ? String(payload.priority) : 'medium'
+      if (!TASK_PRIORITIES.includes(priority)) throw new CrewError('invalid_priority', '任务优先级只能是 low / medium / high')
+
+      // R02 re-review: explicit IDs are normalized ONCE before validation,
+      // lookup and allocation. " T-001 " and "T-001" denote the same task.
+      const requestedId = payload.id !== undefined && payload.id !== null ? String(payload.id).trim() : ''
+      if (requestedId && (!/^[A-Za-z0-9_-]{1,80}$/.test(requestedId) || /[\\/]/.test(requestedId))) {
+        throw new CrewError('invalid_id', '任务 id 只能包含字母、数字、下划线和连字符（1-80 字符）')
+      }
+      let existing = null
+      if (requestedId) {
+        try { existing = await this.#findItem(rootReal, 'tasks', { id: requestedId }) } catch (err) { if (!(err instanceof CrewError) || err.code !== 'item_not_found') throw err }
+      }
+      if (existing) {
+        const oldTitle = String(existing.data.title || '')
+        const nextTitle = payload.title !== undefined && String(payload.title).trim() ? String(payload.title).trim() : oldTitle
+        const fmMatch = existing.text.match(/^(---\r?\n[\s\S]*?\r?\n---\r?\n?)([\s\S]*)$/)
+        let front = fmMatch ? fmMatch[1] : `---\n---\n\n`
+        let body = fmMatch ? fmMatch[2] : existing.text
+        if (payload.description !== undefined) body = `# ${nextTitle}\n\n${String(payload.description || '').trim()}\n`
+        else if (nextTitle !== oldTitle) body = body.replace(/^#\s+.*$/m, `# ${nextTitle}`)
+        let text = front + body
+        // R20: defaults are for new tasks only. Updates merge explicitly
+        // supplied fields and leave status/priority/assignee untouched otherwise.
+        const fields = { title: nextTitle }
+        if (hasStatus) fields.status = status
+        if (hasPriority) fields.priority = priority
+        if (payload.assignee !== undefined) fields.assignee = String(payload.assignee || '')
+        if (payload.roomId !== undefined) fields.roomId = String(payload.roomId || '')
+        text = replaceFrontmatterFields(text, fields)
+        await this.#writeFileUnlocked(rootReal, existing.rel, text)
+        return { id: String(existing.data.id || requestedId).trim(), file: existing.rel, created: false }
+      }
+
+      const title = String(payload.title || '').trim()
+      if (!title) throw new CrewError('title_required', '新建任务需要标题')
+      if (title.length > 200) throw new CrewError('title_too_long', '标题过长（最多 200 字）')
+      const body = `# ${title}\n\n${String(payload.description || '').trim() || '（待补充说明与验收标准）'}\n`
+      for (let attempt = 0; attempt < 50; attempt++) {
+        const id = requestedId || await this.#nextId(rootReal, 'tasks', 'T')
+        const rel = `tasks/${id}-${slugify(title, 'task')}.md`
+        const text = replaceFrontmatterFields(body, {
+          id, title, status, priority,
+          ...(payload.assignee !== undefined ? { assignee: String(payload.assignee || '') } : {}),
+          ...(payload.roomId !== undefined ? { roomId: String(payload.roomId || '') } : {}),
+          ...(payload.createdBy !== undefined ? { createdBy: String(payload.createdBy || '') } : {}),
+        })
+        try {
+          await this.#createExclusive(rootReal, rel, text)
+          return { id, file: rel, created: true }
+        } catch (err) {
+          if (err && err.code === 'EEXIST') {
+            if (requestedId) throw new CrewError('item_exists', `已存在同 id 或同路径的任务文件：${id}`, 409)
+            continue
+          }
+          throw err
+        }
+      }
+      throw new CrewError('id_allocation_failed', '无法分配唯一的任务编号，请重试', 409)
+    })
+  }
+
+  async execute(command, payload = {}) {
+    switch (command) {
+      case 'project.overview': return this.overview(payload.path)
+      case 'project.init': return this.ensureInit(payload.path, { name: payload.name })
+      case 'project.write': {
+        const file = await this.writeFile(payload.path, payload.file, payload.content)
+        return { file, overview: await this.overview(payload.path) }
+      }
+      case 'project.status': {
+        const result = await this.updateStatus(payload.path, payload)
+        return { result, overview: await this.overview(payload.path) }
+      }
+      case 'project.createIssue': {
+        const result = await this.createIssue(payload.path, payload)
+        return { result, overview: await this.overview(payload.path) }
+      }
+      case 'project.appendDecision': {
+        const result = await this.appendDecision(payload.path, payload)
+        return { result, overview: await this.overview(payload.path) }
+      }
+      case 'project.upsertTask': {
+        const result = await this.upsertTask(payload.path, payload)
+        return { result, overview: await this.overview(payload.path) }
+      }
+      case 'project.syncSummary': {
+        const result = await this.syncSummary(payload.path)
+        return { result, overview: await this.overview(payload.path) }
+      }
+      default: throw new CrewError('unknown_project_command', `未知的项目命令：${String(command)}`)
+    }
+  }
+}

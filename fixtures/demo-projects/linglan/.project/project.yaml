@@ -1,0 +1,11 @@
+name: 铃兰 · 网文创作项目
+description: 都市现实打脸爽文《铃兰》的创作项目。记忆只存进度指针，正文与设定写进项目目录。
+owner: Rolland
+stack:
+  - 小说创作
+  - 设定集
+modules:
+  setting:
+    note: 核心设定、人物卡、伏笔追踪表
+  chapters:
+    note: 章节细纲与正文（后续）

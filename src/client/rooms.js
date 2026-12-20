@@ -1,6 +1,9 @@
 // ── Rooms view: room list + chat + task/member/settings panel ──────────────
-function RoomsView({ state, notify, onSelectRoom, onCreateRoom, onSendMessage, onSaveTask, onDeleteTask, onSaveRoom }) {
+function RoomsView({ state, notify, onSelectRoom, onCreateRoom, onSendMessage, onSaveTask, onDeleteTask, onSaveRoom, projects = DEMO_PROJECTS, onCancelRoom, canCancel = false, onOpenTrace, pendingRequests = [], onAnswerHitl, executionMode = 'demo', scriptedReplies = false }) {
   const { rooms, employees, messages, tasks, activeRoomId } = state;
+  // R03: Host mode passes [] when /projects is unavailable/not ready; never
+  // substitute static demo paths for real room bindings.
+  const projectOptions = Array.isArray(projects) ? projects : [];
   const [tab, setTab] = useState('tasks');
   const [taskModal, setTaskModal] = useState(null); // { task: object|null, roomId }
   const [newRoomOpen, setNewRoomOpen] = useState(false);
@@ -15,10 +18,10 @@ function RoomsView({ state, notify, onSelectRoom, onCreateRoom, onSendMessage, o
     setTaskModal({ task: null, roomId: room.id });
   };
   const openEditTask = task => setTaskModal({ task, roomId: task.roomId });
-  const submitTask = draft => {
-    if (!taskModal) return;
-    onSaveTask(taskModal.roomId, draft, taskModal.task ? taskModal.task.id : null);
-    setTaskModal(null);
+const submitTask = async (draft, explicitTaskId) => {
+  if (!taskModal) return false;
+  const targetTaskId = explicitTaskId !== undefined && explicitTaskId !== null ? explicitTaskId : (taskModal.task ? taskModal.task.id : null);
+  try { return await onSaveTask(taskModal.roomId, draft, targetTaskId); } catch (e) { return false; }
   };
   const removeTask = id => {
     onDeleteTask(id);
@@ -69,6 +72,8 @@ function RoomsView({ state, notify, onSelectRoom, onCreateRoom, onSendMessage, o
         ? h(ChatRoom, {
           key: room.id, room, employees, messages: messages.filter(m => m.roomId === room.id),
           onSend: onSendMessage, onNewTask: openNewTask, onEditTask: openEditTask,
+    onCancel: onCancelRoom, canCancel, onOpenTrace, executionMode, scriptedReplies,
+          pendingRequests: (pendingRequests || []).filter(p => p.roomId === room.id), onAnswerHitl,
         })
         : h('main', { className: 'crew-chat-main' },
           h(EmptyState, { icon: 'chat', title: '还没有选择群聊' }, '从左侧选择一个群聊，或点击「新建群聊」拉起一个临时小组。'),
@@ -77,13 +82,13 @@ function RoomsView({ state, notify, onSelectRoom, onCreateRoom, onSendMessage, o
         ? h(RoomSidePanel, {
           // Distinct from ChatRoom's key: both are siblings in this children list,
           // and duplicate sibling keys make React keep the previous ChatRoom DOM.
-          key: 'info-' + room.id, tab, setTab, room, employees, tasks: roomTasks, messages,
+          key: 'info-' + room.id, tab, setTab, room, employees, tasks: roomTasks, messages, projects: projectOptions,
           onEditTask: openEditTask, onNewTask: openNewTask, onSaveRoom, notify,
         })
         : null,
     ),
     newRoomOpen ? h(NewRoomModal, {
-      employees, onClose: () => setNewRoomOpen(false),
+      employees, projects: projectOptions, onClose: () => setNewRoomOpen(false),
       onCreate: draft => { onCreateRoom(draft); setNewRoomOpen(false); },
       notify,
     }) : null,
@@ -95,7 +100,7 @@ function RoomsView({ state, notify, onSelectRoom, onCreateRoom, onSendMessage, o
   );
 }
 
-function MessageRow({ msg, employees }) {
+function MessageRow({ msg, employees, onOpenTrace }) {
   if (msg.type === 'system' || msg.type === 'receipt') {
     const receipt = msg.type === 'receipt';
     return h('div', { className: 'crew-event' + (receipt ? ' tone-brand' : (msg.tone === 'danger' ? ' tone-danger' : '')) },
@@ -113,6 +118,13 @@ function MessageRow({ msg, employees }) {
         h('span', { className: 'crew-msg-name' }, isUser ? '你' : (emp ? emp.name : '未知成员')),
         !isUser && emp ? h('span', { className: 'crew-msg-role' }, emp.title) : null,
         msg.demo ? h('span', { className: 'crew-msg-demo', title: '脚本化演示回复，未调用真实模型' }, '演示回复') : null,
+        !isUser && msg.sessionId ? h('a', {
+          className: 'crew-msg-role crew-msg-trace-link', href: '#dsh-crew-session', title: `打开这个员工在 DSH 中的真实会话轨迹（Session：${msg.sessionId}）`,
+          onClick: e => { e.preventDefault(); if (onOpenTrace) onOpenTrace(msg.sessionId); },
+        }, 'DSH 会话') : null,
+        !isUser && msg.trace && Array.isArray(msg.trace.tools) && msg.trace.tools.length > 0
+          ? h('span', { className: 'crew-msg-role', title: msg.trace.tools.map(t => `${t.name} ${t.argsPreview || ''}`).join('\n') }, `工具 ×${msg.trace.tools.length}`)
+          : null,
         h('span', { className: 'crew-msg-time' }, formatTime(msg.time)),
       ),
       h('div', { className: 'crew-bubble' }, h(RichText, { text: msg.content })),
@@ -136,8 +148,100 @@ function StatusRow({ msg, mode }) {
   return h('div', { className: 'crew-status' }, icon, body);
 }
 
-function ChatRoom({ room, employees, messages, onSend, onNewTask, onEditTask }) {
+function HitlCard({ request, onAnswer }) {
+  const [drafts, setDrafts] = useState({});
+  const [busy, setBusy] = useState(false);
+  const [, setTick] = useState(0);
+  useEffect(() => {
+    const timer = window.setInterval(() => setTick(n => n + 1), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+  const remaining = request.expiresAt ? Math.max(0, Math.ceil((request.expiresAt - Date.now()) / 1000)) : null;
+  const timeoutText = request.expiresAt ? (remaining > 0 ? `剩余 ${remaining} 秒` : '即将超时') : '一直等待';
+  const answer = async payload => {
+    if (busy) return;
+    setBusy(true);
+    try { await onAnswer(request.id, payload); } catch (e) { /* App already notified */ } finally { setBusy(false); }
+  };
+  if (request.kind === 'approval') {
+    return h('div', { className: 'crew-hitl-card', 'data-hitl-kind': 'approval' },
+      h('div', { className: 'crew-hitl-head' },
+        h(Icon, { name: 'shield', size: 14 }),
+        h('strong', null, `${request.employeeName} 请求权限`),
+        h('span', { className: 'crew-hitl-timeout' }, timeoutText),
+      ),
+      h('div', { className: 'crew-hitl-body' },
+        h('div', { className: 'crew-hitl-tool' }, h(Icon, { name: 'tool', size: 12 }), h('code', null, request.toolName || 'tool')),
+        h('div', { className: 'crew-hitl-question' }, request.reason || '该操作需要你的确认。'),
+        h('div', { className: 'crew-helper' }, '沿用当前 DSH 权限预设（approval = ask）；仅本次允许，不会记住“总是允许”。不回答超时按拒绝处理（fail-closed）。'),
+      ),
+      h('div', { className: 'crew-hitl-actions' },
+        h('button', { type: 'button', className: 'crew-btn crew-btn-sm', disabled: busy, onClick: () => answer({ decision: 'reject' }), 'aria-label': '拒绝权限请求' }, '拒绝'),
+        h('button', { type: 'button', className: 'crew-btn crew-btn-sm crew-btn-primary', disabled: busy, onClick: () => answer({ decision: 'allow' }), 'aria-label': '允许一次权限请求' }, '允许一次'),
+      ),
+    );
+  }
+  const questions = request.questions || [];
+  const toggleOption = (q, label) => setDrafts(prev => {
+    const cur = prev[q.id] || { selected: [], custom: '' };
+    let selected;
+    if (q.multiSelect) selected = cur.selected.includes(label) ? cur.selected.filter(x => x !== label) : [...cur.selected, label];
+    else selected = cur.selected[0] === label ? [] : [label];
+    return { ...prev, [q.id]: { ...cur, selected } };
+  });
+  const setCustom = (qid, custom) => setDrafts(prev => ({ ...prev, [qid]: { ...(prev[qid] || { selected: [] }), custom } }));
+  const submitQuestion = async skip => {
+    if (busy) return;
+    const answers = questions.map(q => {
+      if (skip) return { id: q.id, selected: [] };
+      const d = drafts[q.id] || { selected: [], custom: '' };
+      const custom = String(d.custom || '').trim();
+      return custom ? { id: q.id, selected: d.selected || [], custom } : { id: q.id, selected: d.selected || [] };
+    });
+    await answer({ answers });
+  };
+  return h('div', { className: 'crew-hitl-card', 'data-hitl-kind': 'question' },
+    h('div', { className: 'crew-hitl-head' },
+      h(Icon, { name: 'chat', size: 14 }),
+      h('strong', null, `${request.employeeName} 向你提问`),
+      h('span', { className: 'crew-hitl-timeout' }, timeoutText),
+    ),
+    h('div', { className: 'crew-hitl-body' },
+      questions.map((q, idx) => {
+        const d = drafts[q.id] || { selected: [], custom: '' };
+        return h('div', { key: q.id, className: 'crew-hitl-q' },
+          h('div', { className: 'crew-hitl-question' }, q.header ? h('span', { className: 'crew-hitl-qheader' }, `${q.header} · `) : null, q.question),
+          q.detail ? h('div', { className: 'crew-helper', style: { whiteSpace: 'pre-wrap' } }, q.detail) : null,
+          (q.options || []).length > 0
+            ? h('div', { className: 'crew-hitl-options' },
+              q.options.map(o => {
+                const on = (d.selected || []).includes(o.label);
+                return h('button', {
+                  key: o.label, type: 'button', className: 'crew-hitl-option' + (on ? ' active' : ''),
+                  'aria-label': `${q.id}: ${o.label}`, 'aria-pressed': on ? 'true' : 'false',
+                  onClick: () => toggleOption(q, o.label), title: o.description || '',
+                }, h(Icon, { name: on ? 'check' : 'plus', size: 11 }), h('span', null, o.label), o.description ? h('small', null, o.description) : null);
+              }),
+            )
+            : null,
+          h('input', {
+            className: 'crew-input', style: { marginTop: 6, height: 32, fontSize: '12px' },
+            value: d.custom || '', placeholder: '其他 / 补充回答（可选）', 'aria-label': `回答 ${q.id}`,
+            onChange: e => setCustom(q.id, e.target.value),
+          }),
+        );
+      }),
+    ),
+    h('div', { className: 'crew-hitl-actions' },
+      h('button', { type: 'button', className: 'crew-btn crew-btn-sm', disabled: busy, onClick: () => submitQuestion(true) }, '跳过全部'),
+      h('button', { type: 'button', className: 'crew-btn crew-btn-sm crew-btn-primary', disabled: busy, onClick: () => submitQuestion(false) }, '提交回答'),
+    ),
+  );
+}
+
+function ChatRoom({ room, employees, messages, onSend, onNewTask, onEditTask, onCancel, canCancel = false, onOpenTrace, pendingRequests = [], onAnswerHitl, executionMode = 'demo', scriptedReplies = false }) {
   const [draft, setDraft] = useState('');
+  const [sending, setSending] = useState(false);
   const listRef = useRef(null);
   const taRef = useRef(null);
   const mode = displayModeOf(room);
@@ -167,11 +271,16 @@ function ChatRoom({ room, employees, messages, onSend, onNewTask, onEditTask }) 
     });
     if (taRef.current) taRef.current.focus();
   };
-  const submit = () => {
+  const submit = async () => {
     const text = draft.trim();
-    if (!text) return;
-    onSend(room.id, text);
-    setDraft('');
+    if (!text || sending) return;
+    setSending(true);
+    let ok = false;
+    try { const res = await onSend(room.id, text); ok = res !== false; } catch (e) { ok = false; } finally { setSending(false); }
+    if (!ok) return; // R24: failed/timed-out send keeps the original draft intact.
+    // Clear only the version that was actually submitted; typing during the
+    // request is preserved.
+    setDraft(d => (d.trim() === text ? '' : d));
     if (taRef.current) { taRef.current.style.height = 'auto'; taRef.current.focus(); }
   };
   const resize = el => {
@@ -186,6 +295,7 @@ function ChatRoom({ room, employees, messages, onSend, onNewTask, onEditTask }) 
   const onKeyDown = e => {
     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
       e.preventDefault();
+      if (sending) return;
       submit();
     }
   };
@@ -196,6 +306,7 @@ function ChatRoom({ room, employees, messages, onSend, onNewTask, onEditTask }) 
         h('div', { className: 'crew-chat-title-row' },
           h('span', { className: 'crew-chat-title' }, room.name),
           h(Chip, { tone: 'brand' }, `${MODE_NAME[mode]}模式`),
+          autoHandoffOf(room) ? h(Chip, { outline: true, title: `AI 互相 @ 自动接棒已开启：每条用户消息最多 ${handoffLimitOf(room)} 轮，深度上限 4 次接棒，同一位同事同一链路只接棒一次` }, `自动接棒 · ${handoffLimitOf(room)} 轮`) : null,
         ),
         h('div', { className: 'crew-chat-topic', title: room.topic }, room.topic || '（未填写主题）'),
         h('div', { className: 'crew-chat-head-meta' },
@@ -206,13 +317,16 @@ function ChatRoom({ room, employees, messages, onSend, onNewTask, onEditTask }) 
       h('div', { className: 'crew-avatar-stack', title: `${room.members.length} 位成员` },
         memberEmps.slice(0, 4).map(emp => h(Avatar, { key: emp.id, emp, size: 23, dim: !modelAvailable(emp) })),
       ),
+      canCancel && pending.length > 0
+        ? h('button', { type: 'button', className: 'crew-btn crew-btn-sm crew-btn-danger', onClick: () => onCancel && onCancel(room.id), title: '停止当前房间所有员工的本轮工作' }, h(Icon, { name: 'x', size: 12 }), '停止')
+        : null,
     ),
     h('div', { className: 'crew-messages', ref: listRef },
       visible.length === 0 && pending.length === 0
         ? h(EmptyState, { icon: 'chat', title: '这个群聊还很安静' }, '在下方输入框 @ 员工，开始第一次协作；用 @all 一次唤起所有可用成员。')
         : visible.map(m => {
           if (m.type === 'status') return h(StatusRow, { key: m.id, msg: m, mode });
-          return h(MessageRow, { key: m.id, msg: m, employees });
+          return h(MessageRow, { key: m.id, msg: m, employees, onOpenTrace });
         }),
       mode === 'concise' && pending.length > 0
         ? h('div', { className: 'crew-typing' },
@@ -221,15 +335,17 @@ function ChatRoom({ room, employees, messages, onSend, onNewTask, onEditTask }) 
         )
         : null,
     ),
+    pendingRequests.map(p => h(HitlCard, { key: p.id, request: p, onAnswer: onAnswerHitl })),
     h('div', { className: 'crew-composer' },
       h('div', { className: 'crew-mention-bar' },
         h('span', null, '点名：'),
         memberEmps.map(emp => {
-          const ok = modelAvailable(emp);
+          const ok = modelStatus(emp.model).ok;
+          const fault = CREW_RUNTIME_FAULTS[emp.id];
           return h('button', {
             key: emp.id, type: 'button', className: 'crew-mention-chip' + (ok ? '' : ' off'),
-            disabled: !ok, title: ok ? `@${emp.name} 发言` : `@${emp.name} · ${modelStatus(emp.model).reason}`,
-            onClick: () => { if (ok) appendMention(emp.name); },
+            disabled: !ok, title: ok ? (fault ? `@${emp.name} 重试（上次调用故障：${fault.reason}）` : `@${emp.name} 发言`) : `@${emp.name} · ${modelUnavailableReason(emp)}`,
+                onClick: () => { if (ok) appendMention(emp.id); },
           }, `@${emp.name}`);
         }),
         h('button', { type: 'button', className: 'crew-mention-chip', onClick: () => appendMention('all'), title: '@all 唤起所有模型可用的成员' }, '@all'),
@@ -240,19 +356,19 @@ function ChatRoom({ room, employees, messages, onSend, onNewTask, onEditTask }) 
           placeholder: '输入消息，@ 员工姓名或 @all 唤起回复…', onChange: onInput, onKeyDown,
           'aria-label': '群聊消息输入框',
         }),
-        h('button', { type: 'button', className: 'crew-send', onClick: submit, disabled: !draft.trim(), title: '发送 (Enter)' },
+            h('button', { type: 'button', className: 'crew-send', onClick: submit, disabled: !draft.trim() || sending, title: '发送 (Enter)' },
           h(Icon, { name: 'send', size: 15 }),
         ),
       ),
       h('div', { className: 'crew-composer-hint' },
         h('span', null, 'Enter 发送 · Shift+Enter 换行'),
-        h('span', null, `${MODE_NAME[mode]}模式 · 演示回复不调用模型`),
+            h('span', null, `${MODE_NAME[mode]}模式 · ${canCancel ? '真实员工由 DSH Agent 生成（模型调用）' : executionMode === 'unknown' ? 'Host 执行方式未知：不追加脚本演示回复，也不保证是否调用模型' : (executionMode === 'store-only' && scriptedReplies) ? 'Host 显式脚本演示（不调用模型）' : '演示回复不调用模型'}`),
       ),
     ),
   );
 }
 
-function RoomSidePanel({ tab, setTab, room, employees, tasks, messages, onEditTask, onNewTask, onSaveRoom, notify }) {
+function RoomSidePanel({ tab, setTab, room, employees, tasks, messages, onEditTask, onNewTask, onSaveRoom, notify, projects }) {
   const counts = { doing: 0, todo: 0, blocked: 0, done: 0 };
   for (const t of tasks) { if (counts[t.status] != null) counts[t.status] += 1; }
   return h('aside', { className: 'crew-infopanel' },
@@ -269,7 +385,7 @@ function RoomSidePanel({ tab, setTab, room, employees, tasks, messages, onEditTa
         ? h(TasksPanel, { room, employees, tasks, messages, onEditTask, onNewTask })
         : tab === 'members'
           ? h(MembersPanel, { room, employees })
-          : h(RoomSettingsPanel, { key: room.id, room, employees, onSaveRoom, notify }),
+          : h(RoomSettingsPanel, { key: room.id, room, employees, onSaveRoom, notify, projects }),
     ),
   );
 }
@@ -334,7 +450,7 @@ function MembersPanel({ room, employees }) {
     h('div', { className: 'crew-infosection-title', style: { margin: 0 } }, `成员 · ${rows.length}`),
     rows.map(({ member, emp }) => {
       const st = modelStatus(emp.model);
-      const off = !st.ok;
+      const off = !modelAvailable(emp);
       return h('div', { key: emp.id, className: 'crew-member-card' + (off ? ' off' : '') },
         h(Avatar, { emp, size: 36, dim: off }),
         h('div', { className: 'crew-member-main' },
@@ -345,7 +461,7 @@ function MembersPanel({ room, employees }) {
           h('div', { className: 'crew-member-role' }, member.role || emp.title),
           h('div', { className: 'crew-member-model' + (off ? ' off' : '') },
             h(Icon, { name: 'sparkle', size: 11 }),
-            h('span', null, off ? st.reason : `${st.providerName} / ${st.modelName}${emp.model.reasoningEffort ? ' · ' + emp.model.reasoningEffort : ''}`),
+            h('span', null, off ? modelUnavailableReason(emp) : `${st.providerName} / ${st.modelName}${emp.model.reasoningEffort ? ' · ' + emp.model.reasoningEffort : ''}`),
           ),
         ),
       );
@@ -355,19 +471,30 @@ function MembersPanel({ room, employees }) {
   );
 }
 
-function RoomSettingsPanel({ room, employees, onSaveRoom, notify }) {
+function RoomSettingsPanel({ room, employees, onSaveRoom, notify, projects = [] }) {
+  const projectOptions = Array.isArray(projects) ? projects : [];
   const [draft, setDraft] = useState(() => ({
     name: room.name, topic: room.topic, rules: room.rules || '',
     displayMode: displayModeOf(room),
-    projectId: room.projectId || (DEMO_PROJECTS.find(p => p.path === room.workspacePath) || {}).id || DEMO_PROJECTS[0].id,
+    autoHandoff: autoHandoffOf(room),
+    handoffLimit: handoffLimitOf(room),
+    hitlTimeoutSec: Number.isInteger(room.hitlTimeoutSec) && room.hitlTimeoutSec >= 0 && room.hitlTimeoutSec <= 1800 ? room.hitlTimeoutSec : 120,
+    permissionPreset: typeof room.permissionPreset === 'string' ? room.permissionPreset : '',
+    projectId: (projectOptions.find(p => p.path === room.workspacePath) || {}).id || room.projectId || (projectOptions.find(p => p.id === room.projectId || p.projectId === room.projectId) || {}).id || '',
     workspacePath: room.workspacePath || '',
     members: room.members.map(m => ({ employeeId: m.employeeId, role: m.role || '' })),
   }));
   const [addId, setAddId] = useState('');
+  const [projectChanged, setProjectChanged] = useState(false);
   const set = (key, value) => setDraft(d => ({ ...d, [key]: value }));
   const inviteCandidates = employees.filter(e => !draft.members.some(m => m.employeeId === e.id) && modelAvailable(e));
-  const chosenProject = DEMO_PROJECTS.find(p => p.id === draft.projectId) || DEMO_PROJECTS[0];
-  const changeProject = id => setDraft(d => ({ ...d, projectId: id, workspacePath: (DEMO_PROJECTS.find(p => p.id === id) || {}).path || d.workspacePath }));
+  const chosenProject = projectOptions.find(p => p.id === draft.projectId) || projectOptions.find(p => p.path === draft.workspacePath) || null;
+  const changeProject = id => {
+    const picked = projectOptions.find(p => p.id === id);
+    if (!picked) return;
+    setDraft(d => ({ ...d, projectId: picked.id, workspacePath: picked.path }));
+    setProjectChanged(true);
+  };
   const addMember = () => {
     if (!addId) return;
     const emp = employees.find(e => e.id === addId);
@@ -381,12 +508,24 @@ function RoomSettingsPanel({ room, employees, onSaveRoom, notify }) {
     if (!draft.name.trim()) { notify('群聊名称不能为空', 'error'); return; }
     if (draft.members.length === 0) { notify('群聊至少需要保留一位成员', 'error'); return; }
     try {
-      const ok = await onSaveRoom(room.id, {
+      const patch = {
         name: draft.name.trim(), topic: draft.topic.trim() || '（未填写主题）', rules: draft.rules,
-        displayMode: draft.displayMode, projectId: draft.projectId,
-        workspacePath: chosenProject ? chosenProject.path : draft.workspacePath,
+        displayMode: draft.displayMode,
+        autoHandoff: draft.autoHandoff !== false, handoffLimit: Number(draft.handoffLimit),
+        hitlTimeoutSec: Number(draft.hitlTimeoutSec), permissionPreset: draft.permissionPreset || '',
         members: draft.members.map(m => ({ employeeId: m.employeeId, role: (m.role || '').trim() })),
-      });
+      };
+      // R03: only an explicit, successful project-list selection may change a
+      // binding; ordinary settings saves never submit a path.
+      if (projectChanged) {
+        if (!chosenProject || !projectOptions.some(p => p.id === chosenProject.id && p.path === chosenProject.path)) {
+          notify('项目列表尚未就绪或不可用，无法切换绑定；其他设置请先直接保存，稍后再切项目', 'error');
+          return;
+        }
+        patch.projectId = chosenProject.projectId || chosenProject.id || '';
+        patch.workspacePath = chosenProject.path;
+      }
+      const ok = await onSaveRoom(room.id, patch);
       if (ok !== false) notify('群设置已保存', 'success');
     } catch (e) { /* Host mode already notified the error */ }
   };
@@ -412,11 +551,59 @@ function RoomSettingsPanel({ room, employees, onSaveRoom, notify }) {
       ),
     ),
     h('div', { className: 'crew-field' },
-      h('label', { className: 'crew-field-label' }, '绑定项目工作区'),
-      h('select', { className: 'crew-select', value: draft.projectId, onChange: e => changeProject(e.target.value) },
-        DEMO_PROJECTS.map(p => h('option', { key: p.id, value: p.id }, `${p.name} — ${p.path}`)),
+      h('label', { className: 'crew-field-label' }, 'AI 自动接棒', h('small', null, '第二版 · 员工回复 @同事 自动继续')),
+      h('label', { className: 'crew-row', style: { gap: 8, alignItems: 'center', fontSize: '12.5px', cursor: 'pointer' } },
+        h('input', { type: 'checkbox', checked: draft.autoHandoff !== false, onChange: e => set('autoHandoff', e.target.checked), 'aria-label': '允许 AI 自动接棒' }),
+        h('span', null, '允许 AI 员工互相 @ 自动接棒（同一同事同一链路只接一次，防循环）'),
       ),
-      h('div', { className: 'crew-helper' }, '一个群聊绑定一个项目目录；项目知识只读写该目录下的 .project/。'),
+      h('div', { className: 'crew-form-grid' },
+        h('div', { className: 'crew-field', style: { marginTop: 0 } },
+          h('label', { className: 'crew-field-label' }, '自动接棒上限（轮）'),
+          h('input', {
+            type: 'number', className: 'crew-input', min: 1, max: 12, step: 1,
+            value: draft.handoffLimit,
+            onChange: e => set('handoffLimit', e.target.value === '' ? '' : Number(e.target.value)),
+            'aria-label': '自动接棒上限（轮）',
+          }),
+        ),
+        h('div', { className: 'crew-helper', style: { alignSelf: 'end', paddingBottom: 8 } }, `自动接棒上限 ${handoffLimitOf({ handoffLimit: draft.handoffLimit })} 轮（含最初点名）；若一条消息显式点名更多人，则以显式人数为准，保证所有被点名者执行。深度上限 4 次接棒；达到上限会停止并提示。`),
+      ),
+    ),
+    h('div', { className: 'crew-field' },
+      h('label', { className: 'crew-field-label' }, '人工响应等待', h('small', null, 'AI 询问 / 权限请求共用的等待上限')),
+      h('div', { className: 'crew-form-grid' },
+        h('div', { className: 'crew-field', style: { marginTop: 0 } },
+          h('label', { className: 'crew-field-label' }, '超时（秒）'),
+          h('input', {
+            type: 'number', className: 'crew-input', min: 0, max: 1800, step: 5,
+            value: draft.hitlTimeoutSec,
+            onChange: e => set('hitlTimeoutSec', e.target.value === '' ? '' : Number(e.target.value)),
+            'aria-label': '人工响应超时（秒）',
+          }),
+        ),
+        h('div', { className: 'crew-helper', style: { alignSelf: 'end', paddingBottom: 8 } }, '默认 120 秒；0 表示一直等待。询问超时按“未回答”返回给 AI；权限请求超时按拒绝处理（fail-closed），不会默认授权。'),
+      ),
+    ),
+    h('div', { className: 'crew-field' },
+      h('label', { className: 'crew-field-label' }, '权限预设（DSH 原生）', h('small', null, '与 DSH /permission 同一套 preset')),
+      h('select', {
+        className: 'crew-select', value: draft.permissionPreset || '', 'aria-label': '权限预设（DSH 原生）',
+        onChange: e => set('permissionPreset', e.target.value),
+      },
+        h('option', { value: '' }, `不覆盖（沿用各员工会话的 DSH 预设${PERMISSION_DEFAULT ? ' · 当前默认 ' + PERMISSION_DEFAULT : ''}）`),
+        PERMISSION_CATALOG.map(o => h('option', { key: o.value, value: o.value }, `${o.name}${o.description ? ' — ' + o.description : ''}`)),
+      ),
+      h('div', { className: 'crew-helper' }, '不另起权限体系：沿用 DSH 的权限预设（沙箱模式 + 审批策略 ask/never）。选了预设后，本群员工下一次被唤起时应用到其 DSH Session；权限请求通过 DSH 原生 approval 通道，由下方同一张卡片作答。'),
+    ),
+    h('div', { className: 'crew-field' },
+      h('label', { className: 'crew-field-label' }, '绑定项目工作区'),
+      h('select', { className: 'crew-select', value: draft.projectId || '', disabled: !projectOptions.length, onChange: e => changeProject(e.target.value), 'aria-label': '绑定项目工作区' },
+        !chosenProject ? h('option', { value: draft.projectId || '' }, `${room.workspacePath || '（未绑定工作区）'} — ${projectOptions.length ? '当前绑定（不在项目列表）' : '项目列表不可用（保留当前绑定）'}`) : null,
+        projectOptions.map(p => h('option', { key: p.id, value: p.id }, `${p.name} — ${p.path}`)),
+      ),
+      h('div', { className: 'crew-helper' }, projectOptions.length
+        ? '一个群聊绑定一个项目目录；项目知识只读写该目录下的 .project/。只有主动选择其他项目才会改绑。'
+        : '项目列表尚未就绪或不可用：仍可保存群名等设置，当前工作区绑定保持不变；项目恢复后再切换。'),
     ),
     h('div', { className: 'crew-field' },
       h('label', { className: 'crew-field-label' }, '群规'),
@@ -434,7 +621,7 @@ function RoomSettingsPanel({ room, employees, onSaveRoom, notify }) {
           h('div', { className: 'crew-grow', style: { minWidth: 0 } },
             h('div', { style: { fontSize: '12.5px', fontWeight: 650, display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap' } },
               emp.name,
-              off ? h(Chip, { tone: 'danger', title: modelStatus(emp.model).reason }, '模型不可用') : null,
+              off ? h(Chip, { tone: 'danger', title: modelUnavailableReason(emp) }, '模型不可用') : null,
             ),
           ),
           h('button', {
@@ -458,24 +645,26 @@ function RoomSettingsPanel({ room, employees, onSaveRoom, notify }) {
   );
 }
 
-function NewRoomModal({ employees, onClose, onCreate, notify }) {
+function NewRoomModal({ employees, onClose, onCreate, notify, projects = [] }) {
+  const projectOptions = Array.isArray(projects) ? projects : [];
   const [name, setName] = useState('');
   const [topic, setTopic] = useState('');
-  const [projectId, setProjectId] = useState(DEMO_PROJECTS[0].id);
+  const [projectId, setProjectId] = useState(projectOptions[0] ? projectOptions[0].id : '');
   const [rules, setRules] = useState(DEFAULT_ROOM_RULES);
   const [displayMode, setDisplayMode] = useState('standard');
   const [selected, setSelected] = useState({});
   const [roles, setRoles] = useState({});
-  const project = DEMO_PROJECTS.find(p => p.id === projectId) || DEMO_PROJECTS[0];
+  const project = projectOptions.find(p => p.id === projectId) || null;
   const toggle = id => setSelected(s => ({ ...s, [id]: !s[id] }));
   const chosen = employees.filter(e => selected[e.id]);
   const submit = () => {
     if (!name.trim()) { notify('请填写群聊名称', 'error'); return; }
     if (chosen.length === 0) { notify('至少拉入一位可用的员工', 'error'); return; }
+    if (!project) { notify('项目列表尚未就绪或不可用，暂时不能新建群聊；请稍后重试', 'error'); return; }
     const members = chosen.map(e => ({ employeeId: e.id, role: (roles[e.id] || '').trim() || (e.title + ' · 群成员') }));
     onCreate({
       name: name.trim(), topic: topic.trim() || '（未填写主题）', rules: rules.trim(),
-      projectId, workspacePath: project.path, displayMode, members,
+      projectId: project.projectId || project.id || '', workspacePath: project.path, displayMode, members,
     });
   };
   return h(Modal, {
@@ -498,10 +687,11 @@ function NewRoomModal({ employees, onClose, onCreate, notify }) {
     ),
     h('div', { className: 'crew-field' },
       h('label', { className: 'crew-field-label' }, '绑定项目工作区', h('small', null, '第一版：一个群聊绑定一个项目目录')),
-      h('select', { className: 'crew-select', value: projectId, onChange: e => setProjectId(e.target.value) },
-        DEMO_PROJECTS.map(p => h('option', { key: p.id, value: p.id }, `${p.name} — ${p.path}`)),
+      h('select', { className: 'crew-select', value: projectId, disabled: !projectOptions.length, onChange: e => setProjectId(e.target.value) },
+        !project ? h('option', { value: '' }, '项目列表不可用（请稍后重试）') : null,
+        projectOptions.map(p => h('option', { key: p.id, value: p.id }, `${p.name} — ${p.path}`)),
       ),
-      h('div', { className: 'crew-project-pathline' }, h(Icon, { name: 'folder', size: 12 }), project.path),
+      h('div', { className: 'crew-project-pathline' }, h(Icon, { name: 'folder', size: 12 }), project ? project.path : '无可用项目工作区'),
       h('div', { className: 'crew-helper' }, '项目知识保存在该目录的 .project/ 下；员工换到别的群聊时，只带着自己的技能、记忆和人设，不带该项目知识。'),
     ),
     h('div', { className: 'crew-field' },
@@ -523,13 +713,13 @@ function NewRoomModal({ employees, onClose, onCreate, notify }) {
                 style: { border: 'none', background: 'transparent', padding: 0, color: 'inherit', cursor: off ? 'not-allowed' : 'pointer', textAlign: 'left' },
               }, h('span', { className: 'crew-member-pick-name' }, emp.name)),
               h('span', { className: 'crew-member-pick-title' }, emp.title),
-              off ? h(Chip, { tone: 'danger', title: modelStatus(emp.model).reason }, '模型不可用') : null,
+              off ? h(Chip, { tone: 'danger', title: modelUnavailableReason(emp) }, '模型不可用') : null,
             ),
             on ? h('input', {
               className: 'crew-input', style: { height: '30px', fontSize: '12px' },
               value: roles[emp.id] || '', placeholder: '在这个群里的责任定位（例如：负责需求梳理与前端实现）',
               onChange: e => setRoles(r => ({ ...r, [emp.id]: e.target.value })),
-            }) : h('span', { className: 'crew-helper' }, off ? modelStatus(emp.model).reason : `${modelBadgeText(emp)} · 勾选后填写职责`),
+            }) : h('span', { className: 'crew-helper' }, off ? modelUnavailableReason(emp) : `${modelBadgeText(emp)} · 勾选后填写职责`),
           ),
         );
       }),
@@ -553,37 +743,86 @@ function NewRoomModal({ employees, onClose, onCreate, notify }) {
   );
 }
 
+// E4: read-only view over the actual DSH Session log (fetched through the crew
+// Host from the live/resumed Agent session — not a copy stored by Crew).
+function TraceModal({ sessionId, trace, loading, error, onClose }) {
+  const items = trace && Array.isArray(trace.items) ? trace.items : [];
+  const labelOf = item => item.type === 'user' ? '用户 / 房间上下文' : item.type === 'assistant' ? '助手回复'
+    : item.type === 'tool_call' ? `工具调用 · ${item.name}` : `工具结果 · ${item.name}`;
+  return h(Modal, {
+    title: 'DSH 会话轨迹', subtitle: `真实的 DSH Session：${sessionId}`, onClose, width: 820,
+    footer: h('button', { type: 'button', className: 'crew-btn', onClick: onClose }, '关闭'),
+  },
+    loading ? h('div', { className: 'crew-helper' }, '正在读取 DSH 会话日志…') : null,
+    error ? h('div', { className: 'crew-warnbox' }, h(Icon, { name: 'alert', size: 14 }), h('div', null, error)) : null,
+    !loading && !error && items.length === 0 ? h('div', { className: 'crew-helper' }, '这个 DSH 会话里还没有可显示的事件。') : null,
+    !loading && !error && items.length > 0 ? h('div', { className: 'crew-trace-list' },
+      items.map((item, idx) => h('div', { key: idx, className: 'crew-trace-item ' + item.type },
+        h('div', { className: 'crew-trace-head' },
+          h('span', { className: 'crew-trace-badge' }, labelOf(item)),
+          item.isError ? h(Chip, { tone: 'danger' }, '工具返回错误') : null,
+        ),
+        h('pre', { className: 'crew-trace-text' }, item.text || '（空）'),
+      )),
+    ) : null,
+  );
+}
+
 function TaskEditorModal({ room, employees, messages, task, onClose, onSave, onDelete }) {
   const editing = Boolean(task);
+  const [savedTaskId, setSavedTaskId] = useState(task ? task.id : null);
+  const [saveNotice, setSaveNotice] = useState('');
   const [draft, setDraft] = useState(() => task
     ? { title: task.title, description: task.description || '', assignee: task.assignee || '', status: task.status || 'todo', priority: task.priority || 'medium' }
     : { title: '', description: '', assignee: '', status: 'todo', priority: 'medium' });
   const [confirmDel, setConfirmDel] = useState(false);
   const [triedSave, setTriedSave] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
   const set = (key, value) => setDraft(d => ({ ...d, [key]: value }));
   const assigneeEmp = employees.find(e => e.id === draft.assignee);
   const assigneeOff = assigneeEmp && !modelAvailable(assigneeEmp);
   const linked = task && task.messageId ? messages.find(m => m.id === task.messageId) : null;
-  const submit = () => {
+  const submit = async () => {
     if (!draft.title.trim()) { setTriedSave(true); return; }
-    onSave({ ...draft, title: draft.title.trim(), description: draft.description.trim() });
+    if (saving) return;
+    const submitted = { ...draft, title: draft.title.trim(), description: draft.description.trim() };
+    setSaving(true);
+    setSaveNotice('');
+    try {
+      const result = await onSave(submitted, savedTaskId);
+      if (result && result.ok === true) {
+        if (result.taskId) setSavedTaskId(result.taskId);
+        const current = draftRef.current;
+        const normalized = { ...current, title: current.title.trim(), description: current.description.trim() };
+        if (JSON.stringify(normalized) === JSON.stringify(submitted)) onClose();
+        else setSaveNotice(result.taskId && !editing
+          ? '已创建并保存提交时的内容；保存期间的新修改尚未保存，请再次保存（将更新同一张任务卡）。'
+          : '已保存提交时的内容；保存期间的新修改尚未保存，请再次保存。');
+      }
+    } catch (e) { /* R24: keep draft */ } finally { setSaving(false); }
   };
   return h(Modal, {
-    title: editing ? '编辑任务卡' : '新建任务卡',
+    title: (editing || savedTaskId) ? '编辑任务卡' : '新建任务卡',
     subtitle: `群聊：${room.name}`,
-    onClose, width: 560,
+    onClose: () => { if (!saving) onClose(); }, width: 560,
     footer: h(React.Fragment, null,
       editing ? h('button', {
-        type: 'button', className: 'crew-btn crew-btn-danger', onClick: () => { if (confirmDel) onDelete(task.id); else setConfirmDel(true); },
+        type: 'button', className: 'crew-btn crew-btn-danger', onClick: () => { if (confirmDel) onDelete(task.id); else setConfirmDel(true); }, disabled: saving,
       }, h(Icon, { name: 'trash', size: 13 }), confirmDel ? '再点一次确认删除' : '删除') : null,
       h('span', { className: 'crew-spacer' }),
-      h('button', { type: 'button', className: 'crew-btn', onClick: onClose }, '取消'),
-      h('button', { type: 'button', className: 'crew-btn crew-btn-primary', onClick: submit }, editing ? '保存修改' : '创建任务'),
+        h('button', { type: 'button', className: 'crew-btn', onClick: () => { if (!saving) onClose(); }, disabled: saving }, '取消'),
+        h('button', { type: 'button', className: 'crew-btn crew-btn-primary', onClick: submit, disabled: saving }, saving ? '保存中…' : ((editing || savedTaskId) ? '保存修改' : '创建任务')),
     ),
   },
     linked ? h('div', { className: 'crew-warnbox' },
       h(Icon, { name: 'chat', size: 14 }),
       h('div', null, h('div', { style: { fontWeight: 650, marginBottom: '2px' } }, '关联的群聊消息'), h('div', null, linked.content.length > 160 ? linked.content.slice(0, 160) + '…' : linked.content)),
+    ) : null,
+    saveNotice ? h('div', { className: 'crew-warnbox' },
+      h(Icon, { name: 'alert', size: 14 }),
+      h('div', null, saveNotice),
     ) : null,
     h('div', { className: 'crew-field' },
       h('label', { className: 'crew-field-label' }, '标题', h('small', null, '必填')),
@@ -626,7 +865,7 @@ function TaskEditorModal({ room, employees, messages, task, onClose, onSave, onD
     ),
     assigneeOff ? h('div', { className: 'crew-warnbox' },
       h(Icon, { name: 'alert', size: 14 }),
-      h('div', null, `${assigneeEmp.name} 当前模型不可用（${modelStatus(assigneeEmp.model).reason}），头像会置灰；任务卡可以保留给他，但暂时不会被唤起。`),
+      h('div', null, `${assigneeEmp.name} 当前模型不可用（${modelUnavailableReason(assigneeEmp)}），头像会置灰；任务卡可以保留给他，但暂时不会被唤起。`),
     ) : null,
     editing ? h('div', { className: 'crew-helper' },
       `创建人：${personLabel(task.createdBy, employees)} · 创建于 ${new Date(task.createdAt).toLocaleString('zh-CN', { hour12: false })}。每次修改都会在房间日志里留下一条系统事件，所有成员下次被唤起时都能看到。`,

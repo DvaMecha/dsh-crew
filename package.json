@@ -43,6 +43,7 @@
     "build": "node scripts/build.mjs",
     "stage": "node scripts/stage-app.mjs --out-dir .dev/e1-app",
     "test": "node --test tests/*.test.mjs",
-    "dev": "pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/dev-instance.ps1"
+    "dev": "pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/dev-instance.ps1",
+    "import-rs": "node scripts/import-rs.mjs"
   }
 }
