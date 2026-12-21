@@ -42,9 +42,9 @@ test('E8 data-backup: backup/verify/restore, tamper detection, extras and no --y
   const home = join(work, 'home'); mkdirSync(home, { recursive: true })
   const data = join(home, 'dsh-crew')
   mkdirSync(join(data, 'memories'), { recursive: true })
-  writeFileSync(join(data, 'state.json'), JSON.stringify({ version: 2, _rev: 7, employees: [{ id: 'emp-eula' }], rooms: [{ id: 'room-bizfin' }], tasks: [] }), 'utf8')
+  writeFileSync(join(data, 'state.json'), JSON.stringify({ version: 2, _rev: 7, employees: [{ id: 'emp-eula' }], rooms: [{ id: 'room-neon' }], tasks: [] }), 'utf8')
   writeFileSync(join(data, 'memories', 'emp-eula.md'), '原始记忆：不可丢失\n', 'utf8')
-  writeFileSync(join(data, 'agent-bindings.json'), JSON.stringify({ version: 1, bindings: { 'room-bizfin:emp-eula': { sessionId: 's1', workspaceKey: 'x' } } }), 'utf8')
+  writeFileSync(join(data, 'agent-bindings.json'), JSON.stringify({ version: 1, bindings: { 'room-neon:emp-eula': { sessionId: 's1', workspaceKey: 'x' } } }), 'utf8')
   const originalState = readFileSync(join(data, 'state.json'))
   const originalMemory = readFileSync(join(data, 'memories', 'emp-eula.md'))
 

@@ -187,8 +187,8 @@ test('R19 store revision is durable and monotonic across restarts and reset', as
   const store1 = new CrewStore({ file, createSeed: createSeedState })
   let snap = await store1.snapshot()
   assert.equal(snap.rev, 1)
-  await store1.command('room.update', { roomId: 'room-bizfin', patch: { displayMode: 'detailed' } })
-  await store1.command('room.update', { roomId: 'room-bizfin', patch: { handoffLimit: 4 } })
+  await store1.command('room.update', { roomId: 'room-neon', patch: { displayMode: 'detailed' } })
+  await store1.command('room.update', { roomId: 'room-neon', patch: { handoffLimit: 4 } })
   const beforeRestartRev = (await store1.snapshot()).rev
   assert.equal(beforeRestartRev, 3)
   assert.equal(JSON.parse(readFileSync(file, 'utf8'))._rev, 3, 'revision persisted in the state file')
@@ -197,7 +197,7 @@ test('R19 store revision is durable and monotonic across restarts and reset', as
   snap = await store2.snapshot()
   assert.equal(snap.rev, beforeRestartRev, 'restart keeps monotonic revision')
   assert.equal(Object.prototype.hasOwnProperty.call(snap.state, '_rev'), false, 'internal _rev is not leaked into UI state')
-  const next = await store2.command('room.update', { roomId: 'room-bizfin', patch: { hitlTimeoutSec: 30 } })
+  const next = await store2.command('room.update', { roomId: 'room-neon', patch: { hitlTimeoutSec: 30 } })
   assert.equal(next.rev, beforeRestartRev + 1)
   // Reset also increments (never goes backwards), and survives another restart.
   const reset = await store2.command('state.reset', {})

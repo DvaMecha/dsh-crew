@@ -1,11 +1,12 @@
-// Where demo project workspaces live. Always under the isolated DSH_HOME (or
-// an explicit override) so the prototype never touches a real user project.
+// Where synthetic demo workspaces live (fictional game / fiction projects).
+// Always under the isolated DSH_HOME (or an explicit override), never a real
+// user project directory.
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 
 export const DEMO_PROJECTS = [
-  { slug: 'bizfin-view', name: 'bizfin-view · 业财管理系统', projectId: 'proj-bizfin', roomId: 'room-bizfin' },
-  { slug: 'linglan', name: '铃兰 · 网文创作项目', projectId: 'proj-novel', roomId: 'room-novel' },
+  { slug: 'neon-courier', name: '霓虹快递 · 独立游戏', projectId: 'proj-neon', roomId: 'room-neon' },
+  { slug: 'cloud-post', name: '云鲸邮局 · 奇幻小说创作项目', projectId: 'proj-novel', roomId: 'room-novel' },
 ]
 
 export function resolveWorkspaceRoot(env = process.env) {

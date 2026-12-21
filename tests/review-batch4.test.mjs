@@ -44,7 +44,7 @@ test('R09 Host explicitly declares real vs store-only execution on /state and me
   out = await call(handler)
   assert.equal(out.status, 200)
   assert.deepEqual(out.json.execution, { mode: 'agents', realAgents: true, scriptedReplies: false, declaredBy: 'host' })
-  out = await call(handler, { method: 'POST', url: '/dsh-crew/api/command', body: { command: 'message.send', payload: { roomId: 'room-bizfin', text: '测试执行来源' } } })
+  out = await call(handler, { method: 'POST', url: '/dsh-crew/api/command', body: { command: 'message.send', payload: { roomId: 'room-neon', text: '测试执行来源' } } })
   assert.equal(out.status, 200, JSON.stringify(out.json))
   assert.deepEqual(out.json.execution, { mode: 'agents', realAgents: true, scriptedReplies: false, declaredBy: 'host' })
   assert.equal(calls.length, 1)

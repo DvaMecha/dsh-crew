@@ -1,0 +1,25 @@
+name: 霓虹快递 · 独立游戏
+description: Godot 4 + GDScript 的 2D 俯视角像素动作游戏。当前迭代：用 Crew 小组推进竖切片玩法、第一关配送路线与 Boss 战原型。
+owner: Crew Demo
+knowledgeBasePath: docs
+stack:
+  - Godot 4
+  - GDScript
+  - Aseprite
+modules:
+  combat:
+    paths: [src/player]
+    owner: 优菈
+    note: 移动、闪避取消与连招手感
+  delivery:
+    paths: [src/delivery]
+    owner: 银狼
+    note: 配送订单、路线与计时
+  boss:
+    paths: [src/boss]
+    owner: 银狼
+    note: 首领战原型与阶段切换
+workspaces:
+  - name: neon-courier
+    role: 玩法原型
+    path: .

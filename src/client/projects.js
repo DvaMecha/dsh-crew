@@ -35,150 +35,26 @@ const PROJECT_README = `# .project
 
 const DEMO_PROJECTS = [
   {
-    id: 'proj-bizfin',
-    name: 'bizfin-view · 业财管理系统',
-    path: 'D:\\workspaces\\bizfin-view',
-    desc: 'Vue 3 + Element Plus 业财管理系统。当前试点：用 Crew 小组推进项目知识梳理，确定项目知识索引与契约对齐的范围。',
-    stack: ['Vue 3', 'Element Plus', 'Vite'],
+    id: 'proj-neon',
+    name: "霓虹快递 · 独立游戏",
+    path: "D:\\workspaces\\neon-courier",
+    desc: "Godot 4 + GDScript 的 2D 俯视角像素动作游戏。当前迭代：用 Crew 小组推进竖切片玩法、第一关配送路线与 Boss 战原型。",
+    stack: ['Godot 4', 'GDScript', 'Aseprite'],
     updatedAt: Date.now() - 12 * 60 * 1000,
     files: {
-      'README.md': PROJECT_README,
-      'project.yaml': `name: bizfin-view
-description: 业财管理系统（项目 / 经营 / 合同 / 资产）
-owner: Rolland
-knowledgeBasePath: docs
-stack:
-  - Vue 3
-  - Element Plus
-  - Vite
-modules:
-  project:
-    paths: [src/views/project]
-    owner: 优菈
-    note: 项目档案、盘点与详情页签
-  contract:
-    paths: [src/views/contract]
-    owner: 优菈
-    note: 合同与收付款
-workspaces:
-  - name: bizfin-view
-    role: 前端
-    path: .
-`,
-      'features/F-knowledge-index.md': `---
-id: F-knowledge-index
-title: 项目知识索引与按需读取
-status: building
-owner: 银狼
-business_goal: 员工加入项目后能快速定位业务口径、契约与已知问题，而不把整本资料塞进上下文
-frontend:
-  - 项目概览中展示 .project 的索引与最近变更（后续）
-backend:
-  - 生成带版本号的索引与摘要块，正文仍留在 .project/
-  - 员工按需读取，索引只提供指针
----
-
-# 项目知识索引与按需读取
-
-## 业务口径
-
-- 项目知识只认 \`.project/\`，索引与摘要块都是派生产物，不另存一份业务正文。
-- 每次唤起员工时只注入项目摘要（名称、模块、在飞功能、未处理问题、最近决策）与索引指针。
-- 员工需要细节时再读具体文件；读到的内容仍会发送至配置的模型供应商。
-
-## 验收
-
-- [ ] 索引能定位 features / issues / plans / decisions / tasks
-- [ ] 摘要块带版本号，由工具生成，不手改
-- [ ] 员工换项目后看不到上一个项目的知识
-`,
-      'issues/I-001-edit-rules.md': `---
-id: I-001
-title: .project/README.md 的编辑规则还没补齐
-status: open
-severity: medium
-module: project-knowledge
----
-
-# 编辑规则缺失
-
-## 现象
-
-员工知道要读 \`.project/\`，但不确定哪些文件可以改、决策是否能改正文、摘要块谁维护。
-
-## 临时方案
-
-优菈在任务卡里记录了阻塞项；在 README 编辑规则补齐前，只做只读梳理。
-
-## 修复后
-
-把 \`status\` 改为 \`fixed\`，不要删除本文件。
-`,
-      'plans/P-knowledge-brief.md': `---
-id: P-knowledge-brief
-title: 项目知识索引与摘要注入方案
-status: active
-module: crew
-affectedBy: [F-knowledge-index]
----
-
-# 方案草案
-
-1. **真相源**：\`.project/\` 保存项目正文；插件不复制业务描述。
-2. **摘要块**：工具按需生成带版本号的摘要与索引，员工不手改摘要块。
-3. **按需读取**：员工只知道索引指针，需要时再读具体文件。
-4. **隔离**：项目事实不写入员工全局记忆或技能包。
-`,
-      'decisions/D-001-project-truth.md': `---
-id: D-001
-title: 项目知识以 .project/ 为唯一真相源
-status: accepted
-date: 2026-12-19
----
-
-# D-001 项目知识以 .project/ 为唯一真相源
-
-## 背景
-
-员工在不同项目之间流动。如果项目事实进入员工全局记忆或技能包，会造成项目之间的知识混乱。
-
-## 决定
-
-1. 项目知识保存在项目工作区的 \`.project/\` 目录下，人和员工直接编辑这些文件。
-2. 员工只带自己的人设、记忆、技能包和模型绑定进入项目；项目知识按当前群聊绑定的工作区读取。
-3. 决策只追加；摘要块由工具生成，不手改。
-
-## 后果
-
-- 同一份事实只存一处，摘要与索引都是派生产物。
-- 跨项目隔离需要在注入作用域、技能分配和记忆写入闸门上做结构性保证。
-`,
-      'tasks/task-silver-1.md': `---
-id: task-silver-1
-title: 设计项目知识索引与摘要注入方案
-roomId: room-bizfin
-assignee: 银狼
-status: doing
-priority: high
-createdBy: 你
----
-
-# 设计项目知识索引与摘要注入方案
-
-以 \`.project/\` 为唯一真相源，给出索引、摘要块与按需读取方案；项目事实不复制进员工记忆。
-
-## 验收标准
-
-- [ ] 索引覆盖 features / issues / plans / decisions
-- [ ] 摘要块由工具生成，带版本号，不手改
-- [ ] 员工按需读取，不把整本资料塞进上下文
-`,
+      "README.md": PROJECT_README,
+      "project.yaml": "name: 霓虹快递 · 独立游戏\ndescription: Godot 4 + GDScript 的 2D 俯视角像素动作游戏。当前迭代：用 Crew 小组推进竖切片玩法、第一关配送路线与 Boss 战原型。\nowner: Crew Demo\nknowledgeBasePath: docs\nstack:\n  - Godot 4\n  - GDScript\n  - Aseprite\nmodules:\n  combat:\n    paths: [src/player]\n    owner: 优菈\n    note: 移动、闪避取消与连招手感\n  delivery:\n    paths: [src/delivery]\n    owner: 银狼\n    note: 配送订单、路线与计时\n  boss:\n    paths: [src/boss]\n    owner: 银狼\n    note: 首领战原型与阶段切换\nworkspaces:\n  - name: neon-courier\n    role: 玩法原型\n    path: .\n",
+      "features/F-combo-dash.md": "---\nid: F-combo-dash\ntitle: 闪避取消与三段连招手感\nstatus: building\nowner: 银狼\nbusiness_goal: 让玩家在配送与战斗切换中感到跟手：普攻可被闪避取消，闪避结束能顺畅接上连招\nfrontend:\n  - 玩家动作状态机（待机 / 移动 / 三段普攻 / 闪避 / 受击）\n  - 命中停顿与屏幕轻震反馈\nbackend:\n  - 输入缓冲 150ms 与闪避取消窗口 120ms 的可调参数\n  - 伤害判定与连击计数由固定帧模拟驱动\n---\n\n# 闪避取消与三段连招手感\n\n## 玩法口径\n\n- 普攻每段可用闪避取消后摇，但命中与否决定连击计数是否保留。\n- 闪避带 8 帧无敌帧，结束后 120ms 内按普攻可直接接第三段收招。\n- 手感参数放在 `resources/combat.tres`，策划可热调，不改代码。\n\n## 验收\n\n- [ ] 冷却结束前 150ms 内的输入不会丢失\n- [ ] 任意普攻后摇可被闪避打断\n- [ ] 手柄与键盘输入都走同一套缓冲逻辑\n",
+      "issues/I-001-input-buffer.md": "---\nid: I-001\ntitle: 闪避冷却结束前连按会吞输入\nstatus: open\nseverity: medium\nmodule: combat\n---\n\n# 闪避冷却结束前连按会吞输入\n\n## 现象\n\n闪避冷却最后 100ms 内再次按下闪避键，角色不会在冷却结束时立刻翻滚；连续测试 10 次约复现 4 次。\n\n## 临时方案\n\n优菈在任务卡里记录了阻塞项；在输入缓冲补齐前，玩家需要等冷却完全结束后再按。\n\n## 修复后\n\n把 `status` 改为 `fixed`，不要删除本文件。\n",
+      "plans/P-slice-scope.md": "---\nid: P-slice-scope\ntitle: 竖切片原型范围与里程碑方案\nstatus: active\nmodule: game-design\naffectedBy: [F-combo-dash]\n---\n\n# 竖切片原型范围与里程碑方案\n\n1. **M1 手感原型**：移动、闪避取消与三段连招，目标 8 帧无敌帧与 150ms 输入缓冲。\n2. **M2 第一关**：一张 6 屏大小的俯视角配送街区地图，含一条主路线与两条可选支线。\n3. **M3 Boss 原型**：霓虹守卫三阶段招式，验证闪避与连招在压力下的可玩性。\n4. **边界**：只做 1 名可玩角色、3 个关卡、占位像素美术；正式美术与配音不进本次竖切片。\n",
+      "decisions/D-001-topdown-pixel.md": "---\nid: D-001\ntitle: 采用 Godot 4 与 2D 俯视角像素风\nstatus: accepted\ndate: 2026-12-19\n---\n\n# D-001 采用 Godot 4 与 2D 俯视角像素风\n\n## 背景\n\n小团队要在 8 周内做出可玩竖切片，3D 资产与渲染管线成本过高；2D 俯视角更容易在短时间内打磨战斗手感与关卡节奏。\n\n## 决定\n\n1. 引擎使用 Godot 4 + GDScript，目标平台先做 Windows 桌面端。\n2. 美术采用 2D 俯视角像素风，竖切片阶段使用占位素材，分辨率 480×270 放大到 1440×810。\n3. 首期范围锁定 1 名可玩角色、3 个关卡、1 个 Boss 原型。\n\n## 后果\n\n- 战斗数值与输入缓冲放在可调资源文件里，方便策划与程序一起调手感。\n- 美术外包按 2D 像素规格报价，不再评估 3D 资产管线。\n",
+      "tasks/task-silver-1.md": "---\nid: task-silver-1\ntitle: 设计闪避与连招判定窗口方案\nroomId: room-neon\nassignee: 银狼\nstatus: doing\npriority: high\ncreatedBy: 你\n---\n\n# 设计闪避与连招判定窗口方案\n\n给出输入缓冲、闪避取消窗口、无敌帧与连击计数的实现方案，并把参数拆成可调项写进 `resources/combat.tres`。\n\n## 验收标准\n\n- [ ] 闪避冷却结束前 150ms 内的输入会被缓冲并在冷却结束时消费\n- [ ] 普攻任意一段的后摇都可被闪避取消\n- [ ] 方案包含参数表、边界情况说明与可复现测试用例\n",
     },
   },
   {
     id: 'proj-crew',
     name: 'dsh-crew · 插件本身',
-    path: 'E:\\agentool\\dsh-crew',
+    path: 'D:\\workspaces\\dsh-crew',
     desc: 'DSH 原生一人公司插件。当前处于 UI 原型阶段：数据保存在浏览器本地，不调用模型、不读写真实项目目录。',
     stack: ['DSH Plugin', 'React', 'Cordis'],
     updatedAt: Date.now() - 3 * 60 * 1000,
@@ -186,7 +62,7 @@ createdBy: 你
       'README.md': PROJECT_README,
       'project.yaml': `name: dsh-crew
 description: DSH 原生的一人公司插件 —— 员工库、临时群聊小组、项目知识
-owner: Rolland
+owner: Crew Demo
 stack:
   - DSH Plugin
   - React
@@ -245,61 +121,21 @@ owner: 优菈
   },
   {
     id: 'proj-novel',
-    name: '铃兰 · 网文创作项目',
-    path: 'E:\\agentool\\dsh-crew\\.dev\\demo-project',
-    desc: '都市现实打脸爽文《铃兰》的创作目录（演示路径，不会读写真实磁盘）。记忆只存进度指针，正文与设定写进项目目录。',
+    name: "云鲸邮局 · 奇幻小说创作项目",
+    path: "D:\\workspaces\\cloud-post",
+    desc: "奇幻治愈系《云鲸邮局》的创作目录（演示路径，不会读写真实磁盘）。记忆只存进度指针，正文与设定写进项目目录。",
     stack: ['小说创作', '设定集'],
     updatedAt: Date.now() - 4 * 60 * 60 * 1000,
     files: {
-      'README.md': `# 《铃兰》项目目录
-
-这是创作项目的真相源目录；在正式版 Crew 中，项目的 \`.project/\` 保存项目知识，小说正文放在项目自己的资料目录。
-
-## 约定
-
-- 记忆只存进度指针：项目位置 + 当前阶段 + 关键决策。
-- 人物卡、伏笔追踪表、章节细纲写进项目文件。
-- 项目资料不写进写手的通用技能包 \`g113593\`。
-`,
-      'project.yaml': `name: 铃兰
-description: 都市现实打脸爽文 · 重生修真者「以战养战」
-stage: 设定阶段
-memoryPolicy: 只存导航指针，正文存项目文件
-`,
-      '设定/01-核心设定.md': `# 核心设定
-
-- 品类：都市现实打脸爽文
-- 主角：重生修真者，走「以战养战」路线
-- 金手指边界：待锁定（防止后期战力失控）
-- 规划：50 章
-`,
-      '设定/03-人物卡.md': `# 人物卡（待整理）
-
-> 负责人：薇薇安（当前模型不可用，任务卡阻塞中）
-
-每张角色卡应包含：身份 / 性格标签 / 行为模式（冲突反应、说话方式、小动作）/ 动机 / 成长弧 / 关系网络 / 登场章 / 状态。
-`,
-      '设定/05-伏笔追踪.md': `# 伏笔追踪表（待整理）
-
-| 编号 | 伏笔 | 埋设章 | 回收计划 | 状态 |
-| --- | --- | --- | --- | --- |
-| 待补充 |  |  |  |  |
-`,
-      'tasks/task-novel-1.md': `---
-id: task-novel-1
-title: 整理《铃兰》角色卡与伏笔追踪表
-roomId: room-novel
-assignee: 薇薇安
-status: blocked
-priority: medium
----
-
-# 整理《铃兰》角色卡与伏笔追踪表
-
-把现有设定整理成角色卡与伏笔表，标注已埋未收的伏笔；等资料整理负责人的模型恢复后继续。
-`,
+      "README.md": "# 《云鲸邮局》项目目录\n\n这是创作项目的真相源目录；在正式版 Crew 中，项目的 `.project/` 保存项目知识，小说正文放在项目自己的资料目录。\n\n## 约定\n\n- 记忆只存进度指针：项目位置 + 当前阶段 + 关键决策。\n- 人物卡、伏笔追踪表、章节细纲写进项目文件。\n- 项目资料不写进写手的通用技能包。\n",
+      "project.yaml": "name: 云鲸邮局\ndescription: 奇幻治愈系 · 只在退潮时出现的屋顶邮局，替人投递写给过去与未来的信\nstage: 设定阶段\nmemoryPolicy: 只存导航指针，正文存项目文件\n",
+      "设定/01-核心设定.md": "# 核心设定\n\n- 类型：奇幻治愈系\n- 舞台：海边小镇，只在退潮时出现的屋顶邮局\n- 主角：新来的见习邮差，能听见信封里的潮声\n- 主线：找回七封寄丢的信与邮局遗失的灯塔\n- 规划：12 章短篇\n",
+      "设定/03-人物卡.md": "# 人物卡（待整理）\n\n> 负责人：薇薇安（当前模型不可用，任务卡阻塞中）\n\n每张角色卡应包含：身份 / 性格标签 / 行为模式（冲突反应、说话方式、小动作）/ 动机 / 成长弧 / 关系网络 / 登场章 / 状态。\n",
+      "设定/05-伏笔追踪.md": "# 伏笔追踪表（待整理）\n\n| 编号 | 伏笔 | 埋设章 | 回收计划 | 状态 |\n| --- | --- | --- | --- | --- |\n| 待补充 |  |  |  |  |\n",
+      "tasks/task-novel-1.md": "---\nid: task-novel-1\ntitle: 整理《云鲸邮局》角色卡与伏笔追踪表\nroomId: room-novel\nassignee: 薇薇安\nstatus: blocked\npriority: medium\ncreatedBy: 你\n---\n\n# 整理《云鲸邮局》角色卡与伏笔追踪表\n\n把现有设定整理成角色卡与伏笔表，标注已埋未收的伏笔；等资料整理负责人的模型恢复后继续。\n",
     },
   },
+
 ];
 
 function ProjectsView({ state }) {

@@ -89,7 +89,7 @@ lib/                      构建产物（必须与 src 同步；npm test 会检�
 - 损坏恢复：`#loadInitial` 解析失败时在状态锁内把坏文件备份为 `state.json.corrupt-<ts>.bak` 然后 `createSeedState()`；运行中 `snapshot`/命令遇到损坏抛 `state_unreadable`（503）而不静默覆盖。
 
 - **迁移**（`store.normalizeLoaded`）：
-  - v1→v2：把 E1 种子里的 `D:/workspaces/bizfin-view` / 旧 demo 绝对路径迁移到隔离 `crew-workspaces`；
+  - v1→v2：把 E1 种子里的 `D:/workspaces/neon-courier` / 旧 demo 绝对路径迁移到隔离 `crew-workspaces`；
   - E4→E5：员工 `memory` 数组合并为 `\n` 文本、`memoryCapacity` 默认 4000、`memoryUpdatedAt`；
   - E5→E6：房间 `autoHandoff` 默认 true、`handoffLimit` 默认 6；`usage` 零值结构；
   - E6→E6.5：房间 `hitlTimeoutSec` 默认 120、`permissionPreset` 默认 '';
@@ -356,12 +356,12 @@ lib/                      构建产物（必须与 src 同步；npm test 会检�
   - 搜索/折叠：检测 `[data-sidebar-workspace-header] input` 有内容时隐藏本区块（不干扰 DSH 原生搜索结果）；清空后恢复；侧栏折叠成 rail 后容器宽度 <180，本区块隐藏，展开后自动恢复。
 - **验证**：`npm run build` 通过；当时 `npm test` **90/90** 通过（bundle 测试登记了新文件与新 inject 列表；历史基线，现行 101/101 见 §5/§13）。隔离真实预览浏览器脚本 `.dev/test-tools/review-sidebar-rooms.mjs` 全部通过：
   - 初始左栏原生「工作区 / 默认工作区 / 新会话」保留；项目群聊区在 `[data-sidebar-list-area]` 内：`项目群聊 · 2`、两个项目标题、两行带 chat 图标与「群聊」徽标的房间；
-  - 点击 `bizfin 试点小组` → Crew 主面板打开、Host `activeRoomId=room-bizfin`/`activeView=rooms`、行高亮 `aria-current=page`；Crew 已打开时点 `《铃兰》创作小组` → 同一面板切到 `room-novel`，高亮跟随；
+  - 点击 `《霓虹快递》开发小组` → Crew 主面板打开、Host `activeRoomId=room-neon`/`activeView=rooms`、行高亮 `aria-current=page`；Crew 已打开时点 `《云鲸邮局》创作小组` → 同一面板切到 `room-novel`，高亮跟随；
   - 点击普通 DSH 会话 → 回到原 conversation，`.crew-topbar` 消失、群聊高亮清除、原生工作区正常；
   - DSH 搜索输入非空时区块 `display:none`，清空恢复；
   - 通过 Host `room.create` 新建房间后 ≤6s 左栏自动出现新行且计数变 3（无需刷新页面）；
   - 侧栏折叠 rail 时区块隐藏，展开恢复；pageerror 0。
-  - 截图证据：`.dev/screenshots/sidebar-rooms-2.png`（初始）、`sidebar-rooms-4-bizfin-open.png`（bizfin 群聊激活）、`sidebar-rooms-5-novel-open.png`（切换铃兰）、`sidebar-rooms-6-rail.png`（折叠）。
+  - 截图证据：`.dev/screenshots/sidebar-rooms-2.png`（初始）、`sidebar-rooms-4-neon-open.png`（《霓虹快递》群聊激活）、`sidebar-rooms-5-novel-open.png`（切换《云鲸邮局》）、`sidebar-rooms-6-rail.png`（折叠）。
 - **限制/后续**：本轮采用侧栏挂载点注入而非公共 slot，依赖 DSH 的 `data-slot="sidebar.workspaces"`、`data-sidebar-list-area`、`data-sidebar-workspace-header` 等稳定数据属性；DSH 升级若改这些属性需同步更新 `sidebar.js`。Crew 项目群聊作为独立「项目群聊」分区显示在原生工作区树上方，未合并进 DSH 自己的 workspace 节点（两套注册表不同）；暂不支持在左栏拖拽/重命名/归档群聊（仍在 Crew 主面板）。若未来 DSH 暴露原生 workspace row slot，应迁移到 slot 注册。
 
 ### 11.1 团队项目交互升级（2026-12-20，用户反馈）
@@ -383,7 +383,7 @@ lib/                      构建产物（必须与 src 同步；npm test 会检�
 - **马卡龙色系图标**：`.crew-root` 新增 `--crew-macaron-blue #93bbf7 / mint #8fe0c2 / lavender #bcaaf5 / peach #ffbf99 / pink #ffa8c8 / lemon #ffe08a`；顶部 tabs 四个图标分别用蓝/薄荷/桃/薰衣草，右面板任务卡/设置图标桃/薰衣草，@ 提及胶囊按员工轮换六色，成员在线点薄荷绿、添加按钮/当前用户环蓝色、状态行薰衣草、事件/危险事件蓝/薄荷/粉，保持浅色不刺眼（未新增任何 `--dsw-alias-*` token）。
 - **DSH 登录用户头像**：客户端 `inject` 增加 `accountUi`；`getDshAccountSnapshot()` 读取官方 `accountUi.getSnapshot()`，App 每 0.5s + focus 同步 `{avatar.url(status ready), details.profile.value.name}` 到 `DSH_USER_PROFILE`；`Avatar({you:true})` 在对话消息、左侧成员栏、任务卡负责人等多处统一渲染 DSH 已登录头像（`referrerPolicy=no-referrer`）与名称，未登录/头像未就绪时回退「你/姓名首字」。实测预览中显示当前登录用户名 `骑在银狼的背上` 及 `https://static.deepseek.com/user-avatar/...` 头像，聊天消息与成员栏一致。
 - **成员管理迁移**：群聊右侧面板移除「成员」Tab；「设置」Tab 移除「成员与职责」的邀请下拉、添加按钮、逐人职责输入与移除按钮（以及相应 draft.members/addId/inviteCandidates/setRole 逻辑），只保留群名/主题/显示档位/自动接棒/等待超时/权限预设/项目绑定/群规。左侧成员栏底部「+」打开 `AddMembersModal`（搜索姓名或岗位、员工头像/岗位/模型可用性、逐个添加后保持弹窗可继续添加、完成关闭）；添加经 `room.update` 写 `members` 并落系统事件；成员头像 hover 右上角出现 × 可移出（至少保留 1 人）。无房间时主区提示从左侧「团队项目」选择或点 + 新建项目。
-- **回归**：`npm run build`；当时 `npm test` 94/94（现行 101/101）。浏览器 `.dev/test-tools/review-group-chat.mjs` 通过：旧 `.crew-roomlist` 不存在、成员栏宽 82px/4 个头像 38px 圆形/底部 38px 虚线「+」、当前用户与消息头像均为 DSH 登录头像且 sender 为账号名、马卡蓝/薄荷/桃/薰衣草图标色区分、气泡 12px 圆角 11/14 内边距+员工/用户不同浅色底、右侧 Tab 仅任务卡/设置且设置无成员管理、在《铃兰》房间通过「+」搜索并添加优菈→落库/成员栏出现/toast、移出恢复原成员；pageerror 0。截图 `.dev/screenshots/group-chat-ravendell-1.png`、`group-chat-members-modal.png`。
+- **回归**：`npm run build`；当时 `npm test` 94/94（现行 101/101）。浏览器 `.dev/test-tools/review-group-chat.mjs` 通过：旧 `.crew-roomlist` 不存在、成员栏宽 82px/4 个头像 38px 圆形/底部 38px 虚线「+」、当前用户与消息头像均为 DSH 登录头像且 sender 为账号名、马卡蓝/薄荷/桃/薰衣草图标色区分、气泡 12px 圆角 11/14 内边距+员工/用户不同浅色底、右侧 Tab 仅任务卡/设置且设置无成员管理、在《云鲸邮局》房间通过「+」搜索并添加优菈→落库/成员栏出现/toast、移出恢复原成员；pageerror 0。截图 `.dev/screenshots/group-chat-ravendell-1.png`、`group-chat-members-modal.png`。
 - **发布状态（更新于 §13）**：原待办中真实模型链路已由用户验证（真实调用 Godot 生成可用 demo）、双 Host 并发验证与文档统一（含 memoryVersion）已完成；用户将复核代码后执行正式安装/回滚验证。当前仍仅用隔离 `.dev` 预览，未安装进日常 profile。
 
 ## 12. E8 真项目试用与加固（2026-12-20，开发阶段完成）

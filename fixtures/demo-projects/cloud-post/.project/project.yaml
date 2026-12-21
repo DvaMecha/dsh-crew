@@ -1,0 +1,11 @@
+name: 云鲸邮局 · 奇幻小说创作项目
+description: 奇幻治愈系《云鲸邮局》的创作项目。记忆只存进度指针，正文与设定写进项目目录。
+owner: Crew Demo
+stack:
+  - 小说创作
+  - 设定集
+modules:
+  setting:
+    note: 核心设定、人物卡、伏笔追踪表
+  chapters:
+    note: 章节细纲与正文（后续）

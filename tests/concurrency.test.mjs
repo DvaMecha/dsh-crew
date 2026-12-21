@@ -18,7 +18,7 @@ function runWorker(file, label, count) {
     `import { createSeedState } from ${JSON.stringify(seedUrl)};`,
     `const store = new CrewStore({ file: process.argv[1], createSeed: createSeedState });`,
     `const label = process.argv[2]; const count = Number(process.argv[3]); const revs = [];`,
-    `for (let i = 1; i <= count; i++) { const out = await store.command('message.system.add', { roomId: 'room-bizfin', content: label + '-' + i }); revs.push(out.rev); }`,
+    `for (let i = 1; i <= count; i++) { const out = await store.command('message.system.add', { roomId: 'room-neon', content: label + '-' + i }); revs.push(out.rev); }`,
     `process.stdout.write(JSON.stringify({ revs }));`,
   ].join('\n')
   return new Promise((resolve, reject) => {
@@ -102,7 +102,7 @@ test('two independent HTTP Host processes preserve all concurrent API commands a
         const label = `H${i + 1}-${n}`
         calls.push(fetch(`http://127.0.0.1:${hosts[i].port}/dsh-crew/api/command`, {
           method: 'POST', headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ command: 'message.system.add', payload: { roomId: 'room-bizfin', content: label } }),
+          body: JSON.stringify({ command: 'message.system.add', payload: { roomId: 'room-neon', content: label } }),
         }).then(async res => ({ label, status: res.status, json: await res.json() })))
       }
     }
@@ -135,7 +135,7 @@ test('slow write keeps lock ownership past the old 15s TTL; waiter cannot steal 
       `const file = process.argv[1]; const sleepMs = 15800;`,
       `const state = JSON.parse(await readFile(file, 'utf8'));`,
       `const nextRev = (Number(state._rev) || 1) + 1;`,
-      `state._rev = nextRev; state.messages.push({ id: 'slow-holder-sys', roomId: 'room-bizfin', type: 'system', content: 'SLOW-HOLDER', time: Date.now(), minRank: 0 });`,
+      `state._rev = nextRev; state.messages.push({ id: 'slow-holder-sys', roomId: 'room-neon', type: 'system', content: 'SLOW-HOLDER', time: Date.now(), minRank: 0 });`,
       `let acquiredAt = 0; let releasedAt = 0;`,
       `await withStateFileLock(file, async () => {`,
       `  acquiredAt = Date.now(); process.stdout.write('LOCKED\\n');`,
@@ -159,7 +159,7 @@ test('slow write keeps lock ownership past the old 15s TTL; waiter cannot steal 
     await locked
     const waiter = new CrewStore({ file, createSeed: createSeedState })
     const waitStart = Date.now()
-    await waiter.command('message.system.add', { roomId: 'room-bizfin', content: 'SLOW-WAITER' })
+    await waiter.command('message.system.add', { roomId: 'room-neon', content: 'SLOW-WAITER' })
     const waitEnd = Date.now()
     await closed
     const holder = JSON.parse(out.trim().split('\n').pop())

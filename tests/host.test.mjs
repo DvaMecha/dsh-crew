@@ -27,12 +27,12 @@ test('seed has 4 employees, 2 rooms, 5 tasks, embedded avatars and one unavailab
   assert.equal(s.employees.filter(e => !modelAvailable(e)).length, 1)
   assert.equal(s.employees.find(e => !modelAvailable(e)).name, '薇薇安')
   for (const e of s.employees) assert.match(e.avatar, /^data:image\/jpeg;base64,/)
-  assert.equal(s.rooms.find(r => r.id === 'room-bizfin').rules, DEFAULT_ROOM_RULES)
+  assert.equal(s.rooms.find(r => r.id === 'room-neon').rules, DEFAULT_ROOM_RULES)
   assert.ok(MODEL_CATALOG.length >= 2)
   // E2: seed workspaces live under the isolated HOST-owned workspace root, never real project paths
   assert.equal(s.rooms.some(r => /^[A-Za-z]:\\(workspaces|agentool)/i.test(r.workspacePath)), false)
-  assert.match(s.rooms.find(r => r.id === 'room-bizfin').workspacePath.replace(/\\/g, '/'), /crew-workspaces\/bizfin-view$/)
-  assert.match(s.rooms.find(r => r.id === 'room-novel').workspacePath.replace(/\\/g, '/'), /crew-workspaces\/linglan$/)
+  assert.match(s.rooms.find(r => r.id === 'room-neon').workspacePath.replace(/\\/g, '/'), /crew-workspaces\/neon-courier$/)
+  assert.match(s.rooms.find(r => r.id === 'room-novel').workspacePath.replace(/\\/g, '/'), /crew-workspaces\/cloud-post$/)
 })
 
 test('commands: @ name routing, @all, unavailable member skipped, no-mention hint', () => {
@@ -43,11 +43,11 @@ test('commands: @ name routing, @all, unavailable member skipped, no-mention hin
   assert.deepEqual(out.result.skipped.map(t => t.name), ['薇薇安'])
   assert.ok(s.messages.at(-1).content.includes('未被唤起'))
   assert.equal(s.messages.at(-2).type, 'user')
-  // @all in bizfin reaches the 3 available members
-  out = run(s, 'message.send', { roomId: 'room-bizfin', text: '@all 汇报一下' })
+  // @all in neon reaches the 3 available members
+  out = run(s, 'message.send', { roomId: 'room-neon', text: '@all 汇报一下' })
   assert.deepEqual(out.result.targets.map(t => t.name).sort(), ['优菈', '派蒙', '银狼'].sort())
   // no mention => persisted user message + a hint system message
-  out = run(s, 'message.send', { roomId: 'room-bizfin', text: '大家好' })
+  out = run(s, 'message.send', { roomId: 'room-neon', text: '大家好' })
   assert.equal(out.result.targets.length, 0)
   assert.ok(s.messages.at(-1).content.includes('没有 @ 到可用的员工'))
   assert.throws(() => run(s, 'message.send', { roomId: 'room-missing', text: '@优菈 hi' }), err => err instanceof CrewError && err.code === 'room_not_found' && err.status === 404)
@@ -55,12 +55,12 @@ test('commands: @ name routing, @all, unavailable member skipped, no-mention hin
 
 test('commands: status lifecycle and reply; room/task system events', () => {
   const s = fresh()
-  const added = run(s, 'message.status.add', { roomId: 'room-bizfin', senderId: 'emp-eula' })
+  const added = run(s, 'message.status.add', { roomId: 'room-neon', senderId: 'emp-eula' })
   const id = added.result.id
   assert.equal(s.messages.find(m => m.id === id).statusKind, 'thinking')
   run(s, 'message.status.patch', { id, patch: { statusKind: 'tool', toolName: 'read_file', toolDetail: '.project/README.md', minRank: 1 } })
   assert.equal(s.messages.find(m => m.id === id).statusKind, 'tool')
-  let replied = run(s, 'message.reply', { roomId: 'room-bizfin', statusId: id, senderId: 'emp-eula', content: '脚本回复', demo: true })
+  let replied = run(s, 'message.reply', { roomId: 'room-neon', statusId: id, senderId: 'emp-eula', content: '脚本回复', demo: true })
   assert.equal(s.messages.some(m => m.id === id), false)
   const reply = s.messages.find(m => m.id === replied.result.id)
   assert.equal(reply.demo, true)
@@ -68,21 +68,21 @@ test('commands: status lifecycle and reply; room/task system events', () => {
   // patching the finalized status is a 404, not a silent corruption
   assert.throws(() => run(s, 'message.status.patch', { id, patch: { statusKind: 'approval' } }), err => err.code === 'status_not_found')
 
-  const created = run(s, 'task.save', { roomId: 'room-bizfin', taskId: null, draft: { title: '新任务', description: '验收说明', assignee: 'emp-eula', status: 'todo', priority: 'high' } })
+  const created = run(s, 'task.save', { roomId: 'room-neon', taskId: null, draft: { title: '新任务', description: '验收说明', assignee: 'emp-eula', status: 'todo', priority: 'high' } })
   const taskId = created.result.taskId
   assert.ok(s.messages.at(-1).content.includes('已创建') && s.messages.at(-1).minRank === 1)
   const before = s.messages.length
-  run(s, 'task.save', { roomId: 'room-bizfin', taskId, draft: { title: '新任务', description: '验收说明', assignee: 'emp-eula', status: 'doing', priority: 'high' } })
+  run(s, 'task.save', { roomId: 'room-neon', taskId, draft: { title: '新任务', description: '验收说明', assignee: 'emp-eula', status: 'doing', priority: 'high' } })
   assert.equal(s.messages.length, before + 1)
   assert.ok(s.messages.at(-1).content.includes('状态：待办 → 进行中'))
   run(s, 'task.delete', { taskId })
   assert.equal(s.tasks.some(t => t.id === taskId), false)
   assert.ok(s.messages.at(-1).content.includes('已删除'))
 
-  run(s, 'room.update', { roomId: 'room-bizfin', patch: { displayMode: 'detailed' } })
+  run(s, 'room.update', { roomId: 'room-neon', patch: { displayMode: 'detailed' } })
   assert.ok(s.messages.at(-1).content.includes('显示档位已切换：标准 → 详细'))
-  run(s, 'room.update', { roomId: 'room-bizfin', patch: { members: [{ employeeId: 'emp-eula', role: '只留优菈' }] } })
-  assert.equal(s.rooms.find(r => r.id === 'room-bizfin').members.length, 1)
+  run(s, 'room.update', { roomId: 'room-neon', patch: { members: [{ employeeId: 'emp-eula', role: '只留优菈' }] } })
+  assert.equal(s.rooms.find(r => r.id === 'room-neon').members.length, 1)
   assert.ok(s.messages.at(-1).content.includes('群成员已更新'))
 })
 
@@ -103,7 +103,7 @@ test('commands: employee save/delete, room creation and library import rules', (
   assert.equal(s.activeRoomId, room.result.roomId)
   assert.equal(s.rooms.find(r => r.id === room.result.roomId).displayMode, 'concise')
   const created = s.tasks.length
-  s.tasks.push({ id: 'task-x', roomId: 'room-bizfin', title: 'x', description: '', assignee: newId, status: 'todo', priority: 'low', createdBy: 'you', createdAt: 1, updatedAt: 1 })
+  s.tasks.push({ id: 'task-x', roomId: 'room-neon', title: 'x', description: '', assignee: newId, status: 'todo', priority: 'low', createdBy: 'you', createdAt: 1, updatedAt: 1 })
   assert.equal(s.tasks.length, created + 1)
   const del = run(s, 'employee.delete', { id: newId })
   assert.equal(del.result.rooms, 1)
@@ -134,14 +134,14 @@ test('store persists atomically, keeps transient status in memory only, and rehy
   let snap = await store.snapshot()
   assert.equal(snap.rev, 1)
   assert.equal(JSON.parse(readFileSync(file, 'utf8')).employees.length, 4)
-  const sent = await store.command('message.send', { roomId: 'room-bizfin', text: '@优菈 你好' })
+  const sent = await store.command('message.send', { roomId: 'room-neon', text: '@优菈 你好' })
   assert.equal(sent.rev, 2)
-  const st = await store.command('message.status.add', { roomId: 'room-bizfin', senderId: 'emp-eula' })
+  const st = await store.command('message.status.add', { roomId: 'room-neon', senderId: 'emp-eula' })
   assert.equal(st.state.messages.filter(m => m.type === 'status').length, 1)
   assert.equal(JSON.parse(readFileSync(file, 'utf8')).messages.filter(m => m.type === 'status').length, 0)
-  await store.command('message.reply', { roomId: 'room-bizfin', statusId: st.result.id, senderId: 'emp-eula', content: '回复', demo: true })
+  await store.command('message.reply', { roomId: 'room-neon', statusId: st.result.id, senderId: 'emp-eula', content: '回复', demo: true })
   await store.command('employee.save', { isNew: true, draft: { name: '持久化员工', model: { provider: 'deepseek-account', model: 'deepseek-flash' }, skills: [], memory: [] } })
-  await store.command('task.save', { roomId: 'room-bizfin', taskId: null, draft: { title: '持久化任务', status: 'todo', priority: 'medium', assignee: '' } })
+  await store.command('task.save', { roomId: 'room-neon', taskId: null, draft: { title: '持久化任务', status: 'todo', priority: 'medium', assignee: '' } })
 
   const reloaded = new CrewStore({ file, createSeed: createSeedState })
   const snap2 = await reloaded.snapshot()
@@ -157,7 +157,7 @@ test('store serializes concurrent commands without losing writes', async () => {
   const { file, store } = tempStore()
   await store.snapshot()
   await Promise.all(Array.from({ length: 12 }, (_, i) => store.command('task.save', {
-    roomId: 'room-bizfin', taskId: null, draft: { title: `并发任务 ${i}`, status: 'todo', priority: 'low', assignee: '' },
+    roomId: 'room-neon', taskId: null, draft: { title: `并发任务 ${i}`, status: 'todo', priority: 'low', assignee: '' },
   })))
   const disk = JSON.parse(readFileSync(file, 'utf8'))
   assert.equal(disk.tasks.length, 5 + 12)

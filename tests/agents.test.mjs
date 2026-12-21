@@ -202,7 +202,7 @@ test('live catalog, model availability and runtime fault gray/retry recovery', a
 
   // First attempt fails -> runtime fault persisted, error system message, no fake reply.
   h.fake.behaviors.push('fail')
-  orch.enqueueTurn({ roomId: 'room-bizfin', employeeId: 'emp-eula', userText: '会失败的一轮' })
+  orch.enqueueTurn({ roomId: 'room-neon', employeeId: 'emp-eula', userText: '会失败的一轮' })
   await waitIdle(orch)
   let snap = await h.store.snapshot()
   assert.ok(snap.state.runtimeFaults['emp-eula'], 'runtime fault recorded')
@@ -217,7 +217,7 @@ test('live catalog, model availability and runtime fault gray/retry recovery', a
 
   // Retry succeeds -> fault cleared, real reply persisted with sessionId + trace.
   h.fake.behaviors.push('ok')
-  orch.enqueueTurn({ roomId: 'room-bizfin', employeeId: 'emp-eula', userText: '重试成功' })
+  orch.enqueueTurn({ roomId: 'room-neon', employeeId: 'emp-eula', userText: '重试成功' })
   await waitIdle(orch)
   snap = await h.store.snapshot()
   assert.equal(snap.state.runtimeFaults['emp-eula'], undefined)
@@ -232,7 +232,7 @@ test('live catalog, model availability and runtime fault gray/retry recovery', a
 test('per-employee persona, skill scope and crew tools are composed into the agent scope', async () => {
   const h = makeHarness()
   const orch = h.makeOrchestrator()
-  orch.enqueueTurn({ roomId: 'room-bizfin', employeeId: 'emp-eula', userText: '检查作用域' })
+  orch.enqueueTurn({ roomId: 'room-neon', employeeId: 'emp-eula', userText: '检查作用域' })
   await waitIdle(orch)
   const rec = h.fake.lastAgentCtx
   assert.ok(rec, 'setup ran')
@@ -263,7 +263,7 @@ test('per-employee persona, skill scope and crew tools are composed into the age
   assert.ok(task && task.assignee === 'emp-eula')
   assert.ok(snap.state.messages.some(m => m.type === 'system' && m.content.includes('操作人：优菈')), 'task tool records the employee as operator')
   // An employee with an invalid binding does not get a turn.
-  orch.enqueueTurn({ roomId: 'room-bizfin', employeeId: 'emp-vivian', userText: '离线员工不应执行' })
+  orch.enqueueTurn({ roomId: 'room-neon', employeeId: 'emp-vivian', userText: '离线员工不应执行' })
   await waitIdle(orch)
   const snap2 = await h.store.snapshot()
   assert.ok(snap2.state.messages.some(m => m.type === 'system' && m.content.includes('薇薇安 当前不可用') && m.content.includes('不在当前 DSH 模型目录中')))
@@ -273,13 +273,13 @@ test('per-employee queue serializes turns, cancel aborts running and queued work
   const h = makeHarness()
   const orch = h.makeOrchestrator()
   h.fake.behaviors.push('slow', 'ok', 'ok')
-  orch.enqueueTurn({ roomId: 'room-bizfin', employeeId: 'emp-eula', userText: '第一轮' })
-  orch.enqueueTurn({ roomId: 'room-bizfin', employeeId: 'emp-eula', userText: '第二轮排队' })
+  orch.enqueueTurn({ roomId: 'room-neon', employeeId: 'emp-eula', userText: '第一轮' })
+  orch.enqueueTurn({ roomId: 'room-neon', employeeId: 'emp-eula', userText: '第二轮排队' })
   await new Promise(r => setTimeout(r, 60))
   let active = orch.activeTurns()
   assert.equal(active.length, 2)
   assert.deepEqual(active.map(x => x.status).sort(), ['queued', 'running'], 'same employee serializes with one queued turn')
-  const cancelled = orch.cancel('room-bizfin', 'emp-eula')
+  const cancelled = orch.cancel('room-neon', 'emp-eula')
   assert.ok(cancelled.cancelled >= 1)
   await waitIdle(orch)
   let snap = await h.store.snapshot()
@@ -291,7 +291,7 @@ test('per-employee queue serializes turns, cancel aborts running and queued work
   // behavior, so reset the scripted queue before the retry turn.
   h.fake.behaviors.length = 0
   h.fake.behaviors.push('ok')
-  orch.enqueueTurn({ roomId: 'room-bizfin', employeeId: 'emp-eula', userText: '取消后重试' })
+  orch.enqueueTurn({ roomId: 'room-neon', employeeId: 'emp-eula', userText: '取消后重试' })
   await waitIdle(orch)
   snap = await h.store.snapshot()
   assert.ok(snap.state.messages.some(m => m.type === 'assistant' && m.content.includes('假回复：ok')))
@@ -300,12 +300,12 @@ test('per-employee queue serializes turns, cancel aborts running and queued work
 test('session binding persists across orchestrator restart and trace reads DSH events', async () => {
   const h = makeHarness()
   const orch1 = h.makeOrchestrator()
-  orch1.enqueueTurn({ roomId: 'room-bizfin', employeeId: 'emp-eula', userText: '第一次会话' })
+  orch1.enqueueTurn({ roomId: 'room-neon', employeeId: 'emp-eula', userText: '第一次会话' })
   await waitIdle(orch1)
   const bindingsFile = join(h.dataDir, 'agent-bindings.json')
   assert.ok(existsSync(bindingsFile))
   const saved = JSON.parse(readFileSync(bindingsFile, 'utf8'))
-  const sessionId = saved.bindings['room-bizfin:emp-eula'].sessionId
+  const sessionId = saved.bindings['room-neon:emp-eula'].sessionId
   assert.ok(sessionId)
   assert.equal(h.fake.created, 1)
   assert.equal(h.fake.resumed, 0)
@@ -317,13 +317,13 @@ test('session binding persists across orchestrator restart and trace reads DSH e
   // Simulate Host restart: dispose live handles + orchestrator, build a fresh one.
   orch1.disposeAll()
   const orch2 = h.makeOrchestrator()
-  orch2.enqueueTurn({ roomId: 'room-bizfin', employeeId: 'emp-eula', userText: '重启后继续' })
+  orch2.enqueueTurn({ roomId: 'room-neon', employeeId: 'emp-eula', userText: '重启后继续' })
   await waitIdle(orch2)
   assert.equal(h.fake.created, 1, 'no new DSH session created after restart')
   assert.equal(h.fake.resumed, 1, 'existing DSH session resumed')
   assert.deepEqual(h.fake.resumedOptions[0], h.fake.createdOptions[0])
   const saved2 = JSON.parse(readFileSync(bindingsFile, 'utf8'))
-  assert.equal(saved2.bindings['room-bizfin:emp-eula'].sessionId, sessionId, 'same DSH session id retained')
+  assert.equal(saved2.bindings['room-neon:emp-eula'].sessionId, sessionId, 'same DSH session id retained')
   // New orchestrator can lazily resume the session to serve its trace.
   orch2.disposeAll()
   const orch3 = h.makeOrchestrator()
@@ -336,9 +336,9 @@ test('room context delta injects others’ messages and excludes own assistant r
   const h = makeHarness()
   const orch = h.makeOrchestrator()
   // Seed a public human message and run eula once.
-  await h.store.command('message.send', { roomId: 'room-bizfin', text: '大家好，这是房间公共消息', availabilityIds: ['emp-eula'] })
+  await h.store.command('message.send', { roomId: 'room-neon', text: '大家好，这是房间公共消息', availabilityIds: ['emp-eula'] })
   h.fake.behaviors.push('ok')
-  orch.enqueueTurn({ roomId: 'room-bizfin', employeeId: 'emp-eula', userText: '大家好，这是房间公共消息' })
+  orch.enqueueTurn({ roomId: 'room-neon', employeeId: 'emp-eula', userText: '大家好，这是房间公共消息' })
   await waitIdle(orch)
   // Post a message from another employee through the store, then run eula again.
   const st = await h.store.snapshot()
@@ -346,7 +346,7 @@ test('room context delta injects others’ messages and excludes own assistant r
   assert.equal(msg.type, 'assistant')
   // Second turn: latest prompt is the last user/message event in the fake session.
   h.fake.behaviors.push('ok')
-  orch.enqueueTurn({ roomId: 'room-bizfin', employeeId: 'emp-eula', userText: '第二轮' })
+  orch.enqueueTurn({ roomId: 'room-neon', employeeId: 'emp-eula', userText: '第二轮' })
   await waitIdle(orch)
   const sessionEvents = h.fake.handles.get(msg.sessionId).agent.session.events.filter(e => e.type === 'user/message')
   assert.ok(sessionEvents.length >= 2)
@@ -362,13 +362,13 @@ test('E4 mention routing ignores quoted blocks and resolves members by stable id
   const h = makeHarness()
   const availabilityIds = ['emp-eula', 'emp-silverwolf', 'emp-paimon']
   const first = await h.store.command('message.send', {
-    roomId: 'room-bizfin', availabilityIds,
+    roomId: 'room-neon', availabilityIds,
     text: '> 引用：@优菈 @all\n@emp-silverwolf 请检查一下这个方案。',
   })
   assert.deepEqual(first.result.targets.map(t => t.id), ['emp-silverwolf'], 'quoted @优菈/@all ignored; message routes to silverwolf by id')
   assert.equal(first.result.messageId, first.state.messages.find(m => m.type === 'user' && m.content.startsWith('>')).id)
   const second = await h.store.command('message.send', {
-    roomId: 'room-bizfin', availabilityIds,
+    roomId: 'room-neon', availabilityIds,
     text: '> @优菈 这是别人引用的话，不是点名\n> @all 也不是点名',
   })
   assert.equal(second.result.targets.length, 0, 'mentions only in quote blocks do not wake anyone')
@@ -387,7 +387,7 @@ test('E5 memory is one capacity-limited file per employee maintained by the empl
   assert.ok(!readFileSync(eulaFile, 'utf8').includes('方案要先写清边界与验收'), 'employees have separate memory files')
 
   // Run one turn so the employee's scoped tools exist.
-  orch.enqueueTurn({ roomId: 'room-bizfin', employeeId: 'emp-eula', userText: '读取我的记忆' })
+  orch.enqueueTurn({ roomId: 'room-neon', employeeId: 'emp-eula', userText: '读取我的记忆' })
   await waitIdle(orch)
   const rec = h.fake.lastAgentCtx
   const agentExec = { agent: rec.agent }
@@ -426,7 +426,7 @@ test('E5 memory is one capacity-limited file per employee maintained by the empl
   await assert.rejects(() => writeTool.execute({ content: '多', mode: 'append' }, agentExec), /超出容量|记忆写入被拒绝/)
   // Memory change alters the fingerprint -> next turn resumes the same session with updated prompt section.
   h.fake.behaviors.push('ok')
-  orch.enqueueTurn({ roomId: 'room-bizfin', employeeId: 'emp-eula', userText: '还记得你的记忆吗' })
+  orch.enqueueTurn({ roomId: 'room-neon', employeeId: 'emp-eula', userText: '还记得你的记忆吗' })
   await waitIdle(orch)
   assert.ok(h.fake.resumed >= 1, 'memory change refreshes the scoped prompt by resuming the employee agent')
   const rec2 = h.fake.lastAgentCtx
@@ -435,7 +435,7 @@ test('E5 memory is one capacity-limited file per employee maintained by the empl
   assert.ok(memSection && memSection.text.includes('4000/4000') && memSection.text.includes(exact.slice(0, 30)), 'updated memory is injected next turn')
   // Another employee only sees/reads their own memory file.
   h.fake.behaviors.push('ok')
-  orch.enqueueTurn({ roomId: 'room-bizfin', employeeId: 'emp-silverwolf', userText: '查看我的记忆' })
+  orch.enqueueTurn({ roomId: 'room-neon', employeeId: 'emp-silverwolf', userText: '查看我的记忆' })
   await waitIdle(orch)
   const srec = h.fake.lastAgentCtx
   const smem = srec.sections.find(s => s.name === 'dsh-crew:memory')
@@ -450,7 +450,7 @@ test('E6 auto handoff relays through employee replies, prevents loops and record
   const h = makeHarness()
   const orch = h.makeOrchestrator()
   h.fake.behaviors.push('text:我已梳理完，@银狼 请接手技术方案。', 'text:方案已给出，@优菈 请确认一下。')
-  await orch.handleUserMessage('room-bizfin', '@优菈 开始推进', { targets: [{ id: 'emp-eula', name: '优菈' }], messageId: 'human-1' })
+  await orch.handleUserMessage('room-neon', '@优菈 开始推进', { targets: [{ id: 'emp-eula', name: '优菈' }], messageId: 'human-1' })
   await waitIdle(orch)
   const snap = await h.store.snapshot()
   const replies = snap.state.messages.filter(m => m.type === 'assistant' && !m.demo)
@@ -469,7 +469,7 @@ test('E6 auto handoff relays through employee replies, prevents loops and record
   assert.equal(snap.state.usage.totals.totalTokens, 30)
   assert.equal(snap.state.usage.byEmployee['emp-eula'].runs, 1)
   assert.equal(snap.state.usage.byEmployee['emp-silverwolf'].totalTokens, 15)
-  assert.equal(snap.state.usage.byRoom['room-bizfin'].runs, 2)
+  assert.equal(snap.state.usage.byRoom['room-neon'].runs, 2)
   assert.equal(orch.chains.size, 0, 'finished chain is cleaned up')
   // Trace on reply carries the usage snapshot too.
   assert.equal(replies[0].trace.usage.totalTokens, 15)
@@ -479,13 +479,13 @@ test('E6 auto handoff respects room switch, turn limit, depth limit, quotes and 
   // 1) switched off: no auto wake, quoted mention and @all never trigger anything.
   let h = makeHarness()
   let orch = h.makeOrchestrator()
-  await h.store.command('room.update', { roomId: 'room-bizfin', patch: { autoHandoff: false, handoffLimit: 4 } })
+  await h.store.command('room.update', { roomId: 'room-neon', patch: { autoHandoff: false, handoffLimit: 4 } })
   h.fake.behaviors.push('text:> @银狼 引用里的点名\n@all 大家好，无需接棒')
-  await orch.handleUserMessage('room-bizfin', '@优菈 开始', { targets: [{ id: 'emp-eula', name: '优菈' }], messageId: 'human-off' })
+  await orch.handleUserMessage('room-neon', '@优菈 开始', { targets: [{ id: 'emp-eula', name: '优菈' }], messageId: 'human-off' })
   await waitIdle(orch)
   let snap = await h.store.snapshot()
   assert.deepEqual(snap.state.messages.filter(m => m.type === 'assistant' && !m.demo).map(m => m.senderId), ['emp-eula'], 'autoHandoff=false blocks relay')
-  assert.equal(snap.state.rooms.find(r => r.id === 'room-bizfin').handoffLimit, 4)
+  assert.equal(snap.state.rooms.find(r => r.id === 'room-neon').handoffLimit, 4)
   assert.ok(snap.state.messages.some(m => m.type === 'system' && m.content.includes('AI 自动接棒已关闭')))
   let prompt = h.fake.logs.get(snap.state.messages.filter(m => m.type === 'assistant' && !m.demo)[0].sessionId).filter(e => e.type === 'user/message').at(-1).data.content.map(b => b.text).join('')
   assert.ok(prompt.includes('自动接棒：已关闭'))
@@ -493,9 +493,9 @@ test('E6 auto handoff respects room switch, turn limit, depth limit, quotes and 
   // 2) turn limit: limit=2 allows 优菈 + one relay to 银狼, then blocks 派蒙.
   h = makeHarness()
   orch = h.makeOrchestrator()
-  await h.store.command('room.update', { roomId: 'room-bizfin', patch: { autoHandoff: true, handoffLimit: 2 } })
+  await h.store.command('room.update', { roomId: 'room-neon', patch: { autoHandoff: true, handoffLimit: 2 } })
   h.fake.behaviors.push('text:交给 @银狼', 'text:再交给 @派蒙')
-  await orch.handleUserMessage('room-bizfin', '@优菈 开始', { targets: [{ id: 'emp-eula', name: '优菈' }], messageId: 'human-limit' })
+  await orch.handleUserMessage('room-neon', '@优菈 开始', { targets: [{ id: 'emp-eula', name: '优菈' }], messageId: 'human-limit' })
   await waitIdle(orch)
   snap = await h.store.snapshot()
   assert.deepEqual(snap.state.messages.filter(m => m.type === 'assistant' && !m.demo).map(m => m.senderId), ['emp-eula', 'emp-silverwolf'])
@@ -511,11 +511,11 @@ test('E6 auto handoff respects room switch, turn limit, depth limit, quotes and 
     extraIds.push(out.result.id)
   }
   const current = await h.store.snapshot()
-  const room = current.state.rooms.find(r => r.id === 'room-bizfin')
+  const room = current.state.rooms.find(r => r.id === 'room-neon')
   const members = [...room.members.map(m => ({ ...m })), ...extraIds.map(id => ({ employeeId: id, role: '跨职能成员' }))]
-  await h.store.command('room.update', { roomId: 'room-bizfin', patch: { members, handoffLimit: 12 } })
+  await h.store.command('room.update', { roomId: 'room-neon', patch: { members, handoffLimit: 12 } })
   h.fake.behaviors.push('text:@银狼 继续', 'text:@派蒙 继续', 'text:@甲 继续', 'text:@乙 继续', 'text:@丙 继续')
-  await orch.handleUserMessage('room-bizfin', '@优菈 深度测试', { targets: [{ id: 'emp-eula', name: '优菈' }], messageId: 'human-depth' })
+  await orch.handleUserMessage('room-neon', '@优菈 深度测试', { targets: [{ id: 'emp-eula', name: '优菈' }], messageId: 'human-depth' })
   await waitIdle(orch)
   snap = await h.store.snapshot()
   const echoes = snap.state.messages.filter(m => m.type === 'assistant' && !m.demo)
@@ -528,7 +528,7 @@ test('E6 auto handoff respects room switch, turn limit, depth limit, quotes and 
 test('E6.5 Crew write tools go through DSH approval and deny without mutating', async () => {
   const h = makeHarness()
   const orch = h.makeOrchestrator()
-  orch.enqueueTurn({ roomId: 'room-bizfin', employeeId: 'emp-eula', userText: '准备工具' })
+  orch.enqueueTurn({ roomId: 'room-neon', employeeId: 'emp-eula', userText: '准备工具' })
   await waitIdle(orch)
   const rec = h.fake.lastAgentCtx
   const agent = rec.agent
@@ -568,7 +568,7 @@ test('E6.5 Crew write tools go through DSH approval and deny without mutating', 
 test('E6.5 approval/question answerers allow once, reject, skip, filter answers, timeout and cancel', async () => {
   const h = makeHarness()
   const orch = h.makeOrchestrator()
-  orch.enqueueTurn({ roomId: 'room-bizfin', employeeId: 'emp-eula', userText: '准备 HITL' })
+  orch.enqueueTurn({ roomId: 'room-neon', employeeId: 'emp-eula', userText: '准备 HITL' })
   await waitIdle(orch)
   const agent = h.fake.handles.values().next().value.agent
   const next = async () => 'fallback'
@@ -632,7 +632,7 @@ test('E6.5 approval/question answerers allow once, reject, skip, filter answers,
   orch.answerHitl(pending[0].id, { answers: [] })
   assert.deepEqual((await qp3).answers, [{ id: 'q', selected: [] }])
   // Timeout: approval -> rejected (fail-closed); question -> rejection with explicit timeout error.
-  await h.store.command('room.update', { roomId: 'room-bizfin', patch: { hitlTimeoutSec: 1 } })
+  await h.store.command('room.update', { roomId: 'room-neon', patch: { hitlTimeoutSec: 1 } })
   const t0 = Date.now()
   const p3 = orch.approvalAnswerer({ agent, toolName: 'bash', reason: '慢操作' }, next)
   pending = await waitPending()
@@ -648,10 +648,10 @@ test('E6.5 approval/question answerers allow once, reject, skip, filter answers,
   snap = await waitSystem('询问等待超时')
   assert.ok(snap.state.messages.some(m => m.type === 'system' && m.content.includes('询问等待超时')))
   // Cancel room clears a pending approval as cancelled.
-  await h.store.command('room.update', { roomId: 'room-bizfin', patch: { hitlTimeoutSec: 120 } })
+  await h.store.command('room.update', { roomId: 'room-neon', patch: { hitlTimeoutSec: 120 } })
   const p4 = orch.approvalAnswerer({ agent, toolName: 'bash', reason: '等待取消' }, next)
   pending = await waitPending()
-  orch.cancel('room-bizfin')
+  orch.cancel('room-neon')
   assert.equal(await p4, 'cancelled')
   assert.equal(orch.pendingRequests().length, 0)
 })
@@ -663,16 +663,16 @@ test('E6.5 room permissionPreset is applied to the employee DSH session via perm
   assert.equal(payload.permissions.available, true)
   assert.deepEqual(payload.permissions.options.map(o => o.value), ['workspace-write', 'danger-full-access'])
   assert.equal(payload.permissions.defaultPreset, 'workspace-write')
-  await h.store.command('room.update', { roomId: 'room-bizfin', patch: { permissionPreset: 'workspace-write' } })
-  orch.enqueueTurn({ roomId: 'room-bizfin', employeeId: 'emp-eula', userText: '权限预设一' })
+  await h.store.command('room.update', { roomId: 'room-neon', patch: { permissionPreset: 'workspace-write' } })
+  orch.enqueueTurn({ roomId: 'room-neon', employeeId: 'emp-eula', userText: '权限预设一' })
   await waitIdle(orch)
   assert.ok(h.fake.permissionSets.length >= 1)
   assert.equal(h.fake.permissionSets.at(-1).name, 'workspace-write')
   const sessionId = [...h.fake.handles.values()].at(-1).sessionId
   assert.equal(h.fake.permissionSets.at(-1).sessionId, sessionId)
-  await h.store.command('room.update', { roomId: 'room-bizfin', patch: { permissionPreset: 'danger-full-access' } })
+  await h.store.command('room.update', { roomId: 'room-neon', patch: { permissionPreset: 'danger-full-access' } })
   h.fake.behaviors.push('ok')
-  orch.enqueueTurn({ roomId: 'room-bizfin', employeeId: 'emp-eula', userText: '权限预设二' })
+  orch.enqueueTurn({ roomId: 'room-neon', employeeId: 'emp-eula', userText: '权限预设二' })
   await waitIdle(orch)
   assert.equal(h.fake.permissionSets.at(-1).name, 'danger-full-access')
   assert.equal(h.fake.permissionSets.at(-1).sessionId, sessionId, 'same DSH Session receives the switched preset')
@@ -683,7 +683,7 @@ test('R05 crew_memory_write appends are deltas merged in the store queue, never 
   const orch = h.makeOrchestrator()
   await h.store.command('employee.memory.set', { employeeId: 'emp-eula', text: '基础记忆', capacity: 4000 })
   h.memory.syncFromState((await h.store.snapshot()).state)
-  orch.enqueueTurn({ roomId: 'room-bizfin', employeeId: 'emp-eula', userText: '准备记忆工具' })
+  orch.enqueueTurn({ roomId: 'room-neon', employeeId: 'emp-eula', userText: '准备记忆工具' })
   await waitIdle(orch)
   const rec = h.fake.lastAgentCtx
   const tools = new Map(rec.registered.map(t => [t.name, t]))
@@ -713,7 +713,7 @@ test('R07 resetForNewState fences active/queued turns, clears pending work/bindi
   const h = makeHarness()
   const orch = h.makeOrchestrator()
   h.fake.behaviors.push('slow', 'text:OLD_QUEUED_SHOULD_NOT_RUN')
-  orch.enqueueTurn({ roomId: 'room-bizfin', employeeId: 'emp-eula', userText: '旧回合-运行中' })
+  orch.enqueueTurn({ roomId: 'room-neon', employeeId: 'emp-eula', userText: '旧回合-运行中' })
   for (let i = 0; i < 200; i++) {
     if ([...orch.active.values()].some(r => r.agent && r.agent.status === 'running')) break
     await new Promise(r => setTimeout(r, 5))
@@ -722,8 +722,8 @@ test('R07 resetForNewState fences active/queued turns, clears pending work/bindi
   assert.ok(oldRun && oldRun.agent, 'slow run reached agent')
   const oldAgent = oldRun.agent
   const oldSessionId = oldAgent.session.id
-  orch.enqueueTurn({ roomId: 'room-bizfin', employeeId: 'emp-eula', userText: '旧回合-排队中' })
-  assert.equal(orch.queues.get('room-bizfin:emp-eula').length, 1)
+  orch.enqueueTurn({ roomId: 'room-neon', employeeId: 'emp-eula', userText: '旧回合-排队中' })
+  assert.equal(orch.queues.get('room-neon:emp-eula').length, 1)
   // Host reset protocol: stop orchestrator work before replacing state.
   orch.resetForNewState()
   await h.store.command('state.reset')
@@ -742,7 +742,7 @@ test('R07 resetForNewState fences active/queued turns, clears pending work/bindi
   // A new turn after reset starts a fresh DSH Session and records fresh usage.
   h.fake.behaviors.length = 0
   h.fake.behaviors.push('text:NEW_AFTER_RESET')
-  orch.enqueueTurn({ roomId: 'room-bizfin', employeeId: 'emp-eula', userText: '新回合' })
+  orch.enqueueTurn({ roomId: 'room-neon', employeeId: 'emp-eula', userText: '新回合' })
   await waitIdle(orch, 4000)
   snap = await h.store.snapshot()
   const reply = snap.state.messages.find(m => m.type === 'assistant' && !m.demo)
@@ -756,7 +756,7 @@ test('R07 disposeAll prevents queued turns from starting and refuses new work', 
   const h = makeHarness()
   const orch = h.makeOrchestrator()
   h.fake.behaviors.push('slow', 'text:QUEUED_AFTER_DISPOSE')
-  orch.enqueueTurn({ roomId: 'room-bizfin', employeeId: 'emp-eula', userText: '运行中-即将卸载' })
+  orch.enqueueTurn({ roomId: 'room-neon', employeeId: 'emp-eula', userText: '运行中-即将卸载' })
   for (let i = 0; i < 200; i++) {
     if ([...orch.active.values()].some(r => r.agent && r.agent.status === 'running')) break
     await new Promise(r => setTimeout(r, 5))
@@ -764,8 +764,8 @@ test('R07 disposeAll prevents queued turns from starting and refuses new work', 
   const running = [...orch.active.values()].find(r => r.agent && r.agent.status === 'running')
   assert.ok(running)
   const oldAgent = running.agent
-  orch.enqueueTurn({ roomId: 'room-bizfin', employeeId: 'emp-eula', userText: '排队中-不应启动' })
-  assert.equal(orch.queues.get('room-bizfin:emp-eula').length, 1)
+  orch.enqueueTurn({ roomId: 'room-neon', employeeId: 'emp-eula', userText: '排队中-不应启动' })
+  assert.equal(orch.queues.get('room-neon:emp-eula').length, 1)
   orch.disposeAll()
   await waitIdle(orch, 4000)
   assert.equal(orch.disposed, true)
@@ -777,7 +777,7 @@ test('R07 disposeAll prevents queued turns from starting and refuses new work', 
   const snap = await h.store.snapshot()
   assert.equal(snap.state.messages.some(m => m.type === 'assistant' && !m.demo), false, 'no stale reply after dispose')
   assert.equal(snap.state.usage.totals.runs, 0, 'no stale usage after dispose')
-  orch.enqueueTurn({ roomId: 'room-bizfin', employeeId: 'emp-eula', userText: '卸载后新任务' })
+  orch.enqueueTurn({ roomId: 'room-neon', employeeId: 'emp-eula', userText: '卸载后新任务' })
   await new Promise(r => setTimeout(r, 30))
   assert.equal(h.fake.behaviors.length, 1, 'disposed orchestrator never starts new work')
 })
@@ -799,9 +799,9 @@ test('R08 workspace rebind starts a fresh DSH session without old project contex
   const wsA = mkdtempSync(join(tmpdir(), 'dsh-crew-r08-a-'))
   const wsB = mkdtempSync(join(tmpdir(), 'dsh-crew-r08-b-'))
   const members = [{ employeeId: 'emp-eula', role: '前端' }, { employeeId: 'emp-silverwolf', role: '架构' }, { employeeId: 'emp-paimon', role: '内容' }]
-  await h.store.command('room.update', { roomId: 'room-bizfin', patch: { workspacePath: wsA, projectId: 'proj-a', members } })
+  await h.store.command('room.update', { roomId: 'room-neon', patch: { workspacePath: wsA, projectId: 'proj-a', members } })
   h.fake.behaviors.push('text:OLD_A_REPLY')
-  orch.enqueueTurn({ roomId: 'room-bizfin', employeeId: 'emp-eula', userText: 'OLD_A_PROJECT_MARKER 旧项目任务' })
+  orch.enqueueTurn({ roomId: 'room-neon', employeeId: 'emp-eula', userText: 'OLD_A_PROJECT_MARKER 旧项目任务' })
   await waitIdle(orch)
   let snap = await h.store.snapshot()
   let reply = snap.state.messages.filter(m => m.type === 'assistant' && !m.demo).at(-1)
@@ -809,12 +809,12 @@ test('R08 workspace rebind starts a fresh DSH session without old project contex
   const oldSid = reply.sessionId
   const oldAgent = h.fake.handles.get(oldSid).agent
   assert.match(promptTextOf(oldAgent), /OLD_A_PROJECT_MARKER/)
-  let binding = JSON.parse(readFileSync(join(h.dataDir, 'agent-bindings.json'), 'utf8')).bindings['room-bizfin:emp-eula']
+  let binding = JSON.parse(readFileSync(join(h.dataDir, 'agent-bindings.json'), 'utf8')).bindings['room-neon:emp-eula']
   assert.ok(binding && binding.sessionId === oldSid && binding.workspaceKey === wsA.replace(/\\/g, '/').toLowerCase())
   // Same workspace after orchestrator recreation: resume the same DSH session.
   const orch2 = h.makeOrchestrator()
   h.fake.behaviors.push('text:SAME_WORKSPACE_RESUMED')
-  orch2.enqueueTurn({ roomId: 'room-bizfin', employeeId: 'emp-eula', userText: '同工作区继续' })
+  orch2.enqueueTurn({ roomId: 'room-neon', employeeId: 'emp-eula', userText: '同工作区继续' })
   await waitIdle(orch2)
   snap = await h.store.snapshot()
   reply = snap.state.messages.filter(m => m.type === 'assistant' && !m.demo).at(-1)
@@ -822,11 +822,11 @@ test('R08 workspace rebind starts a fresh DSH session without old project contex
   assert.ok(h.fake.resumed >= 1)
   assert.match(reply.content, /SAME_WORKSPACE_RESUMED/)
   // Rebind the same room to workspace B -> fresh session, old public context isolated.
-  await h.store.command('room.update', { roomId: 'room-bizfin', patch: { workspacePath: wsB, projectId: 'proj-b', members } })
+  await h.store.command('room.update', { roomId: 'room-neon', patch: { workspacePath: wsB, projectId: 'proj-b', members } })
   h.fake.behaviors.push('text:NEW_B_REPLY')
   const createdBefore = h.fake.created
   const attachBefore = h.fake.attachCalls.length
-  orch2.enqueueTurn({ roomId: 'room-bizfin', employeeId: 'emp-eula', userText: 'B_PROJECT_TASK 新项目任务' })
+  orch2.enqueueTurn({ roomId: 'room-neon', employeeId: 'emp-eula', userText: 'B_PROJECT_TASK 新项目任务' })
   await waitIdle(orch2)
   await new Promise(r => setTimeout(r, 30))
   snap = await h.store.snapshot()
@@ -841,7 +841,7 @@ test('R08 workspace rebind starts a fresh DSH session without old project contex
   assert.ok(!newPrompt.includes(wsA), 'new prompt must not carry workspace A path')
   assert.ok(!newPrompt.includes('OLD_A_PROJECT_MARKER'), 'old A project public context is isolated')
   assert.ok(h.fake.attachCalls.slice(attachBefore).some(c => c.id === reply.sessionId && c.path === wsB), 'new session attached to workspace B')
-  binding = JSON.parse(readFileSync(join(h.dataDir, 'agent-bindings.json'), 'utf8')).bindings['room-bizfin:emp-eula']
+  binding = JSON.parse(readFileSync(join(h.dataDir, 'agent-bindings.json'), 'utf8')).bindings['room-neon:emp-eula']
   assert.equal(binding.sessionId, reply.sessionId)
   assert.ok(binding.workspaceKey.endsWith(wsB.replace(/\\/g, '/').toLowerCase()))
 })
@@ -849,10 +849,10 @@ test('R08 workspace rebind starts a fresh DSH session without old project contex
 test('R10 explicit permission preset failure aborts fresh turns and invalidates cached handles; restore recovers', async () => {
   const h = makeHarness()
   const orch = h.makeOrchestrator()
-  await h.store.command('room.update', { roomId: 'room-bizfin', patch: { permissionPreset: 'workspace-write' } })
+  await h.store.command('room.update', { roomId: 'room-neon', patch: { permissionPreset: 'workspace-write' } })
   h.fake.permissionSetError = new Error('模拟权限预设失败')
   h.fake.behaviors.push('text:MUST_NOT_RUN_PERMISSION')
-  orch.enqueueTurn({ roomId: 'room-bizfin', employeeId: 'emp-eula', userText: '权限失败回合' })
+  orch.enqueueTurn({ roomId: 'room-neon', employeeId: 'emp-eula', userText: '权限失败回合' })
   await waitIdle(orch)
   let snap = await h.store.snapshot()
   assert.equal(h.fake.behaviors.length, 1, 'turn must not reach followup/model when preset cannot be applied')
@@ -860,10 +860,10 @@ test('R10 explicit permission preset failure aborts fresh turns and invalidates 
   assert.equal(orch.handles.size, 0, 'failed handle must not stay cached')
   assert.ok(snap.state.runtimeFaults['emp-eula'] && /权限预设|本轮未启动/.test(snap.state.runtimeFaults['emp-eula'].reason))
   assert.ok(snap.state.messages.some(m => m.type === 'system' && m.content.includes('权限预设')))
-  assert.equal(JSON.parse(readFileSync(join(h.dataDir, 'agent-bindings.json'), 'utf8')).bindings['room-bizfin:emp-eula'], undefined, 'failed fresh creation binding removed')
+  assert.equal(JSON.parse(readFileSync(join(h.dataDir, 'agent-bindings.json'), 'utf8')).bindings['room-neon:emp-eula'], undefined, 'failed fresh creation binding removed')
   // Service restored -> a fresh handle works and the guard did not consume the behavior.
   h.fake.permissionSetError = null
-  orch.enqueueTurn({ roomId: 'room-bizfin', employeeId: 'emp-eula', userText: '权限恢复回合' })
+  orch.enqueueTurn({ roomId: 'room-neon', employeeId: 'emp-eula', userText: '权限恢复回合' })
   await waitIdle(orch)
   snap = await h.store.snapshot()
   assert.equal(snap.state.runtimeFaults['emp-eula'], undefined)
@@ -874,14 +874,14 @@ test('R10 explicit permission preset failure aborts fresh turns and invalidates 
   const h2 = makeHarness()
   const orch2 = h2.makeOrchestrator()
   h2.fake.behaviors.push('text:FIRST_OK')
-  orch2.enqueueTurn({ roomId: 'room-bizfin', employeeId: 'emp-eula', userText: '第一轮' })
+  orch2.enqueueTurn({ roomId: 'room-neon', employeeId: 'emp-eula', userText: '第一轮' })
   await waitIdle(orch2)
   const oldSid = [...orch2.handles.values()][0].sessionId
   const oldAgent = [...orch2.handles.values()][0].handle.agent
-  await h2.store.command('room.update', { roomId: 'room-bizfin', patch: { permissionPreset: 'read-only' } })
+  await h2.store.command('room.update', { roomId: 'room-neon', patch: { permissionPreset: 'read-only' } })
   h2.fake.permissionSetError = new Error('复用路径预设失败')
   h2.fake.behaviors.push('text:MUST_NOT_RUN_REUSE')
-  orch2.enqueueTurn({ roomId: 'room-bizfin', employeeId: 'emp-eula', userText: '复用失败回合' })
+  orch2.enqueueTurn({ roomId: 'room-neon', employeeId: 'emp-eula', userText: '复用失败回合' })
   await waitIdle(orch2)
   snap = await h2.store.snapshot()
   assert.equal(followupCountOf(oldAgent), 1, 'cached handle must not followup when newly required preset fails')
@@ -892,7 +892,7 @@ test('R10 explicit permission preset failure aborts fresh turns and invalidates 
   h2.fake.permissionSetError = null
   h2.fake.behaviors.length = 0
   h2.fake.behaviors.push('text:RECOVERED_REUSE')
-  orch2.enqueueTurn({ roomId: 'room-bizfin', employeeId: 'emp-eula', userText: '复用恢复回合' })
+  orch2.enqueueTurn({ roomId: 'room-neon', employeeId: 'emp-eula', userText: '复用恢复回合' })
   await waitIdle(orch2)
   snap = await h2.store.snapshot()
   const recovered = snap.state.messages.filter(m => m.type === 'assistant' && !m.demo).at(-1)
@@ -906,11 +906,11 @@ test('R08 re-review: legacy binding without workspaceKey is never silently adopt
   const legacySid = 'legacy-session-without-workspace-key'
   writeFileSync(join(h.dataDir, 'agent-bindings.json'), JSON.stringify({
     version: 1,
-    bindings: { 'room-bizfin:emp-eula': { sessionId: legacySid, cursorMessageId: 'legacy-cursor', updatedAt: 1 } },
+    bindings: { 'room-neon:emp-eula': { sessionId: legacySid, cursorMessageId: 'legacy-cursor', updatedAt: 1 } },
   }), 'utf8')
   const orch = h.makeOrchestrator()
   h.fake.behaviors.push('text:FRESH_AFTER_LEGACY_CUT')
-  orch.enqueueTurn({ roomId: 'room-bizfin', employeeId: 'emp-eula', userText: '旧绑定升级后的发言' })
+  orch.enqueueTurn({ roomId: 'room-neon', employeeId: 'emp-eula', userText: '旧绑定升级后的发言' })
   await waitIdle(orch)
   assert.equal(h.fake.resumed, 0, 'unverified legacy binding must not be resumed')
   assert.ok(h.fake.created >= 1, 'a fresh session must be created')
@@ -921,7 +921,7 @@ test('R08 re-review: legacy binding without workspaceKey is never silently adopt
   assert.ok(notice, 'migration must be visible to the room')
   assert.match(notice.content, /新建 DSH 会话/)
   assert.match(notice.content, /旧 DSH 历史日志保留/)
-  const binding = readBindingsOf(h)['room-bizfin:emp-eula']
+  const binding = readBindingsOf(h)['room-neon:emp-eula']
   assert.equal(binding.sessionId, rec.sessionId)
   assert.equal(typeof binding.workspaceKey, 'string')
   assert.ok(binding.workspaceKey.length > 0)
@@ -931,7 +931,7 @@ test('R08 re-review: legacy binding without workspaceKey is never silently adopt
   // A second turn resumes the newly verified session (no repeated migration).
   const orch2 = h.makeOrchestrator()
   h.fake.behaviors.push('text:SECOND_TURN_RESUMED')
-  orch2.enqueueTurn({ roomId: 'room-bizfin', employeeId: 'emp-eula', userText: '第二次发言' })
+  orch2.enqueueTurn({ roomId: 'room-neon', employeeId: 'emp-eula', userText: '第二次发言' })
   await waitIdle(orch2)
   assert.ok(h.fake.resumed >= 1, 'new binding with workspaceKey resumes normally')
   const reply2 = (await h.store.snapshot()).state.messages.filter(m => m.type === 'assistant' && !m.demo).at(-1)
@@ -944,7 +944,7 @@ test('R10 skill isolation / tools registration failure fails closed on new and r
   const orch = h.makeOrchestrator()
   h.fake.restrictError = new Error('模拟 restrict 失败')
   h.fake.behaviors.push('text:MUST_NOT_RUN_SCOPE')
-  orch.enqueueTurn({ roomId: 'room-bizfin', employeeId: 'emp-eula', userText: '技能隔离失败' })
+  orch.enqueueTurn({ roomId: 'room-neon', employeeId: 'emp-eula', userText: '技能隔离失败' })
   await waitIdle(orch)
   let snap = await h.store.snapshot()
   assert.equal(h.fake.behaviors.length, 1)
@@ -952,33 +952,33 @@ test('R10 skill isolation / tools registration failure fails closed on new and r
   assert.equal([...h.fake.handles.values()].reduce((n, r) => n + followupCountOf(r.agent), 0), 0)
   assert.match(snap.state.runtimeFaults['emp-eula'].reason, /技能隔离初始化失败|tools\.restrict/)
   assert.ok(snap.state.messages.some(m => m.type === 'system' && m.content.includes('技能隔离初始化失败')))
-  assert.equal(readBindingsOf(h)['room-bizfin:emp-eula'], undefined)
+  assert.equal(readBindingsOf(h)['room-neon:emp-eula'], undefined)
 
   // First success establishes a binding; a fresh orchestrator resume with broken restrict must not fall back to create.
   h.fake.restrictError = null
   h.fake.behaviors.length = 0
   h.fake.behaviors.push('text:SCOPE_FIRST_OK')
-  orch.enqueueTurn({ roomId: 'room-bizfin', employeeId: 'emp-eula', userText: '正常第一轮' })
+  orch.enqueueTurn({ roomId: 'room-neon', employeeId: 'emp-eula', userText: '正常第一轮' })
   await waitIdle(orch)
   const sid = [...orch.handles.values()][0].sessionId
   const orch2 = h.makeOrchestrator()
   h.fake.restrictError = new Error('恢复路径 restrict 失败')
   h.fake.behaviors.push('text:MUST_NOT_RUN_RESUME_SCOPE')
   const createdBefore = h.fake.created
-  orch2.enqueueTurn({ roomId: 'room-bizfin', employeeId: 'emp-eula', userText: '恢复失败回合' })
+  orch2.enqueueTurn({ roomId: 'room-neon', employeeId: 'emp-eula', userText: '恢复失败回合' })
   await waitIdle(orch2)
   snap = await h.store.snapshot()
   assert.equal(h.fake.behaviors.length, 1)
   assert.equal(h.fake.created, createdBefore, 'scope failure on resume must not fall back to a fresh session')
   assert.equal(orch2.handles.size, 0)
   assert.match(snap.state.runtimeFaults['emp-eula'].reason, /技能隔离初始化失败|tools\.restrict/)
-  assert.equal(JSON.parse(readFileSync(join(h.dataDir, 'agent-bindings.json'), 'utf8')).bindings['room-bizfin:emp-eula'].sessionId, sid, 'binding unchanged after failed resume')
+  assert.equal(JSON.parse(readFileSync(join(h.dataDir, 'agent-bindings.json'), 'utf8')).bindings['room-neon:emp-eula'].sessionId, sid, 'binding unchanged after failed resume')
   // Registration failure is also fail-closed.
   h.fake.restrictError = null
   h.fake.registerError = new Error('模拟 register 失败')
   h.fake.behaviors.length = 0
   h.fake.behaviors.push('text:MUST_NOT_RUN_REGISTER')
-  orch2.enqueueTurn({ roomId: 'room-bizfin', employeeId: 'emp-eula', userText: '工具注册失败' })
+  orch2.enqueueTurn({ roomId: 'room-neon', employeeId: 'emp-eula', userText: '工具注册失败' })
   await waitIdle(orch2)
   assert.equal(h.fake.behaviors.length, 1)
   assert.equal(orch2.handles.size, 0)
@@ -986,7 +986,7 @@ test('R10 skill isolation / tools registration failure fails closed on new and r
   h.fake.registerError = null
   h.fake.behaviors.length = 0
   h.fake.behaviors.push('text:SCOPE_RESTORED')
-  orch2.enqueueTurn({ roomId: 'room-bizfin', employeeId: 'emp-eula', userText: '恢复后成功' })
+  orch2.enqueueTurn({ roomId: 'room-neon', employeeId: 'emp-eula', userText: '恢复后成功' })
   await waitIdle(orch2)
   snap = await h.store.snapshot()
   const reply = snap.state.messages.filter(m => m.type === 'assistant' && !m.demo).at(-1)
@@ -999,11 +999,11 @@ test('R12 parallel handoff replies cannot exceed the turn budget or wake the sam
   const orch = h.makeOrchestrator()
   const snap = await h.store.snapshot()
   const members = [{ employeeId: 'emp-eula', role: '前端' }, { employeeId: 'emp-silverwolf', role: '架构' }, { employeeId: 'emp-paimon', role: '内容' }]
-  await h.store.command('room.update', { roomId: 'room-bizfin', patch: { autoHandoff: true, handoffLimit: 3, members } })
+  await h.store.command('room.update', { roomId: 'room-neon', patch: { autoHandoff: true, handoffLimit: 3, members } })
   const eula = snap.state.employees.find(e => e.id === 'emp-eula')
   const paimon = snap.state.employees.find(e => e.id === 'emp-paimon')
   h.fake.behaviors.push('text:@银狼 请接手', 'text:@银狼 请接手', 'text:银狼接手完成')
-  await orch.handleUserMessage('room-bizfin', '@优菈 @派蒙 一起把任务交给银狼', { targets: [eula, paimon], messageId: 'human-r12' })
+  await orch.handleUserMessage('room-neon', '@优菈 @派蒙 一起把任务交给银狼', { targets: [eula, paimon], messageId: 'human-r12' })
   await waitIdle(orch, 5000)
   const finalSnap = await h.store.snapshot()
   const agents = [...h.fake.handles.values()].map(r => r.agent).filter(Boolean)
@@ -1024,7 +1024,7 @@ test('R14 non-completed turns are labelled incomplete, never clear faults or tri
   await h.store.command('agent.fault.set', { employeeId: 'emp-eula', reason: '旧故障保留' })
   const runOne = async (behavior, text) => {
     h.fake.behaviors.push(behavior)
-    orch.enqueueTurn({ roomId: 'room-bizfin', employeeId: 'emp-eula', userText: text })
+    orch.enqueueTurn({ roomId: 'room-neon', employeeId: 'emp-eula', userText: text })
     await waitIdle(orch, 4000)
     return await h.store.snapshot()
   }
@@ -1063,7 +1063,7 @@ test('R14 non-completed turns are labelled incomplete, never clear faults or tri
   assert.equal(h.fake.behaviors.length, 0)
   // A genuinely completed turn with final text clears the fault and may hand off.
   h.fake.behaviors.push('text:@派蒙 正常完成', 'text:派蒙接手完成')
-  orch.enqueueTurn({ roomId: 'room-bizfin', employeeId: 'emp-eula', userText: '正常完成回合' })
+  orch.enqueueTurn({ roomId: 'room-neon', employeeId: 'emp-eula', userText: '正常完成回合' })
   await waitIdle(orch, 4000)
   snap = await h.store.snapshot()
   assert.equal(snap.state.runtimeFaults['emp-eula'], undefined, 'completed turn clears fault')
@@ -1074,7 +1074,7 @@ test('R14 non-completed turns are labelled incomplete, never clear faults or tri
 test('R15 cancelling a pending question while its initial notice is still writing produces no unhandled rejection', async () => {
   const h = makeHarness()
   const orch = h.makeOrchestrator()
-  orch.enqueueTurn({ roomId: 'room-bizfin', employeeId: 'emp-eula', userText: '准备 R15' })
+  orch.enqueueTurn({ roomId: 'room-neon', employeeId: 'emp-eula', userText: '准备 R15' })
   await waitIdle(orch)
   const agent = h.fake.handles.values().next().value.agent
   const realCommand = h.store.command.bind(h.store)
@@ -1096,7 +1096,7 @@ test('R15 cancelling a pending question while its initial notice is still writin
     const claimed = assert.rejects(p, /已停止|已取消/)
     for (let i = 0; i < 200 && orch.pendingHitl.size === 0; i++) await new Promise(r => setTimeout(r, 5))
     assert.equal(orch.pendingHitl.size, 1)
-    orch.cancel('room-bizfin') // settle rejection while the initial system write is still behind the gate
+    orch.cancel('room-neon') // settle rejection while the initial system write is still behind the gate
     await new Promise(r => setTimeout(r, 20))
     releaseNotice()
     await claimed
@@ -1114,7 +1114,7 @@ test('R16 trace viewing is read-only: resume failure does not create/rebind; suc
   const h = makeHarness()
   const orch = h.makeOrchestrator()
   h.fake.behaviors.push('text:TRACE_RECORD_TEXT')
-  orch.enqueueTurn({ roomId: 'room-bizfin', employeeId: 'emp-eula', userText: '轨迹测试问题' })
+  orch.enqueueTurn({ roomId: 'room-neon', employeeId: 'emp-eula', userText: '轨迹测试问题' })
   await waitIdle(orch)
   const snap = await h.store.snapshot()
   const reply = snap.state.messages.filter(m => m.type === 'assistant' && !m.demo).at(-1)
@@ -1145,18 +1145,18 @@ test('R16 trace viewing is read-only: resume failure does not create/rebind; suc
 test('R17 cursor commits only after delivery; creation/followup failures can resend; fresh session does not inherit old cursor', async () => {
   const h = makeHarness()
   const orch = h.makeOrchestrator()
-  await h.store.command('message.system.add', { roomId: 'room-bizfin', content: 'DELIVERY_MARKER_BEFORE_FIRST_TURN', tone: 'info' })
+  await h.store.command('message.system.add', { roomId: 'room-neon', content: 'DELIVERY_MARKER_BEFORE_FIRST_TURN', tone: 'info' })
   h.fake.createFail = true
   h.fake.behaviors.push('text:FIRST_ATTEMPT_SHOULD_NOT_DELIVER')
-  orch.enqueueTurn({ roomId: 'room-bizfin', employeeId: 'emp-eula', userText: '首次投递' })
+  orch.enqueueTurn({ roomId: 'room-neon', employeeId: 'emp-eula', userText: '首次投递' })
   await waitIdle(orch)
   let snap = await h.store.snapshot()
   assert.equal(h.fake.behaviors.length, 1, 'behavior not consumed when create fails')
   let bindingFile = join(h.dataDir, 'agent-bindings.json')
-  assert.equal(readBindingsOf(h)['room-bizfin:emp-eula'], undefined, 'failed creation did not commit a binding/cursor')
+  assert.equal(readBindingsOf(h)['room-neon:emp-eula'], undefined, 'failed creation did not commit a binding/cursor')
   // Retry creation succeeds -> prompt must still include the marker that was never delivered.
   h.fake.createFail = false
-  orch.enqueueTurn({ roomId: 'room-bizfin', employeeId: 'emp-eula', userText: '重试投递' })
+  orch.enqueueTurn({ roomId: 'room-neon', employeeId: 'emp-eula', userText: '重试投递' })
   await waitIdle(orch)
   const firstSession = [...orch.handles.values()][0].sessionId
   const firstAgent = h.fake.handles.get(firstSession).agent
@@ -1164,35 +1164,35 @@ test('R17 cursor commits only after delivery; creation/followup failures can res
   snap = await h.store.snapshot()
   const firstReply = snap.state.messages.filter(m => m.type === 'assistant' && !m.demo).at(-1)
   assert.match(firstReply.content, /FIRST_ATTEMPT_SHOULD_NOT_DELIVER/)
-  let binding = JSON.parse(readFileSync(bindingFile, 'utf8')).bindings['room-bizfin:emp-eula']
+  let binding = JSON.parse(readFileSync(bindingFile, 'utf8')).bindings['room-neon:emp-eula']
   assert.ok(binding.cursorMessageId, 'cursor committed after delivery')
   const cursorAfterFirst = binding.cursorMessageId
   // A subsequent failed followup (same cached handle) must not advance the cursor.
-  await h.store.command('message.system.add', { roomId: 'room-bizfin', content: 'MARKER_BEFORE_FOLLOWUP_FAIL', tone: 'info' })
+  await h.store.command('message.system.add', { roomId: 'room-neon', content: 'MARKER_BEFORE_FOLLOWUP_FAIL', tone: 'info' })
   h.fake.followupFail = true
-  orch.enqueueTurn({ roomId: 'room-bizfin', employeeId: 'emp-eula', userText: '发送失败的一轮' })
+  orch.enqueueTurn({ roomId: 'room-neon', employeeId: 'emp-eula', userText: '发送失败的一轮' })
   await waitIdle(orch)
-  binding = JSON.parse(readFileSync(bindingFile, 'utf8')).bindings['room-bizfin:emp-eula']
+  binding = JSON.parse(readFileSync(bindingFile, 'utf8')).bindings['room-neon:emp-eula']
   assert.equal(binding.cursorMessageId, cursorAfterFirst, 'followup throw must not commit a new cursor')
   h.fake.followupFail = false
   h.fake.behaviors.push('text:FOLLOWUP_RETRY_OK')
-  orch.enqueueTurn({ roomId: 'room-bizfin', employeeId: 'emp-eula', userText: '重发成功' })
+  orch.enqueueTurn({ roomId: 'room-neon', employeeId: 'emp-eula', userText: '重发成功' })
   await waitIdle(orch)
   assert.match(promptTextOf(firstAgent), /MARKER_BEFORE_FOLLOWUP_FAIL/)
   // Resume fails -> fresh session must not inherit old cursor and must see full room delta.
-  await h.store.command('message.system.add', { roomId: 'room-bizfin', content: 'MARKER_FOR_FRESH_SESSION', tone: 'info' })
+  await h.store.command('message.system.add', { roomId: 'room-neon', content: 'MARKER_FOR_FRESH_SESSION', tone: 'info' })
   h.fake.resumeFail = true
   const orch2 = h.makeOrchestrator()
   h.fake.behaviors.push('text:FRESH_AFTER_RESUME_FAIL')
   const createdBefore = h.fake.created
-  orch2.enqueueTurn({ roomId: 'room-bizfin', employeeId: 'emp-eula', userText: '新会话重试' })
+  orch2.enqueueTurn({ roomId: 'room-neon', employeeId: 'emp-eula', userText: '新会话重试' })
   await waitIdle(orch2)
   assert.equal(h.fake.created, createdBefore + 1)
   const newSid = [...orch2.handles.values()][0].sessionId
   assert.notEqual(newSid, firstSession)
   const newAgent = h.fake.handles.get(newSid).agent
   assert.match(promptTextOf(newAgent), /MARKER_FOR_FRESH_SESSION/, 'fresh session after failed resume gets full room delta, not old cursor')
-  binding = JSON.parse(readFileSync(bindingFile, 'utf8')).bindings['room-bizfin:emp-eula']
+  binding = JSON.parse(readFileSync(bindingFile, 'utf8')).bindings['room-neon:emp-eula']
   assert.equal(binding.sessionId, newSid)
   assert.ok(binding.cursorMessageId && binding.cursorMessageId !== cursorAfterFirst)
 })
