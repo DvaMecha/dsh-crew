@@ -126,49 +126,7 @@ UI 交互回归（开发时使用，工具在 `.dev/test-tools`，不随插件�
 
 真实模型配置说明：E3/E4 测试实例 `.dev/e3-home`、profile `crew-e3`、端口 `12744`（`.dev/start-e3.ps1`）使用本机 DSH 已配置的模型供应商/凭据，用来跑真实员工；模型目录在页面加载时从 `/dsh-crew/api/models` 读取。普通开发实例若没有配置可用模型，员工会全部置灰（这是真实的模型可用性反馈，不会回退到假回复——只有旧 E2 Host 才回退脚本演示）。
 
-## 目录
 
-```text
-lib/                    构建产物：Host 模块（index/domain/store/seed/catalog/project*/workspaces/demo-workspaces/skills/memory/handoff/context/hitl/employee-format/crew-agents）+ DSH Client 模块 client.js
-src/host/               Host 源码：领域命令、JSON 持久化、种子、模型目录、HTTP 路由
-  project-format.js     YAML 子集/frontmatter 解析、默认 README、SUMMARY 生成
-  project.js            ProjectKnowledge：安全路径解析、读写、结构化操作、规则校验
-  workspaces.js / demo-workspaces.js  隔离演示工作区根与 fixtures 复制（不覆盖已有文件）
-  skills.js             内置演示技能包正文（E3 专属按员工分配；由 crew_skill 加载）
-  memory.js             E5 员工长期记忆：字符计数/容量校验、每员工一份 Markdown 记忆文件、状态镜像与清理
-  handoff.js            E6 自动接棒常量、轮数/深度上限、AI 回复 @提及解析（忽略引用块与 @all）
-  context.js            E6 房间增量格式化与确定性上下文压缩（摘要 + 最近消息保留预算）
-hitl.js               E6.5 人工响应等待/超时助手、问题回答规范化（过滤选项/补充文字）
-employee-format.js    E7 员工包 v2 构建/兼容解析/RS 适配/预览（Host 与 CLI 共用的纯函数）
-  crew-agents.js        E3/E4 编排：DSH Agent 创建/恢复、人设/技能/工具作用域、实时模型目录、队列/取消、上下文增量、Crew 工具、DSH 会话轨迹
-  index.js              可选注入 webServer 注册 /dsh-crew/api/*（state/models/command/projects/project/project/file/session-trace）
-src/client/             客户端源码（React.createElement，无 JSX/打包依赖）
-  api.js                Client ↔ Host API 适配（/state、/models、/command、/session-trace 等，带超时与错误处理）
-  styles.js             仅使用 --dsw-alias-* 主题 token 的组件内样式
-  core.js               演示数据、模型目录、纯函数、图标、弹窗等公共组件
-  rooms.js              群聊：房间列表、聊天区（真实状态/停止/DSH 会话链接）、任务板、成员、设置、新建群聊/任务卡弹窗、DSH 会话轨迹弹窗
-  people.js             员工库与编辑抽屉
-  projects.js           项目与 .project/ 只读预览
-  projects-host.js      E2 Projects 视图：真实 .project 读写、初始化、结构化操作弹窗
-  usage.js              E6 用量统计视图（总览 + 按员工 / 按群聊）
-  index.js              App 状态与动作（实时模式轮询、取消、轨迹弹窗、live catalog 启动注入）、第一层错误边界、DSH slots 注册
-fixtures/avatars/       2 位演示员工（优菈、宵宫）的压缩头像文件
-fixtures/rs-legacy-sample/  RS 员工导入功能的合成夹具（无真实数据）
-
-fixtures/rs-legacy-sample/ 合成 RS 旧员工夹具（无真实个人数据）
-assets/icon.svg         插件图标
-locale/                 中英文插件清单文案
-docs/PLAN.md            需求口径、决策与阶段任务列表
-docs/DETAIL.md          插件详情页文档
-docs/DEVELOPMENT.md     架构、API/数据/DSH 集成约定、测试地图、已知限制、代码审查清单
-docs/E7-IMPORT-EXPORT.md  E7 v2 包格式/RS 映射/CLI/安全不变量
-docs/E8-RUNBOOK.md      备份/恢复/升级/开发数据重置/项目接入与发布前检查
-scripts/dev-instance.ps1 隔离开发实例启动脚本
-scripts/import-rs.mjs    E7 RS 旧员工快照白名单读取/预览/转 bundle/导入 Host
-scripts/data-backup.mjs  E8 备份/校验/恢复/状态（带 SHA-256 清单的目录快照）
-scripts/reset-dev-data.mjs E8 仅限 .dev 的隔离数据一键重置（保留 profiles/凭据/备份）
-tests/                  结构检查 + Host 领域/存储 + E2 项目知识/安全/结构化操作 + E3/E4 编排测试 + E5 记忆容量/文件/隔离/迁移测试 + E6 自动接棒/压缩/用量测试 + E6.5 HITL/权限/超时测试 + E7 导入导出/RS 适配/CLI 安全测试 + 审查修复/复核回归 review-batch1..5 与 E8 备份/重置/项目接入测试（node --test，102 项）
-```
 
 ## 数据与隐私
 
