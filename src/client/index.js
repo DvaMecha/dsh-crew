@@ -12,7 +12,6 @@ function App({ mode = 'demo', initialState = null, initialRev = 0, capabilities 
   const [pendingRequests, setPendingRequests] = useState(() => Array.isArray(initialPendingRequests) ? initialPendingRequests : []);
   CREW_RUNTIME_FAULTS = (state && state.runtimeFaults) || {};
   const [toasts, setToasts] = useState([]);
-  const [resetOpen, setResetOpen] = useState(false);
   const [traceModal, setTraceModal] = useState({ open: false, sessionId: '', trace: null, loading: false, error: '' });
   const [projectFocus, setProjectFocus] = useState({ path: '', seq: 0 });
   const [composeRequest, setComposeRequest] = useState(null);
@@ -735,10 +734,18 @@ function App({ mode = 'demo', initialState = null, initialRev = 0, capabilities 
       return false;
     }
     const now = Date.now();
-    if (isNew) {
-      const { expectedMemoryUpdatedAt, expectedMemoryVersion, ...rest } = draft;
-      const newId = uid('emp');
-      const emp = { ...rest, id: newId, handle: '', memoryUpdatedAt: now, memoryVersion: 0, createdAt: now, updatedAt: now, color: draft.color || EMP_COLORS[state.employees.length % EMP_COLORS.length] };
+     if (isNew) {
+       const { expectedMemoryUpdatedAt, expectedMemoryVersion, ...rest } = draft;
+       const newId = String(draft.id || '').trim();
+       if (!/^[A-Za-z][A-Za-z0-9]*$/.test(newId)) {
+         notify('员工 ID 必须以英文字母开头，且只能包含英文字母或数字', 'error');
+         return false;
+       }
+       if (state.employees.some(e => e.id === newId)) {
+         notify('员工 ID 已存在，请换一个 ID', 'error');
+         return false;
+       }
+       const emp = { ...rest, id: newId, handle: '', memoryUpdatedAt: now, memoryVersion: 0, createdAt: now, updatedAt: now, color: draft.color || EMP_COLORS[state.employees.length % EMP_COLORS.length] };
       setState(prev => ({ ...prev, employees: [...prev.employees, emp] }));
       notify(`已创建员工「${label}」`, 'success');
       return { ok: true, id: newId, employee: emp };
@@ -876,23 +883,6 @@ function App({ mode = 'demo', initialState = null, initialRev = 0, capabilities 
     }
   };
 
-  const resetDemo = () => {
-    if (isHost) {
-      hostCommand('state.reset', {})
-        .then(res => {
-          applyHostResult(res);
-          setResetOpen(false);
-          notify('已重置为演示数据（Host 存储）', 'success');
-        })
-        .catch(e => notify((e && e.message) || '重置失败', 'error'));
-      return;
-    }
-    try { window.localStorage.removeItem(STORAGE_KEY); } catch (e) { /* ignore */ }
-    setState(createSeedState());
-    setResetOpen(false);
-    notify('已重置为演示数据', 'success');
-  };
-
   const cancelRoom = roomId => {
     if (!realAgents) return;
     hostCommand('agent.cancel', { roomId })
@@ -946,8 +936,6 @@ function App({ mode = 'demo', initialState = null, initialRev = 0, capabilities 
           : isHost && scriptedReplies ? 'Host 持久化 · 脚本演示'
           : isHost ? 'Host · 执行方式未知' : 'UI 演示 · 本地数据',
           ),
-          h('button', { type: 'button', className: 'crew-btn crew-btn-sm crew-btn-ghost', onClick: () => setResetOpen(true), title: '清空演示数据并恢复到初始状态' },
-            h(Icon, { name: 'rotate', size: 13 }), '重置演示数据'),
         ),
       ),
   initialWarning ? h('div', { className: 'crew-recovery-banner', role: 'status' },
@@ -994,16 +982,6 @@ function App({ mode = 'demo', initialState = null, initialRev = 0, capabilities 
         h('span', { className: 'crew-toast-dot' }), h('span', null, t.message),
       )),
     ),
-    resetOpen ? h(Modal, {
-      title: '重置演示数据？', subtitle: '会恢复到初始的 4 位员工、2 个群聊和示例任务卡。',
-      onClose: () => setResetOpen(false), width: 440,
-      footer: h(React.Fragment, null,
-        h('button', { type: 'button', className: 'crew-btn', onClick: () => setResetOpen(false) }, '取消'),
-        h('button', { type: 'button', className: 'crew-btn crew-btn-danger', onClick: resetDemo }, '确认重置'),
-      ),
-    }, h('div', { className: 'crew-confirm-text' }, isHost
-      ? '你在 Host 持久化模式里做过的修改（新建的员工、群聊、任务卡、消息）都会被清空，并恢复为初始演示数据。只影响这个隔离开发实例的 DSH_HOME/dsh-crew/state.json，不会影响日常 DSH、真实项目目录或任何模型账号。'
-      : '你在演示模式里做过的修改（新建的员工、群聊、任务卡、消息）都会被清空，只影响当前浏览器里的演示数据，不会影响 DSH 的任何会话或真实项目。')) : null,
     traceModal.open ? h(TraceModal, {
       sessionId: traceModal.sessionId, trace: traceModal.trace, loading: traceModal.loading, error: traceModal.error,
       onClose: () => setTraceModal({ open: false, sessionId: '', trace: null, loading: false, error: '' }),

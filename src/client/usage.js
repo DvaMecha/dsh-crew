@@ -53,7 +53,7 @@ function UsageView({ state }) {
     h('div', { className: 'crew-view-head' },
       h('div', null,
         h('div', { className: 'crew-view-title' }, '用量统计'),
-        h('div', { className: 'crew-view-sub' }, '真实 DSH 员工会话上报的 token 用量与耗时汇总，随 Host 持久化（重置演示数据会清零）。Token 由模型供应商返回，用于观察成本；这里不展示或保存任何密钥。'),
+        h('div', { className: 'crew-view-sub' }, '真实 DSH 员工会话上报的 token 用量与耗时汇总，随 Host 持久化。Token 由模型供应商返回，用于观察成本；这里不展示或保存任何密钥。'),
       ),
     ),
     h('div', { style: { padding: '0 22px 22px', overflow: 'auto', display: 'flex', flexDirection: 'column', gap: 12 } },

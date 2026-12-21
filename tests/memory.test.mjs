@@ -46,7 +46,7 @@ test('domain rejects over-capacity memory and invalid capacity without truncatin
   // employee.save accepts memory string + capacity; legacy array still normalizes.
   const saved = applyCommand(state, 'employee.save', {
     isNew: true,
-    draft: { name: '记忆测试员', memory: '  a\r\nb  ', memoryCapacity: 500, model: { provider: 'deepseek-account', model: 'deepseek-flash' } },
+    draft: { id: 'memoryTester', name: '记忆测试员', memory: '  a\r\nb  ', memoryCapacity: 500, model: { provider: 'deepseek-account', model: 'deepseek-flash' } },
   })
   const created = state.employees.find(e => e.id === saved.result.id)
   assert.equal(created.memory, 'a\nb')
@@ -58,7 +58,7 @@ test('domain rejects over-capacity memory and invalid capacity without truncatin
   assert.equal(imp.memoryCapacity, 4000)
   // Over-capacity employee.save is rejected, not truncated.
   assert.throws(
-    () => applyCommand(state, 'employee.save', { isNew: true, draft: { name: '超限员工', memory: 'x'.repeat(401), memoryCapacity: 400 } }),
+    () => applyCommand(state, 'employee.save', { isNew: true, draft: { id: 'tooLongMemory', name: '超限员工', memory: 'x'.repeat(401), memoryCapacity: 400 } }),
     err => err.code === 'memory_capacity_exceeded',
   )
   assert.ok(!state.employees.some(e => e.name === '超限员工'))

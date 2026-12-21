@@ -149,8 +149,8 @@ function EmployeeEditor({ employee, employees, notify, onClose, onSave, onDelete
         memoryCapacity: memoryCapacityOf(employee),
       };
     }
-    return {
-      id: null, name: '', title: '', color: EMP_COLORS[employees.length % EMP_COLORS.length],
+     return {
+       id: '', name: '', title: '', color: EMP_COLORS[employees.length % EMP_COLORS.length],
       avatar: '', soul: '',
       model: (() => {
         const g = Array.isArray(MODEL_CATALOG) ? MODEL_CATALOG[0] : null;
@@ -210,8 +210,14 @@ function EmployeeEditor({ employee, employees, notify, onClose, onSave, onDelete
     }
     e.target.value = '';
   };
-  const submit = async () => {
-    if (!draft.name.trim()) { setError('请填写员工姓名'); return; }
+   const submit = async () => {
+     if (!draft.name.trim()) { setError('请填写员工姓名'); return; }
+     if (isNew && !/^[A-Za-z][A-Za-z0-9]*$/.test(String(draft.id || '').trim())) {
+       setError('员工 ID 必须以英文字母开头，且只能包含英文字母或数字'); return;
+     }
+     if (isNew && employees.some(e => e.id === String(draft.id || '').trim())) {
+       setError('员工 ID 已存在，请换一个 ID'); return;
+     }
     if (saving) return;
     const memory = memoryText.replace(/\r\n/g, '\n').replace(/\r/g, '\n').trim();
     const capacity = Number(draft.memoryCapacity);
@@ -224,8 +230,9 @@ function EmployeeEditor({ employee, employees, notify, onClose, onSave, onDelete
       setError(`记忆内容超出容量：已用 ${used} 字符 / 容量 ${capacity} 字符，超出 ${used - capacity} 字符。请精简内容或提高容量后再保存。`);
       return;
     }
-    const clean = {
-      ...draft,
+     const clean = {
+       ...draft,
+       id: String(draft.id || '').trim(),
       name: draft.name.trim(),
       title: draft.title.trim() || '团队成员',
       soul: draft.soul.trim(),
@@ -339,8 +346,17 @@ function EmployeeEditor({ employee, employees, notify, onClose, onSave, onDelete
         h('div', { className: 'crew-helper' }, ok ? `模型可用 · ${st.providerName} / ${st.modelName}` : `已置灰：${st.reason}`),
       ),
     ),
-    h('div', { className: 'crew-form-grid' },
-      h('div', { className: 'crew-field' },
+     h('div', { className: 'crew-form-grid' },
+       h('div', { className: 'crew-field' },
+         h('label', { className: 'crew-field-label' }, '员工 ID', h('small', null, isNew ? '必填 · 英文字母开头，仅英文或数字' : '创建后不可修改')),
+         h('input', {
+           className: 'crew-input', value: draft.id || '', readOnly: !isNew,
+           placeholder: '例如：eula01',
+           onChange: e => { if (isNew) { set('id', e.target.value); if (error) setError(''); } },
+           style: error && isNew ? { borderColor: 'var(--dsw-alias-state-error-primary)' } : undefined,
+         }),
+       ),
+       h('div', { className: 'crew-field' },
         h('label', { className: 'crew-field-label' }, '姓名', h('small', null, '必填')),
         h('input', { className: 'crew-input', value: draft.name, placeholder: '例如：优菈', onChange: e => { set('name', e.target.value); if (error) setError(''); }, style: error ? { borderColor: 'var(--dsw-alias-state-error-primary)' } : undefined }),
         error ? h('div', { className: 'crew-helper', style: { color: 'var(--dsw-alias-state-error-primary)' } }, error) : null,

@@ -122,10 +122,9 @@ test('display metadata, locales, icon and demo avatars are present and valid', (
     assert.ok(locale.meta.description.length > 10)
     assert.equal(locale.meta.detail, 'docs/DETAIL.md')
   }
-  const icon = readFileSync(join(root, 'assets', 'icon.svg'), 'utf8')
-  assert.match(icon, /^<svg[^>]*xmlns="http:\/\/www\.w3\.org\/2000\/svg"/)
-  assert.match(icon, /<\/svg>\s*$/)
-  assert.ok(statSync(join(root, 'assets', 'icon.svg')).size < 256 * 1024)
+  const logo = readFileSync(join(root, 'assets', 'logo.png'))
+  assert.equal(logo.subarray(0, 8).toString('hex'), '89504e470d0a1a0a')
+  assert.ok(statSync(join(root, 'assets', 'logo.png')).size < 256 * 1024)
   const avatars = readdirSync(join(root, 'fixtures', 'avatars'))
   for (const id of ['eula', 'yoimiya']) {
     assert.ok(avatars.includes(`${id}.jpg`), `missing avatar fixture ${id}.jpg`)

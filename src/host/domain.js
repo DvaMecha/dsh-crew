@@ -20,6 +20,7 @@ export const EMP_COLORS = ['#3b82f6', '#8b5cf6', '#ec4899', '#10b981', '#f59e0b'
 export const TASK_STATUSES = { todo: '待办', doing: '进行中', blocked: '阻塞', done: '已完成' }
 export const PRIORITIES = { high: '高', medium: '中', low: '低' }
 export const DISPLAY_MODES = { concise: '简洁', standard: '标准', detailed: '详细' }
+const EMPLOYEE_ID_RE = /^[A-Za-z][A-Za-z0-9]*$/
 
 function newId(prefix) {
   return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
@@ -484,12 +485,15 @@ function taskDelete(state, payload) {
 }
 
 function employeeFields(draft, now) {
+  const id = String(draft.id || '').trim()
+  if (!EMPLOYEE_ID_RE.test(id)) throw new CrewError('employee_id_invalid', '员工 ID 必须以英文字母开头，且只能包含英文字母或数字')
   const name = String(draft.name || '').trim()
   if (!name) throw new CrewError('employee_name_required', '请填写员工姓名')
   const memory = normalizeMemoryText(draft.memory)
   const memoryCapacity = cleanMemoryCapacity(draft.memoryCapacity)
   validateMemoryFits(memory, memoryCapacity)
   return {
+    id,
     name,
     title: String(draft.title || '').trim() || '团队成员',
     color: String(draft.color || '#3b82f6'),
@@ -608,7 +612,8 @@ function employeeSave(state, payload) {
   const now = Date.now()
   if (payload.isNew) {
     const fields = employeeFields(draft, now)
-    const emp = { ...fields, id: nextId(state, 'emp'), handle: '', createdAt: now, updatedAt: now }
+    if (state.employees.some(e => e.id === fields.id)) throw new CrewError('employee_id_duplicate', '员工 ID 已存在，请换一个 ID')
+    const emp = { ...fields, handle: '', createdAt: now, updatedAt: now }
     state.employees.push(emp)
     return { id: emp.id, isNew: true }
   }

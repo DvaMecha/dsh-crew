@@ -99,8 +99,9 @@ test('commands: status lifecycle and reply; room/task system events', () => {
 
 test('commands: employee save/delete, room creation and library import rules', () => {
   const s = fresh()
-  const saved = run(s, 'employee.save', { isNew: true, draft: { name: '测试员', title: 'QA', soul: '人设', skills: ['research'], memory: [{ text: '记住这条' }], model: { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'low' } } })
+  const saved = run(s, 'employee.save', { isNew: true, draft: { id: 'testUser01', name: '测试员', title: 'QA', soul: '人设', skills: ['research'], memory: [{ text: '记住这条' }], model: { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'low' } } })
   const newId = saved.result.id
+  assert.equal(newId, 'testUser01')
   assert.equal(s.employees.length, 6)
   assert.equal(s.employees.find(e => e.id === newId).memory, '记住这条')
   assert.equal(s.employees.find(e => e.id === newId).memoryCapacity, 4000)
@@ -109,6 +110,8 @@ test('commands: employee save/delete, room creation and library import rules', (
   assert.equal(s.employees.find(e => e.id === newId).memory, '')
   assert.equal(s.employees.find(e => e.id === newId).memoryCapacity, 8000)
   assert.equal(s.employees.find(e => e.id === newId).handle, '')
+  assert.throws(() => run(s, 'employee.save', { isNew: true, draft: { id: 'bad-id', name: '非法 ID' } }), err => err.code === 'employee_id_invalid')
+  assert.throws(() => run(s, 'employee.save', { isNew: true, draft: { id: 'testUser01', name: '重复 ID' } }), err => err.code === 'employee_id_duplicate')
 
   const room = run(s, 'room.create', { draft: { name: '新群', topic: '主题', rules: '规则', displayMode: 'concise', workspacePath: 'D:\\w', projectId: 'p', members: [{ employeeId: newId, role: '负责测试' }] } })
   assert.equal(s.activeRoomId, room.result.roomId)
@@ -151,7 +154,7 @@ test('store persists atomically, keeps transient status in memory only, and rehy
   assert.equal(st.state.messages.filter(m => m.type === 'status').length, 1)
   assert.equal(JSON.parse(readFileSync(file, 'utf8')).messages.filter(m => m.type === 'status').length, 0)
   await store.command('message.reply', { roomId: 'room-general', statusId: st.result.id, senderId: 'emp-eula', content: '回复', demo: true })
-  await store.command('employee.save', { isNew: true, draft: { name: '持久化员工', model: { provider: 'deepseek-account', model: 'deepseek-flash' }, skills: [], memory: [] } })
+  await store.command('employee.save', { isNew: true, draft: { id: 'persistentUser', name: '持久化员工', model: { provider: 'deepseek-account', model: 'deepseek-flash' }, skills: [], memory: [] } })
   await store.command('task.save', { roomId: 'room-general', taskId: null, draft: { title: '持久化任务', status: 'todo', priority: 'medium', assignee: '' } })
 
   const reloaded = new CrewStore({ file, createSeed: createSeedState })
@@ -180,7 +183,7 @@ test('store serializes concurrent commands without losing writes', async () => {
 test('store backs up corrupt state and reseeds; state.reset restores the seed', async () => {
   const { file, store } = tempStore()
   await store.snapshot()
-  await store.command('employee.save', { isNew: true, draft: { name: '会被重置', model: { provider: 'yitian', model: 'glm-5.2' }, skills: [], memory: [] } })
+  await store.command('employee.save', { isNew: true, draft: { id: 'resetUser', name: '会被重置', model: { provider: 'yitian', model: 'glm-5.2' }, skills: [], memory: [] } })
   await store.command('state.reset', {})
  let disk = JSON.parse(readFileSync(file, 'utf8'))
   assert.equal(disk.employees.length, 5)

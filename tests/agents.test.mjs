@@ -506,8 +506,8 @@ test('E6 auto handoff respects room switch, turn limit, depth limit, quotes and 
   h = makeHarness()
   orch = h.makeOrchestrator()
   const extraIds = []
-  for (const name of ['甲', '乙', '丙']) {
-    const out = await h.store.command('employee.save', { isNew: true, draft: { name, title: '跨职能', soul: '测试员工', model: { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'low' }, skills: [], memory: '', memoryCapacity: 4000 } })
+  for (const [index, name] of ['甲', '乙', '丙'].entries()) {
+    const out = await h.store.command('employee.save', { isNew: true, draft: { id: `crossRole${index + 1}`, name, title: '跨职能', soul: '测试员工', model: { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'low' }, skills: [], memory: '', memoryCapacity: 4000 } })
     extraIds.push(out.result.id)
   }
   const current = await h.store.snapshot()
