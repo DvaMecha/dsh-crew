@@ -3,7 +3,7 @@ const { useState, useEffect, useRef, useMemo, useCallback } = React;
 const h = React.createElement;
 
 const STORAGE_KEY = 'dsh-crew.demo.v1';
-const APP_VERSION = '1.1.0';
+const APP_VERSION = '1.1.1';
 const AVATARS = (typeof DEMO_AVATARS !== 'undefined') ? DEMO_AVATARS : {};
 // Populated from Host state.runtimeFaults while App renders; runtime model
 // failures gray an employee just like a missing catalog entry.

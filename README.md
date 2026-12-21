@@ -6,7 +6,7 @@
 
 <p align="center"><strong>给 DeepSeek Harness 装上一家「一人公司」</strong></p>
 <p align="center">数字员工 · 群聊协作 · 项目知识 · 长期记忆</p>
-<p align="center"><sub>版本 1.1.0 · DeepSeek Harness 插件 · MIT</sub></p>
+<p align="center"><sub>版本 1.1.1 · DeepSeek Harness 插件 · MIT</sub></p>
 
 ---
 

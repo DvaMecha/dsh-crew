@@ -76,7 +76,7 @@ export function exportEmployeeObject(emp, { now = Date.now() } = {}) {
   return out
 }
 
-export function buildEmployeePackage(emp, { exportedAt = new Date().toISOString(), appVersion = '1.1.0' } = {}) {
+export function buildEmployeePackage(emp, { exportedAt = new Date().toISOString(), appVersion = '1.1.1' } = {}) {
   return {
     format: EMPLOYEE_FORMAT_V2,
     schemaVersion: 2,
@@ -87,7 +87,7 @@ export function buildEmployeePackage(emp, { exportedAt = new Date().toISOString(
   }
 }
 
-export function buildLibraryPackage(employees, { exportedAt = new Date().toISOString(), appVersion = '1.1.0' } = {}) {
+export function buildLibraryPackage(employees, { exportedAt = new Date().toISOString(), appVersion = '1.1.1' } = {}) {
   return {
     format: LIBRARY_FORMAT_V2,
     schemaVersion: 2,
