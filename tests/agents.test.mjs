@@ -35,7 +35,26 @@ function makeHarness() {
     behaviors: [], created: 0, resumed: 0, handles: new Map(), createdOptions: [], resumedOptions: [], lastAgentCtx: null,
     logs: new Map(), approvalEnabled: false, approvalOutcome: 'allowed-once', approvalRequests: [], permissionSets: [], userQuestionRequests: [],
     permissionSetError: null, restrictError: null, registerError: null, resumeFail: false, createFail: false,
-    followupFail: false, readEventsFail: false, attachCalls: [],
+    followupFail: false, readEventsFail: false, attachCalls: [], skillLookups: [],
+  }
+  const fakeDshSkills = [
+    { name: 'vue-optimization', description: 'Vue 页面性能分析与优化', whenToUse: 'Vue 首屏卡顿或渲染过慢时', source: 'user-dsh', provider: 'filesystem', invocation: { modelInvocable: true, userInvocable: false }, content: '# vue-optimization\n\n先测量再优化，检查响应式依赖与组件渲染范围。' },
+    { name: 'dsh-research-guide', description: '研究与资料检索方法', whenToUse: '需要做资料研究时', source: 'bundled', provider: 'bundled', invocation: { modelInvocable: true, userInvocable: true }, content: '# dsh-research-guide\n\n先列问题，再找来源，区分事实与推断。' },
+    { name: 'user-only-skill', description: '仅用户可调用的技能', source: 'user-dsh', provider: 'filesystem', invocation: { modelInvocable: false, userInvocable: true }, content: '# user-only-skill\n\n仅用户命令可用。' },
+  ]
+  const fakeSkills = {
+    async snapshot(options = {}) {
+      fake.skillLookups.push({ ...options })
+      return { skills: fakeDshSkills.map(({ content, ...summary }) => summary), complete: true }
+    },
+    async list(options = {}) {
+      fake.skillLookups.push({ ...options })
+      return fakeDshSkills
+    },
+    async get(name, options = {}) {
+      fake.skillLookups.push({ ...options })
+      return fakeDshSkills.find(s => s.name === name)
+    },
   }
 
   function makeAgent(sessionId) {
@@ -142,6 +161,7 @@ function makeHarness() {
     get(name) {
       if (name === 'modelController') return { async catalog() { return CATALOG } }
       if (name === 'agents') return agents
+      if (name === 'skills') return fakeSkills
       if (name === 'approval') return { async request(req) { fake.approvalRequests.push(req); return fake.approvalOutcome } }
       if (name === 'permissionPresets') return {
         catalog() {
@@ -232,29 +252,40 @@ test('live catalog, model availability and runtime fault gray/retry recovery', a
 test('per-employee persona, skill scope and crew tools are composed into the agent scope', async () => {
   const h = makeHarness()
   const orch = h.makeOrchestrator()
+  await h.store.command('skill.save', { isNew: true, draft: { name: 'my-review', description: 'Crew 自定义评审方法', tags: ['评审'], body: '# My Review\n\n先看边界条件。' } })
   orch.enqueueTurn({ roomId: 'room-general', employeeId: 'emp-eula', userText: '检查作用域' })
   await waitIdle(orch)
   const rec = h.fake.lastAgentCtx
   assert.ok(rec, 'setup ran')
   assert.equal(rec.options.provider, 'deepseek-account')
   assert.equal(rec.options.model, 'deepseek-flash')
-  assert.deepEqual(rec.restricted, [{ deny: ['skill'] }], 'global skill tool denied for crew agents')
+  assert.deepEqual(rec.restricted, [], 'DSH native skill tool is available to crew agents')
   const names = rec.registered.map(t => t.name)
-  for (const tool of ['crew_skill', 'crew_memory_read', 'crew_memory_write', 'crew_list_project', 'crew_read_project', 'crew_create_issue', 'crew_append_decision', 'crew_update_project_status', 'crew_upsert_project_task', 'crew_task_create', 'crew_task_update', 'crew_task_list', 'crew_init_project']) {
+  for (const tool of ['crew_skill_search', 'crew_skill_load', 'crew_memory_read', 'crew_memory_write', 'crew_list_project', 'crew_read_project', 'crew_create_issue', 'crew_append_decision', 'crew_update_project_status', 'crew_upsert_project_task', 'crew_task_create', 'crew_task_update', 'crew_task_list', 'crew_init_project']) {
     assert.ok(names.includes(tool), `missing crew tool ${tool}`)
   }
   const identity = rec.sections.find(s => s.name === 'dsh-crew:identity')
   const skills = rec.sections.find(s => s.name === 'dsh-crew:skills')
   assert.ok(identity && identity.text.includes('优菈') && identity.text.includes('前端工程师'), 'persona injected')
-  assert.ok(skills && skills.text.includes('software-development') && skills.text.includes('research') && skills.text.includes('pmaster'))
-  assert.ok(!skills.text.includes('data-analysis'), 'unassigned skill is not advertised')
+  assert.ok(skills && skills.text.includes('Vue') && skills.text.includes('前端') && skills.text.includes('crew_skill_search'), 'skill tags and self-service guidance are injected')
   const memorySection = rec.sections.find(s => s.name === 'dsh-crew:memory')
   assert.ok(memorySection && memorySection.text.includes('长期记忆文件') && memorySection.text.includes('用户希望用中文沟通'), 'employee memory file is injected into the agent scope')
   assert.ok(!memorySection.text.includes('方案要先写清边界与验收'), 'other employees’ memory is not injected')
   // Direct tool scope checks.
-  const skillTool = rec.registered.find(t => t.name === 'crew_skill')
-  assert.match(await skillTool.execute({ name: 'software-development' }), /# 技能：software-development/)
-  await assert.rejects(() => skillTool.execute({ name: 'data-analysis' }), /未分配/)
+  const skillSearch = rec.registered.find(t => t.name === 'crew_skill_search')
+  const skillLoad = rec.registered.find(t => t.name === 'crew_skill_load')
+  const searched = await skillSearch.execute({ query: 'Vue' })
+  assert.match(searched, /vue-optimization/)
+  assert.match(searched, /技能标签：Vue、前端/)
+  assert.ok(!searched.includes('user-only-skill'), 'model-invocable=false skills are hidden from employees')
+  assert.ok(h.fake.skillLookups.some(o => o.scope === rec.agent && String(o.cwd).replace(/\\/g, '/').endsWith('/general-demo')), 'DSH skill lookup is scoped to the employee agent and workspace')
+  assert.match(await skillLoad.execute({ name: 'vue-optimization' }), /先测量再优化/)
+  await assert.rejects(() => skillLoad.execute({ name: 'user-only-skill' }), /仅允许用户调用/)
+  assert.match(await skillLoad.execute({ name: 'software-development' }), /# 技能：software-development@1.0.0/)
+  const customSearch = await skillSearch.execute({ query: '评审' })
+  assert.match(customSearch, /my-review/)
+  assert.match(customSearch, /Crew 自定义|自定义/)
+  assert.match(await skillLoad.execute({ name: 'my-review' }), /先看边界条件/)
   const createTask = rec.registered.find(t => t.name === 'crew_task_create')
   const result = await createTask.execute({ title: '作用域验证任务', assignee: '优菈', description: '来自真实员工工具' }, { agent: rec.agent })
   assert.match(result, /已创建任务卡/)
@@ -939,30 +970,30 @@ test('R08 re-review: legacy binding without workspaceKey is never silently adopt
   assert.match(reply2.content, /SECOND_TURN_RESUMED/)
 })
 
-test('R10 skill isolation / tools registration failure fails closed on new and resume paths without fallback', async () => {
+test('R10 Crew tools registration failure fails closed on new and resume paths without fallback', async () => {
   const h = makeHarness()
   const orch = h.makeOrchestrator()
-  h.fake.restrictError = new Error('模拟 restrict 失败')
+  h.fake.registerError = new Error('模拟 register 失败')
   h.fake.behaviors.push('text:MUST_NOT_RUN_SCOPE')
-  orch.enqueueTurn({ roomId: 'room-general', employeeId: 'emp-eula', userText: '技能隔离失败' })
+  orch.enqueueTurn({ roomId: 'room-general', employeeId: 'emp-eula', userText: '工具注册失败' })
   await waitIdle(orch)
   let snap = await h.store.snapshot()
   assert.equal(h.fake.behaviors.length, 1)
   assert.equal(orch.handles.size, 0)
   assert.equal([...h.fake.handles.values()].reduce((n, r) => n + followupCountOf(r.agent), 0), 0)
-  assert.match(snap.state.runtimeFaults['emp-eula'].reason, /技能隔离初始化失败|tools\.restrict/)
-  assert.ok(snap.state.messages.some(m => m.type === 'system' && m.content.includes('技能隔离初始化失败')))
+  assert.match(snap.state.runtimeFaults['emp-eula'].reason, /Crew 工具注册失败|tools\.register/)
+  assert.ok(snap.state.messages.some(m => m.type === 'system' && m.content.includes('Crew 工具注册失败')))
   assert.equal(readBindingsOf(h)['room-general:emp-eula'], undefined)
 
-  // First success establishes a binding; a fresh orchestrator resume with broken restrict must not fall back to create.
-  h.fake.restrictError = null
+  // First success establishes a binding; a fresh orchestrator resume with broken register must not fall back to create.
+  h.fake.registerError = null
   h.fake.behaviors.length = 0
   h.fake.behaviors.push('text:SCOPE_FIRST_OK')
   orch.enqueueTurn({ roomId: 'room-general', employeeId: 'emp-eula', userText: '正常第一轮' })
   await waitIdle(orch)
   const sid = [...orch.handles.values()][0].sessionId
   const orch2 = h.makeOrchestrator()
-  h.fake.restrictError = new Error('恢复路径 restrict 失败')
+  h.fake.registerError = new Error('恢复路径 register 失败')
   h.fake.behaviors.push('text:MUST_NOT_RUN_RESUME_SCOPE')
   const createdBefore = h.fake.created
   orch2.enqueueTurn({ roomId: 'room-general', employeeId: 'emp-eula', userText: '恢复失败回合' })
@@ -971,18 +1002,9 @@ test('R10 skill isolation / tools registration failure fails closed on new and r
   assert.equal(h.fake.behaviors.length, 1)
   assert.equal(h.fake.created, createdBefore, 'scope failure on resume must not fall back to a fresh session')
   assert.equal(orch2.handles.size, 0)
-  assert.match(snap.state.runtimeFaults['emp-eula'].reason, /技能隔离初始化失败|tools\.restrict/)
+  assert.match(snap.state.runtimeFaults['emp-eula'].reason, /Crew 工具注册失败|tools\.register/)
   assert.equal(JSON.parse(readFileSync(join(h.dataDir, 'agent-bindings.json'), 'utf8')).bindings['room-general:emp-eula'].sessionId, sid, 'binding unchanged after failed resume')
-  // Registration failure is also fail-closed.
-  h.fake.restrictError = null
-  h.fake.registerError = new Error('模拟 register 失败')
-  h.fake.behaviors.length = 0
-  h.fake.behaviors.push('text:MUST_NOT_RUN_REGISTER')
-  orch2.enqueueTurn({ roomId: 'room-general', employeeId: 'emp-eula', userText: '工具注册失败' })
-  await waitIdle(orch2)
-  assert.equal(h.fake.behaviors.length, 1)
-  assert.equal(orch2.handles.size, 0)
-  // Restore both -> resume succeeds on the original binding/session.
+  // Restore registration -> resume succeeds on the original binding/session.
   h.fake.registerError = null
   h.fake.behaviors.length = 0
   h.fake.behaviors.push('text:SCOPE_RESTORED')

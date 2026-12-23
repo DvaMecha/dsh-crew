@@ -167,3 +167,38 @@ async function hostGetSessionTrace(sessionId) {
     return { error: (e && e.message) || '无法读取该 DSH 会话' }
   }
 }
+
+// Skills: live DSH skill library + Crew built-in/custom packs.
+async function hostGetSkills(cwd = '') {
+  try {
+    const q = new URLSearchParams()
+    if (cwd) q.set('cwd', cwd)
+    const suffix = q.toString() ? `?${q.toString()}` : ''
+    const res = await fetchWithTimeout(`${CREW_API_BASE}/skills${suffix}`, {
+      method: 'GET', credentials: 'same-origin', cache: 'no-store',
+    }, 10000)
+    let data = null
+    try { data = await res.json() } catch { /* ignore */ }
+    if (data && data.ok === true) return data
+    return { ok: false, error: new Error((data && data.error && data.error.message) || `无法读取技能库（HTTP ${res.status}）`) }
+  } catch (e) {
+    return { ok: false, error: e }
+  }
+}
+
+async function hostGetSkillDetail(name, cwd = '', source = '') {
+  try {
+    const q = new URLSearchParams({ name })
+    if (cwd) q.set('cwd', cwd)
+    if (source) q.set('source', source)
+    const res = await fetchWithTimeout(`${CREW_API_BASE}/skill?${q.toString()}`, {
+      method: 'GET', credentials: 'same-origin', cache: 'no-store',
+    }, 12000)
+    let data = null
+    try { data = await res.json() } catch { /* ignore */ }
+    if (data && data.ok === true && data.skill) return data.skill
+    return { error: (data && data.error && data.error.message) || `无法读取技能详情（HTTP ${res.status}）` }
+  } catch (e) {
+    return { error: (e && e.message) || '无法读取技能详情' }
+  }
+}

@@ -1,10 +1,13 @@
 // ── Employee library view + editor drawer ──────────────────────────────────
 const EMP_COLORS = ['#3b82f6', '#8b5cf6', '#ec4899', '#10b981', '#f59e0b', '#06b6d4', '#ef4444'];
 
-function EmployeesView({ state, notify, onSaveEmployee, onDeleteEmployee, onExportEmployee, onExportAll, onImportText, liveCatalog = false, hostMode = false, onRefreshModels = null }) {
+function EmployeesView({ state, notify, onSaveEmployee, onDeleteEmployee, onExportEmployee, onExportAll, onImportText, onSaveCustomSkill, onDeleteCustomSkill, liveCatalog = false, hostMode = false, onRefreshModels = null }) {
   const { employees } = state;
   const [editing, setEditing] = useState(null); // { employee: object|null }
+  const [skillsOpen, setSkillsOpen] = useState(false);
   const fileRef = useRef(null);
+  const activeRoom = (state.rooms || []).find(r => r.id === state.activeRoomId) || (state.rooms || [])[0] || null;
+  const activeCwd = activeRoom ? String(activeRoom.workspacePath || '') : '';
   const available = employees.filter(modelAvailable).length;
   const unavailable = employees.length - available;
   const totalModels = MODEL_CATALOG.reduce((n, g) => n + (Array.isArray(g.models) ? g.models.length : 0), 0);
@@ -50,10 +53,12 @@ function EmployeesView({ state, notify, onSaveEmployee, onDeleteEmployee, onExpo
     h('div', { className: 'crew-view-head' },
       h('div', null,
         h('div', { className: 'crew-view-title' }, '员工库'),
-        h('div', { className: 'crew-view-sub' }, '整个员工库就是你的公司；群聊按任务临时拉人。员工自带人设、记忆、技能包和模型绑定——换项目时只带这些，不带项目知识。'),
+        h('div', { className: 'crew-view-sub' }, '整个员工库就是你的公司；群聊按任务临时拉人。给员工写下岗位和技能标签，他们会自己从 DSH 技能库中寻找并加载合适的技能。'),
       ),
     h('div', { className: 'crew-view-actions' },
       h('input', { ref: fileRef, type: 'file', accept: '.json,application/json', style: { display: 'none' }, onChange: onFile }),
+      h('button', { type: 'button', className: 'crew-btn', onClick: () => setSkillsOpen(true), title: '查看 DSH 技能库与 Crew 自定义技能包' },
+        h(Icon, { name: 'sparkle', size: 14 }), '技能库'),
       onRefreshModels ? h('button', { type: 'button', className: 'crew-btn', onClick: refreshModels, title: '重新读取 DSH 实时模型目录（登录 DeepSeek 账号后目录也会自动刷新）' },
         h(Icon, { name: 'rotate', size: 14 }), '刷新模型') : null,
         h('button', { type: 'button', className: 'crew-btn', onClick: () => { if (fileRef.current) fileRef.current.click(); }, title: '从员工数据包导入（.json；支持 Crew v1/v2 与 RS 旧员工包）' },
@@ -89,13 +94,10 @@ function EmployeesView({ state, notify, onSaveEmployee, onDeleteEmployee, onExpo
             ),
             h('div', { className: 'crew-emp-soul' }, soulPreview || '还没有写人设。'),
             h('div', { className: 'crew-emp-skills' },
-              (emp.skills || []).length === 0
-                ? h('span', { className: 'crew-helper' }, '未分配技能包')
-                : (emp.skills || []).slice(0, 4).map(id => {
-                  const sk = SKILL_CATALOG.find(s => s.id === id);
-                  return h(Chip, { key: id, outline: true, title: (sk && `${sk.desc} · v${skillVersionOf(id)}`) || id }, (sk && sk.name) || id);
-                }),
-              (emp.skills || []).length > 4 ? h(Chip, { outline: true }, `+${emp.skills.length - 4}`) : null,
+              cleanSkillTagsClient(emp.skillTags).length === 0
+                ? h('span', { className: 'crew-helper' }, '未设置技能标签')
+                : cleanSkillTagsClient(emp.skillTags).slice(0, 5).map(tag => h(Chip, { key: tag, outline: true, title: `技能标签：${tag}` }, tag)),
+              cleanSkillTagsClient(emp.skillTags).length > 5 ? h(Chip, { outline: true }, `+${cleanSkillTagsClient(emp.skillTags).length - 5}`) : null,
             ),
             h('div', { className: 'crew-emp-foot' },
               h('span', { className: 'crew-model-badge' + (ok ? '' : ' off'), title: ok ? `${st.providerName} / ${st.modelName}` : reason },
@@ -118,16 +120,21 @@ function EmployeesView({ state, notify, onSaveEmployee, onDeleteEmployee, onExpo
     editing ? h(EmployeeEditor, {
       key: editing.employee ? editing.employee.id : 'new-employee',
     employee: editing.employee, employees, notify,
-    onRefreshModels,
+      onRefreshModels,
+      onOpenSkills: () => setSkillsOpen(true),
       onClose: () => setEditing(null),
       onSave: (draft, isNew) => onSaveEmployee(draft, isNew),
       onDelete: id => { onDeleteEmployee(id); setEditing(null); },
       onExport: emp => onExportEmployee(emp),
     }) : null,
+    skillsOpen ? h(SkillLibraryModal, {
+      state, hostMode, notify: notify || (() => {}),
+      onSaveCustomSkill, onDeleteCustomSkill, onClose: () => setSkillsOpen(false), activeCwd,
+    }) : null,
   );
 }
 
-function EmployeeEditor({ employee, employees, notify, onClose, onSave, onDelete, onExport, onRefreshModels = null }) {
+function EmployeeEditor({ employee, employees, notify, onClose, onSave, onDelete, onExport, onRefreshModels = null, onOpenSkills = null }) {
   // R24 re-review: `persisted` is our local baseline of the last confirmed
   // server version. After creating a new employee while the user keeps typing,
   // later saves update that same id instead of creating duplicates; the dirty
@@ -144,7 +151,7 @@ function EmployeeEditor({ employee, employees, notify, onClose, onSave, onDelete
         avatar: employee.avatar || '',
         soul: employee.soul || '',
         model: { provider: employee.model && employee.model.provider, model: employee.model && employee.model.model, reasoningEffort: (employee.model && employee.model.reasoningEffort) || '' },
-        skills: (employee.skills || []).slice(),
+        skillTags: cleanSkillTagsClient(employee.skillTags),
         memory: memoryTextOf(employee),
         memoryCapacity: memoryCapacityOf(employee),
       };
@@ -157,7 +164,7 @@ function EmployeeEditor({ employee, employees, notify, onClose, onSave, onDelete
         const m = g && Array.isArray(g.models) ? g.models[0] : null;
         return { provider: g ? g.id : '', model: m ? m.id : '', reasoningEffort: 'medium' };
       })(),
-      skills: [], memory: '', memoryCapacity: DEFAULT_MEMORY_CAPACITY,
+      skillTags: [], memory: '', memoryCapacity: DEFAULT_MEMORY_CAPACITY,
     };
   });
   const [error, setError] = useState('');
@@ -191,7 +198,6 @@ function EmployeeEditor({ employee, employees, notify, onClose, onSave, onDelete
     const g = MODEL_CATALOG.find(x => x.id === providerId);
     setDraft(d => ({ ...d, model: { ...d.model, provider: providerId, model: g && g.models[0] ? g.models[0].id : d.model.model } }));
   };
-  const toggleSkill = id => setDraft(d => ({ ...d, skills: d.skills.includes(id) ? d.skills.filter(s => s !== id) : [...d.skills, id] }));
   const memoryText = String(draft.memory || '');
   const memoryUsed = memoryCharCount(memoryText);
   const memoryCapacity = Number(draft.memoryCapacity);
@@ -236,7 +242,7 @@ function EmployeeEditor({ employee, employees, notify, onClose, onSave, onDelete
       name: draft.name.trim(),
       title: draft.title.trim() || '团队成员',
       soul: draft.soul.trim(),
-      skills: draft.skills.slice(),
+      skillTags: cleanSkillTagsClient(draft.skillTags),
       memory,
       memoryCapacity: capacity,
     };
@@ -244,7 +250,7 @@ function EmployeeEditor({ employee, employees, notify, onClose, onSave, onDelete
       name: String(d.name || '').trim(), title: String(d.title || '').trim() || '团队成员', color: String(d.color || ''),
       avatar: String(d.avatar || ''), soul: String(d.soul || '').trim(),
       model: { provider: String(d.model && d.model.provider || ''), model: String(d.model && d.model.model || ''), reasoningEffort: String(d.model && d.model.reasoningEffort || '') },
-      skills: Array.isArray(d.skills) ? d.skills.slice() : [],
+      skillTags: cleanSkillTagsClient(d.skillTags),
       memory: String(d.memory || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').trim(),
       memoryCapacity: Number(d.memoryCapacity),
     });
@@ -268,8 +274,8 @@ function EmployeeEditor({ employee, employees, notify, onClose, onSave, onDelete
       if (String(om.provider || '') !== String(clean.model.provider || '') || String(om.model || '') !== String(clean.model.model || '') || String(om.reasoningEffort || '') !== String(clean.model.reasoningEffort || '')) {
         patch.model = clean.model;
       }
-      const oldSkills = (base.skills || []).slice();
-      if (oldSkills.length !== clean.skills.length || oldSkills.some((s, i) => s !== clean.skills[i])) patch.skills = clean.skills;
+      const oldTags = cleanSkillTagsClient(base.skillTags);
+      if (oldTags.length !== clean.skillTags.length || oldTags.some((t, i) => t !== clean.skillTags[i])) patch.skillTags = clean.skillTags;
       const oldMemory = memoryTextOf(base);
       const oldCapacity = memoryCapacityOf(base);
       if (clean.memory !== oldMemory) {
@@ -306,7 +312,7 @@ function EmployeeEditor({ employee, employees, notify, onClose, onSave, onDelete
 
   return h(Modal, {
     title: isNew ? '新建员工' : `编辑员工 · ${(persisted && persisted.name) || employee.name}`,
-    subtitle: '人设、记忆和技能包属于员工本人，会跟着他去任何项目；项目知识留在项目工作区。',
+    subtitle: '人设、记忆和技能标签属于员工本人，会跟着他去任何项目；项目知识留在项目工作区。',
     onClose: () => { if (!saving) onClose(); }, drawer: true,
     footer: h(React.Fragment, null,
     !isNew ? h('button', {
@@ -367,6 +373,14 @@ function EmployeeEditor({ employee, employees, notify, onClose, onSave, onDelete
       ),
     ),
     h('div', { className: 'crew-field' },
+      h('label', { className: 'crew-field-label', style: { display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' } },
+        '技能标签',
+        h('small', null, `最多 ${SKILL_TAG_MAX} 个 · 员工据此自主选技能`),
+        onOpenSkills ? h('button', { type: 'button', className: 'crew-btn crew-btn-sm crew-btn-ghost', onClick: onOpenSkills, title: '查看 DSH 技能库 / 管理自定义技能包（专业用户）' }, h(Icon, { name: 'sparkle', size: 12 }), '技能库 / 自定义技能包') : null,
+      ),
+      h(SkillTagInput, { value: draft.skillTags, onChange: tags => set('skillTags', tags) }),
+    ),
+    h('div', { className: 'crew-field' },
       h('label', { className: 'crew-field-label' }, '灵魂 · 人设与性格', h('small', null, '进入该员工 Agent 的专属 system prompt')),
       h('textarea', { className: 'crew-textarea', rows: 9, value: draft.soul, onChange: e => set('soul', e.target.value), placeholder: '他是谁、性格与说话方式、擅长什么、工作原则…' }),
       h('div', { className: 'crew-helper' }, '这份正文只属于该员工；不要把某个项目的业务细节写进人设。'),
@@ -395,19 +409,6 @@ function EmployeeEditor({ employee, employees, notify, onClose, onSave, onDelete
           h(Icon, { name: 'alert', size: 14 }),
           h('div', null, `模型不可用：${st.reason}。保存后该员工头像会置灰、不能被 @ 唤起；重新选择可用模型即可恢复。`),
         ),
-    ),
-    h('div', { className: 'crew-field' },
-      h('label', { className: 'crew-field-label' }, '技能包', h('small', null, `${draft.skills.length} 个已分配 · 只对这位员工生效`)),
-      h('div', { className: 'crew-skill-grid' },
-        SKILL_CATALOG.map(sk => {
-          const on = draft.skills.includes(sk.id);
-          return h('button', {
-            key: sk.id, type: 'button', className: 'crew-chip-toggle' + (on ? ' on' : ''), title: `${sk.desc} · v${skillVersionOf(sk.id)}`,
-            onClick: () => toggleSkill(sk.id),
-          }, on ? h(Icon, { name: 'check', size: 11, strokeWidth: 2.4 }) : null, sk.name);
-        }),
-      ),
-      h('div', { className: 'crew-helper' }, '技能包独立维护并带版本号，可按员工分配；未分配给该员工的技能不会出现在他的 Agent 作用域中，也无法加载。'),
     ),
     h('div', { className: 'crew-field' },
       h('label', { className: 'crew-field-label' }, '长期记忆文件', h('small', null, `${memoryUsed} / ${Number.isFinite(memoryCapacity) ? memoryCapacity : '?'} 字符 · 员工可自己用工具维护`)),
