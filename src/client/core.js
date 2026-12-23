@@ -213,6 +213,24 @@ function memoryCapacityOf(emp) {
   return Number.isInteger(n) && n >= MEMORY_MIN_CAPACITY && n <= MEMORY_MAX_CAPACITY ? n : DEFAULT_MEMORY_CAPACITY;
 }
 
+const SKILL_TAG_MAX = 10;
+function cleanSkillTagsClient(value) {
+  if (!Array.isArray(value)) return [];
+  const out = [];
+  const seen = new Set();
+  for (const raw of value) {
+    if (typeof raw !== 'string') continue;
+    const tag = raw.trim().replace(/^#+/, '').replace(/\s+/g, ' ').slice(0, 32);
+    if (!tag) continue;
+    const key = tag.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(tag);
+    if (out.length >= SKILL_TAG_MAX) break;
+  }
+  return out;
+}
+
 function skillVersionOf(id) {
   const s = SKILL_CATALOG.find(x => x.id === id);
   return (s && s.version) || '1.0.0';
@@ -240,6 +258,7 @@ function exportEmployeeObjectClient(emp) {
     avatar: safeAvatarClient(e.avatar || ''),
     soul: typeof e.soul === 'string' ? e.soul.trim() : '',
     skills: Array.isArray(e.skills) ? [...new Set(e.skills.filter(s => typeof s === 'string' && s.trim()))].slice(0, 40) : [],
+    skillTags: cleanSkillTagsClient(e.skillTags),
     model: { provider: String(e.model && e.model.provider || ''), model: String(e.model && e.model.model || ''), reasoningEffort: String(e.model && e.model.reasoningEffort || '') },
     memory: memoryTextOf(e),
     memoryCapacity: memoryCapacityOf(e),
@@ -257,7 +276,7 @@ function buildEmployeePackageClient(emp) {
   return {
     format: EMPLOYEE_FORMAT_V2, schemaVersion: 2, exportedAt: new Date().toISOString(),
     source: { app: 'dsh-crew', version: APP_VERSION },
-    note: 'Crew 员工数据包 v2：包含展示信息、人设、单份容量受限记忆、技能包与头像；不包含 API 密钥、会话日志、项目知识。',
+    note: 'Crew 员工数据包 v2：包含展示信息、人设、单份容量受限记忆、技能标签与头像；不包含 API 密钥、会话日志、项目知识。',
     employee: exportEmployeeObjectClient(emp),
   };
 }
@@ -266,7 +285,7 @@ function buildLibraryPackageClient(employees) {
   return {
     format: LIBRARY_FORMAT_V2, schemaVersion: 2, exportedAt: new Date().toISOString(),
     source: { app: 'dsh-crew', version: APP_VERSION },
-    note: 'Crew 员工库数据包 v2：仅包含员工配置、人设、记忆、技能包与头像；不包含 API 密钥、会话日志、项目知识。',
+    note: 'Crew 员工库数据包 v2：仅包含员工配置、人设、记忆、技能标签与头像；不包含 API 密钥、会话日志、项目知识。',
     employees: (Array.isArray(employees) ? employees : []).map(exportEmployeeObjectClient),
   };
 }
@@ -350,7 +369,7 @@ function normalizeClientImportPayload(parsed) {
         handle: slug, name: String(raw.displayName || raw.name || slug).trim().slice(0, 80) || slug,
         title: String(raw.title || raw.styleSummary || '旧员工（RS）').trim().slice(0, 80) || '旧员工（RS）',
         color: /^#[0-9a-fA-F]{3,8}$/.test(accent) ? accent : EMP_COLORS[index % EMP_COLORS.length],
-        avatar: av, soul: soulRaw.slice(0, 100000), skills: Array.isArray(raw.skills) ? raw.skills.filter(s => typeof s === 'string') : [],
+        avatar: av, soul: soulRaw.slice(0, 100000), skills: Array.isArray(raw.skills) ? raw.skills.filter(s => typeof s === 'string') : [], skillTags: cleanSkillTagsClient(raw.skillTags),
         model: { provider: '', model: '', reasoningEffort: '' }, memory, memoryCapacity: cap, memoryUpdatedAt: now,
         importedFrom: { kind: 'ravendell-studio', profile: slug, importedAt: now },
       });
@@ -364,6 +383,7 @@ function normalizeClientImportPayload(parsed) {
       if (has(raw, key) && raw[key] !== undefined && raw[key] !== null && typeof raw[key] !== type) { skipped.push(`${tag} ${name}: invalid_${key}_type`); return; }
     }
     if (has(raw, 'skills') && raw.skills !== undefined && raw.skills !== null && (!Array.isArray(raw.skills) || raw.skills.some(s => typeof s !== 'string'))) { skipped.push(`${tag} ${name}: invalid_skills_type`); return; }
+    if (has(raw, 'skillTags') && raw.skillTags !== undefined && raw.skillTags !== null && (!Array.isArray(raw.skillTags) || raw.skillTags.some(t => typeof t !== 'string'))) { skipped.push(`${tag} ${name}: invalid_skill_tags_type`); return; }
     if (has(raw, 'model') && raw.model !== undefined && raw.model !== null) {
       if (typeof raw.model !== 'object' || Array.isArray(raw.model)) { skipped.push(`${tag} ${name}: invalid_model_type`); return; }
       for (const key of ['provider', 'model', 'reasoningEffort']) {
@@ -411,6 +431,7 @@ function normalizeClientImportPayload(parsed) {
       color: /^#[0-9a-fA-F]{3,8}$/.test(accent) ? accent : EMP_COLORS[index % EMP_COLORS.length],
       avatar, soul: typeof raw.soul === 'string' ? raw.soul.trim().slice(0, 100000) : '',
       skills: Array.isArray(raw.skills) ? [...new Set(raw.skills.filter(s => typeof s === 'string' && s.trim()))].slice(0, 40) : [],
+      skillTags: cleanSkillTagsClient(raw.skillTags),
       model: { provider: String(raw.model && raw.model.provider || ''), model: String(raw.model && raw.model.model || ''), reasoningEffort: String(raw.model && raw.model.reasoningEffort || '') },
       memory, memoryCapacity: cap,
       memoryUpdatedAt: raw.memoryUpdatedAt !== undefined && raw.memoryUpdatedAt !== null ? raw.memoryUpdatedAt : now,
@@ -464,7 +485,7 @@ function createSeedState() {
       avatar: AVATARS.eula || '',
       soul: '你是优菈，团队里的前端工程师与需求分析师。你说话直接、条理清楚，习惯先给结论再给依据。\n\n工作方式：\n1. 先确认需求目标与边界，再拆解成可验证的小步，每条任务写清验收标准。\n2. 关注用户体验、交互细节与前后端契约，把模糊想法整理成清晰的方案。\n3. 发现阻塞项及时记录并同步进展，推动问题闭环。\n4. 尊重其他成员的职责，需要协作时明确说明需要的支持。',
       model: { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'medium' },
-      skills: ['software-development', 'research', 'pmaster'],
+      skills: [], skillTags: ['Vue', '前端', '需求分析', '项目管理'],
       memory: '', memoryCapacity: 4000, memoryUpdatedAt: min(60 * 24 * 3),
       createdAt: min(60 * 24 * 30), updatedAt: min(60 * 24 * 3),
     },
@@ -477,7 +498,7 @@ function createSeedState() {
       avatar: AVATARS.yoimiya || '',
       soul: '你是宵宫，团队里的数据分析师，负责数据口径、指标定义与报表分析。你性格开朗、表达直接，擅长把模糊的数据问题变成清晰可核对的结论。\n\n工作方式：\n1. 先明确业务问题、指标定义、统计范围与时间窗口，再开始分析。\n2. 用数据说话：结论附数据来源、计算过程与可复核的证据，区分事实、推断与假设。\n3. 发现数据异常先核对口径与数据质量，再定位原因并给出后续行动建议。\n4. 输出清晰的结论、依据与风险，帮助团队对齐数据认知；需要协作时明确说明所需信息。',
       model: { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'medium' },
-      skills: ['data-analysis', 'research', 'productivity'],
+      skills: [], skillTags: ['数据分析', '指标口径', '数据可视化', '报表'],
       memory: '', memoryCapacity: 4000, memoryUpdatedAt: min(60 * 24 * 2),
       createdAt: min(60 * 24 * 24), updatedAt: min(60 * 24 * 2),
     },
@@ -488,6 +509,7 @@ function createSeedState() {
     rooms: [],
     tasks: [],
     messages: [],
+    customSkills: [],
     activeRoomId: null,
     activeView: 'rooms',
     usage: {
@@ -507,6 +529,8 @@ function loadState() {
         parsed.tasks = parsed.tasks || [];
         for (const emp of parsed.employees) {
           if (!emp || typeof emp !== 'object') continue;
+          if (!Array.isArray(emp.skills)) emp.skills = [];
+          emp.skillTags = cleanSkillTagsClient(emp.skillTags);
           emp.memory = memoryTextOf(emp);
           emp.memoryCapacity = memoryCapacityOf(emp);
           if (typeof emp.memoryUpdatedAt !== 'number') emp.memoryUpdatedAt = emp.updatedAt || Date.now();
@@ -518,6 +542,7 @@ function loadState() {
           room.hitlTimeoutSec = Number.isInteger(room.hitlTimeoutSec) && room.hitlTimeoutSec >= 0 && room.hitlTimeoutSec <= 1800 ? room.hitlTimeoutSec : 120;
           room.permissionPreset = typeof room.permissionPreset === 'string' ? room.permissionPreset : '';
         }
+        parsed.customSkills = Array.isArray(parsed.customSkills) ? parsed.customSkills : [];
         if (!parsed.usage || typeof parsed.usage !== 'object') {
           parsed.usage = {
             totals: { runs: 0, inputTokens: 0, outputTokens: 0, totalTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0, durationMs: 0 },

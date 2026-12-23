@@ -10,7 +10,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from '
 import { dirname, join, resolve } from 'node:path'
 import { MODEL_CATALOG } from './catalog.js'
 import { CrewError } from './domain.js'
-import { getSkill } from './skills.js'
+import { SKILL_LIBRARY, cleanSkillTags, searchSkillEntries } from './skills.js'
 import { DEFAULT_MEMORY_CAPACITY, memoryCharCount, normalizeMemoryText } from './memory.js'
 import { DEFAULT_HANDOFF_LIMIT, MAX_HANDOFF_DEPTH, normalizeHandoffLimit, parseHandoffMentions, roomAutoHandoff } from './handoff.js'
 import { buildRoomDeltaContext } from './context.js'
@@ -693,7 +693,7 @@ export class CrewOrchestrator {
       const catalog = await this.getCatalog()
       const agentOptions = this.#agentOptions(emp, catalog)
       const setup = (agentCtx, agent) => {
-        this.#setupScope(agentCtx, { room, emp })
+        this.#setupScope(agentCtx, { room, emp, agent })
         if (agent && agent.model && typeof agent.model.select === 'function') agent.model.select(agentOptions)
       }
       let handle = null
@@ -1065,6 +1065,7 @@ export class CrewOrchestrator {
     const fingerprint = JSON.stringify({
       emp: {
         name: emp.name, title: emp.title, soul: emp.soul, skills: emp.skills || [], model: emp.model,
+        skillTags: cleanSkillTags(emp.skillTags),
         memory: normalizeMemoryText(emp.memory), memoryCapacity: emp.memoryCapacity || DEFAULT_MEMORY_CAPACITY,
       },
       room: {
@@ -1110,7 +1111,7 @@ export class CrewOrchestrator {
     if (!agents || typeof agents.create !== 'function') throw new Error('DSH Agent 服务不可用')
     const agentOptions = this.#agentOptions(emp, catalog)
     const makeSetup = isResume => (agentCtx, agent) => {
-      this.#setupScope(agentCtx, { room, emp })
+      this.#setupScope(agentCtx, { room, emp, agent })
       if (isResume && agent && agent.model && typeof agent.model.select === 'function') {
         try { agent.model.select(agentOptions) } catch (err) {
           const e = new Error(`DSH 模型选择失败：${formatError(err)}；本轮未启动，请检查模型绑定后重试`)
@@ -1200,7 +1201,7 @@ export class CrewOrchestrator {
     } catch (err) { this.#warn(`workspace attach failed: ${formatError(err)}`) }
   }
 
-  #setupScope(agentCtx, { room, emp }) {
+  #setupScope(agentCtx, { room, emp, agent }) {
     const role = (room.members.find(m => m.employeeId === emp.id) || {}).role || '群成员'
     const persona = [
       '【Crew 员工身份】',
@@ -1212,11 +1213,14 @@ export class CrewOrchestrator {
       `项目工作区：${room.workspacePath}。项目知识只在该工作区的 .project/ 目录。`,
       '请始终以这位员工的身份、性格与工作方式回应；遵守群规与 .project/README.md 的编辑规则。',
     ].join('\n')
-    const skillDefs = (emp.skills || []).map(getSkill).filter(Boolean)
+    const skillTags = cleanSkillTags(emp.skillTags)
     const skillsText = [
-      '【你的专属技能包】以下技能只分配给你本人；需要时调用 crew_skill 工具加载全文：',
-      ...(skillDefs.length ? skillDefs.map(s => `- ${s.name}@${s.version || '1.0.0'}：${s.description}`) : ['- （尚未分配技能包）']),
-      '内置通用 skill 工具已对你关闭；不要尝试加载未分配给你的技能，也不要读取其他员工的技能包。',
+      `【你的岗位技能标签】${skillTags.length ? skillTags.join('、') : '（未设置技能标签，按岗位和人设判断）'}`,
+      '你可以自己从 DSH 技能库和 Crew 技能包中寻找并获取技能，不需要用户手动为你配置：',
+      '1. 需要方法时，先调用 crew_skill_search：可以传入当前任务关键词，也可以留空；它会结合你的岗位、技能标签和任务意图推荐 DSH 技能库、Crew 内置和自定义技能包。',
+      '2. 选定相关技能后，调用 crew_skill_load 加载完整说明（DSH 技能也可以用内置 skill 工具加载），再按技能指引完成任务。',
+      '3. 只加载当前任务真正需要的 1–3 个技能，不要一次加载全部；不要向用户索要技能配置。',
+      '4. 如果技能库中没有匹配项，就按你的岗位能力、人设和常识完成任务。',
     ].join('\n')
     const memoryText = normalizeMemoryText(emp.memory)
     const memoryCapacity = emp.memoryCapacity || DEFAULT_MEMORY_CAPACITY
@@ -1244,24 +1248,67 @@ export class CrewOrchestrator {
       agentCtx.systemPrompt.section({ name: 'dsh-crew:skills', order: 40, interpolate: false, text: skillsText })
     } catch (err) { throw scopeFail('人设/记忆/技能提示初始化失败（systemPrompt）', err) }
     try {
-      if (!agentCtx.tools || typeof agentCtx.tools.restrict !== 'function') throw new Error('tools.restrict 不可用，无法确认全局 skill 工具已关闭')
-      // Structural skill isolation: the global skills catalog/tool is not available to
-      // crew employees; they only get the crew_skill tool scoped to their assigned packs.
-      agentCtx.tools.restrict({ deny: ['skill'] })
-    } catch (err) { throw scopeFail('技能隔离初始化失败（tools.restrict）', err) }
-    try {
       if (!agentCtx.tools || typeof agentCtx.tools.register !== 'function') throw new Error('tools.register 不可用，无法注册 Crew 工具')
-      for (const def of this.#buildTools({ room, emp, skillDefs })) {
+      for (const def of this.#buildTools({ room, emp, agent })) {
         agentCtx.tools.register(def)
       }
     } catch (err) { throw scopeFail('Crew 工具注册失败（tools.register）', err) }
   }
 
   // ── crew tools (project knowledge + task cards + skills) ──────────────────
-  #buildTools({ room, emp, skillDefs }) {
+  #buildTools({ room, emp, agent }) {
     const path = room.workspacePath
     const self = this
-    const skills = new Map(skillDefs.map(s => [s.name, s]))
+    const skillService = () => {
+      try { return typeof self.ctx.get === 'function' ? self.ctx.get('skills') : self.ctx.skills } catch { return null }
+    }
+    const crewSkillEntries = async () => {
+      const snap = await self.store.snapshot()
+      const custom = Array.isArray(snap.state.customSkills) ? snap.state.customSkills : []
+      return [
+        ...SKILL_LIBRARY.map(s => ({
+          name: s.name, description: s.description, whenToUse: s.whenToUse || '',
+          tags: [...(s.tags || [])], source: 'builtin', provider: 'dsh-crew', version: s.version || '1.0.0', body: s.body,
+        })),
+        ...custom.map(s => ({
+          name: s.name, description: s.description || '', whenToUse: s.whenToUse || '',
+          tags: Array.isArray(s.tags) ? [...s.tags] : [], source: 'custom', provider: 'dsh-crew', version: s.version || '1.0.0', body: s.body || '',
+        })),
+      ]
+    }
+    const dshSkillSnapshot = async () => {
+      const svc = skillService()
+      if (!svc || (typeof svc.list !== 'function' && typeof svc.snapshot !== 'function')) return { available: false, complete: false, skills: [], error: '当前 DSH 未提供技能库服务（skills）' }
+      try {
+        const options = { cwd: path, scope: agent }
+        const snapshot = typeof svc.snapshot === 'function' ? await svc.snapshot(options) : { skills: await svc.list(options), complete: true }
+        const raw = Array.isArray(snapshot) ? snapshot : (snapshot && Array.isArray(snapshot.skills) ? snapshot.skills : [])
+        const skills = raw.filter(s => s && typeof s.name === 'string' && !(s.invocation && s.invocation.modelInvocable === false)).map(s => ({
+          name: s.name, description: typeof s.description === 'string' ? s.description : '',
+          whenToUse: typeof s.whenToUse === 'string' ? s.whenToUse : '',
+          tags: [], source: typeof s.source === 'string' ? s.source : 'dsh',
+          provider: typeof s.provider === 'string' ? s.provider : 'dsh',
+        }))
+        return { available: true, complete: !(snapshot && snapshot.complete === false), skills, error: '' }
+      } catch (err) {
+        return { available: false, complete: false, skills: [], error: formatError(err) }
+      }
+    }
+    const allSkillEntries = async () => {
+      const map = new Map()
+      for (const entry of await crewSkillEntries()) map.set(entry.name, entry)
+      const dsh = await dshSkillSnapshot()
+      for (const entry of dsh.skills) map.set(entry.name, entry)
+      return { entries: [...map.values()], dsh }
+    }
+    const skillSourceLabel = source => {
+      if (source === 'builtin') return 'Crew 内置'
+      if (source === 'custom') return '自定义'
+      if (source === 'project-dsh' || source === 'project-agents') return '项目'
+      if (source === 'user-dsh' || source === 'user-agents') return '用户'
+      if (source === 'bundled') return 'DSH 内置'
+      return source || 'DSH'
+    }
     const statusNames = { todo: '待办', doing: '进行中', blocked: '阻塞', done: '已完成' }
 
     const tasksOfRoom = async () => {
@@ -1281,14 +1328,63 @@ export class CrewOrchestrator {
 
     return [
       stringTool({
-        name: 'crew_skill',
-        description: '加载分配给你的某个技能包的完整说明。只能加载你自己的技能；名称必须来自你的专属技能包列表。',
-        properties: { name: { type: 'string', description: '技能名称（如 software-development）' } },
+        name: 'crew_skill_search',
+        description: '搜索当前可用的技能库：同时查询 DSH 技能库（当前工作区与你的 Agent 范围）、Crew 内置技能包和用户自定义技能包。可以按任务关键词搜索；不传 query 时会根据你的岗位和技能标签推荐。只返回摘要，加载全文请用 crew_skill_load 或内置 skill 工具。',
+        properties: {
+          query: { type: 'string', description: '可选：任务关键词或能力需求，例如 "Vue 性能优化"、"数据分析报表"；留空则按你的岗位和技能标签推荐' },
+          limit: { type: 'number', description: '可选：返回数量，默认 12，最多 30' },
+        },
+        execute: async args => {
+          const snap = await self.store.snapshot()
+          const current = snap.state.employees.find(e => e.id === emp.id) || emp
+          const tags = cleanSkillTags(current.skillTags)
+          const title = String(current.title || '')
+          const { entries, dsh } = await allSkillEntries()
+          const query = String(args.query || '').trim()
+          const limit = Math.max(1, Math.min(30, Number.isInteger(Number(args.limit)) ? Number(args.limit) : 12))
+          const scored = searchSkillEntries(entries, { query, tags, title, limit })
+          const chosen = query ? scored.filter(e => e._queryHit) : scored
+          const lines = [`你的岗位：${title || '未填写'} · 技能标签：${tags.length ? tags.join('、') : '未设置'}`]
+          if (!dsh.available) lines.push(`（DSH 技能库暂不可用：${dsh.error || '未知原因'}；以下仅来自 Crew 内置/自定义技能包）`)
+          else if (!dsh.complete) lines.push('（DSH 技能库本次发现不完整，结果可能缺少部分技能）')
+          if (!chosen.length) {
+            lines.push(`没有找到与「${query}」匹配的技能。技能库当前共 ${entries.length} 项；可以换一个更短的关键词，或留空查看按岗位和标签推荐。`)
+          } else {
+            lines.push(query ? `按「${query}」匹配到 ${chosen.length} 项（技能库共 ${entries.length} 项）：` : `按岗位与技能标签推荐（共 ${entries.length} 项，显示前 ${chosen.length} 项）：`)
+            for (const entry of chosen) {
+              lines.push(`- ${entry.name} [${skillSourceLabel(entry.source)}]：${entry.description || '（无描述）'}`)
+              if (entry.whenToUse) lines.push(`  适用：${truncate(entry.whenToUse, 160)}`)
+              if (Array.isArray(entry.tags) && entry.tags.length) lines.push(`  标签：${entry.tags.join('、')}`)
+            }
+            lines.push('下一步：用 crew_skill_load 加载选中的技能全文（DSH 技能也可以直接用内置 skill 工具）。只加载当前任务真正需要的技能。')
+          }
+          return lines.join('\n')
+        },
+      }),
+      stringTool({
+        name: 'crew_skill_load',
+        description: '加载 DSH 技能库或 Crew 技能包（内置/自定义）中某个技能的完整说明。先用 crew_skill_search 找到名称；DSH 技能也可以直接用内置 skill 工具加载。',
+        properties: { name: { type: 'string', description: '技能名称（kebab-case，例如 dsh-doc、vue-review）' } },
         required: ['name'],
         execute: async args => {
-          const skill = skills.get(String(args.name || ''))
-          if (!skill) throw new Error(`技能「${String(args.name || '')}」未分配给你。可用技能：${[...skills.keys()].join('、') || '无'}`)
-          return `# 技能：${skill.name}@${skill.version || '1.0.0'}\n\n${skill.body}`
+          const name = String(args.name || '').trim()
+          if (!name) throw new Error('缺少技能名称 name')
+          const svc = skillService()
+          if (svc && typeof svc.get === 'function') {
+            try {
+              const def = await svc.get(name, { cwd: path, scope: agent })
+              if (def) {
+                if (def.invocation && def.invocation.modelInvocable === false) throw new Error(`技能「${name}」仅允许用户调用，当前员工不能加载`)
+                return `# 技能：${def.name}@${def.version || ''}（来源：DSH · ${def.source || def.provider || 'skills'}）\n${def.whenToUse ? `\n适用场景：${def.whenToUse}\n` : ''}\n${String(def.content || '')}`
+              }
+            } catch (err) {
+              if (/仅允许用户调用/.test(formatError(err))) throw err
+              // DSH lookup failed or unavailable: still allow Crew built-in/custom packs below.
+            }
+          }
+          const crew = (await crewSkillEntries()).find(s => s.name === name)
+          if (!crew) throw new Error(`技能「${name}」不存在或当前不可用；请先用 crew_skill_search 搜索技能名称`)
+          return `# 技能：${crew.name}@${crew.version}（来源：${crew.source === 'custom' ? 'Crew 自定义' : 'Crew 内置'}）\n${crew.whenToUse ? `\n适用场景：${crew.whenToUse}\n` : ''}\n${crew.body}`
         },
       }),
       stringTool({

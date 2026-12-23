@@ -16,10 +16,11 @@ const clientDir = join(root, 'src', 'client')
 const parts = []
 const avatarsFile = join(clientDir, 'avatars.generated.js')
 if (existsSync(avatarsFile)) parts.push(readFileSync(avatarsFile, 'utf8'))
-for (const file of ['styles.js', 'api.js', 'core.js', 'sidebar.js', 'rooms.js', 'people.js', 'projects.js', 'projects-host.js', 'usage.js', 'index.js']) {
+for (const file of ['styles.js', 'api.js', 'core.js', 'sidebar.js', 'rooms.js', 'skills.js', 'people.js', 'projects.js', 'projects-host.js', 'usage.js', 'index.js']) {
   parts.push(readFileSync(join(clientDir, file), 'utf8'))
 }
-const body = parts.join('\n')
+// Git may check out sources with CRLF on Windows. Always emit canonical LF.
+const body = parts.join('\n').replace(/\r\n/g, '\n')
 
 if (/<\/script/i.test(body)) throw new Error('client source must not contain a closing script tag')
 

@@ -672,6 +672,7 @@ function App({ mode = 'demo', initialState = null, initialRev = 0, capabilities 
       if (String(em.provider || '') !== String(dm.provider || '') || String(em.model || '') !== String(dm.model || '') || String(em.reasoningEffort || '') !== String(dm.reasoningEffort || '')) return false;
     }
     if (has('skills') && JSON.stringify(Array.isArray(emp.skills) ? emp.skills : []) !== JSON.stringify(Array.isArray(draft.skills) ? draft.skills : [])) return false;
+    if (has('skillTags') && JSON.stringify(cleanSkillTagsClient(emp.skillTags)) !== JSON.stringify(cleanSkillTagsClient(draft.skillTags))) return false;
     if (has('memory') && memoryTextOf(emp) !== memoryTextOf({ memory: draft.memory })) return false;
     if (has('memoryCapacity') && memoryCapacityOf(emp) !== memoryCapacityOf({ memoryCapacity: draft.memoryCapacity })) return false;
     return true;
@@ -852,6 +853,7 @@ function App({ mode = 'demo', initialState = null, initialRev = 0, capabilities 
           }
           names.add(name);
           const skills = Array.isArray(raw.skills) ? raw.skills.filter(s => typeof s === 'string') : [];
+          const skillTags = cleanSkillTagsClient(raw.skillTags);
           const memory = memoryTextOf(raw);
           const memoryCapacity = memoryCapacityOf(raw);
           const model = raw.model && typeof raw.model === 'object'
@@ -863,7 +865,7 @@ function App({ mode = 'demo', initialState = null, initialRev = 0, capabilities 
             color: typeof raw.color === 'string' && raw.color ? raw.color : EMP_COLORS[(prev.employees.length + added.length) % EMP_COLORS.length],
             avatar: safeAvatarClient(raw.avatar || ''),
             soul: typeof raw.soul === 'string' ? raw.soul : '',
-            model, skills, memory, memoryCapacity,
+            model, skills, skillTags, memory, memoryCapacity,
             memoryUpdatedAt: Number.isFinite(raw.memoryUpdatedAt) ? raw.memoryUpdatedAt : now,
             memoryVersion: Number.isInteger(raw.memoryVersion) && raw.memoryVersion >= 0 ? raw.memoryVersion : 0,
             ...(raw.importedFrom ? { importedFrom: raw.importedFrom } : {}), createdAt: now, updatedAt: now,
@@ -888,6 +890,48 @@ function App({ mode = 'demo', initialState = null, initialRev = 0, capabilities 
     hostCommand('agent.cancel', { roomId })
       .then(() => { startPolling(); })
       .catch(e => notify((e && e.message) || '停止失败', 'error'));
+  };
+
+  const saveCustomSkill = async (draft, isNew) => {
+    if (isHost) {
+      try {
+        const res = await hostCommand('skill.save', { draft, isNew: Boolean(isNew) });
+        applyHostResult(res);
+        notify(isNew ? `已创建自定义技能包「${draft.name}」` : `已保存自定义技能包「${draft.name}」`, 'success');
+        return true;
+      } catch (e) {
+        notify((e && e.message) || '自定义技能包保存失败', 'error');
+        return false;
+      }
+    }
+    const checked = normalizeCustomSkillClient(draft, { isNew: Boolean(isNew), existing: state.customSkills || [] });
+    if (!checked.ok) { notify(checked.error, 'error'); return false; }
+    setState(prev => {
+      const list = Array.isArray(prev.customSkills) ? prev.customSkills.slice() : [];
+      const index = list.findIndex(s => s && s.name === checked.skill.name);
+      if (index >= 0) list[index] = { ...list[index], ...checked.skill, createdAt: list[index].createdAt || checked.skill.createdAt };
+      else list.push(checked.skill);
+      return { ...prev, customSkills: list };
+    });
+    notify(isNew ? `已创建自定义技能包「${checked.skill.name}」` : `已保存自定义技能包「${checked.skill.name}」`, 'success');
+    return true;
+  };
+
+  const deleteCustomSkill = async name => {
+    if (isHost) {
+      try {
+        const res = await hostCommand('skill.delete', { name });
+        applyHostResult(res);
+        notify(`已删除自定义技能包「${name}」`, 'success');
+        return true;
+      } catch (e) {
+        notify((e && e.message) || '自定义技能包删除失败', 'error');
+        return false;
+      }
+    }
+    setState(prev => ({ ...prev, customSkills: (prev.customSkills || []).filter(s => s && s.name !== name) }));
+    notify(`已删除自定义技能包「${name}」`, 'success');
+    return true;
   };
 
   const view = ['rooms', 'employees', 'projects', 'usage'].includes(state.activeView) ? state.activeView : 'rooms';
@@ -967,6 +1011,7 @@ function App({ mode = 'demo', initialState = null, initialRev = 0, capabilities 
   ? h(EmployeesView, {
     state, notify, onSaveEmployee: saveEmployee, onDeleteEmployee: deleteEmployee,
     onExportEmployee: exportEmployee, onExportAll: exportAll, onImportText: importText,
+    onSaveCustomSkill: saveCustomSkill, onDeleteCustomSkill: deleteCustomSkill,
     liveCatalog: Boolean(isHost && capabilities.liveCatalog),
     hostMode: isHost,
     onRefreshModels,

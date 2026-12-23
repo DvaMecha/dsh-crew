@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { ProjectKnowledge } from '../src/host/project.js'
+import { CrewError } from '../src/host/domain.js'
 import { parseYaml, splitFrontmatter, replaceFrontmatterFields, renderSummary, parseYamlScalar, SUMMARY_BEGIN, SUMMARY_END, DEFAULT_PROJECT_README } from '../src/host/project-format.js'
 import { ensureDemoWorkspaces } from '../src/host/demo-workspaces.js'
 import { resolveWorkspaceRoot } from '../src/host/workspaces.js'
@@ -87,7 +88,43 @@ test('ProjectKnowledge: overview of fixture project reads manifest, items, files
   const summaryOnDisk = readFileSync(join(dir, '.project', 'SUMMARY.md'), 'utf8')
   assert.ok(summaryOnDisk.startsWith(SUMMARY_BEGIN))
   assert.ok(after.files.some(f => f.path === 'SUMMARY.md' && f.generated))
-  for (const d of ['features', 'issues', 'plans', 'decisions', 'tasks']) assert.equal(existsSync(join(dir, '.project', d)), true)
+ for (const d of ['features', 'issues', 'plans', 'decisions', 'tasks', 'docs']) assert.equal(existsSync(join(dir, '.project', d)), true)
+})
+
+test('ProjectKnowledge: initializes docs category and creates docs/features/plans files in their folders', async () => {
+  const pk = new ProjectKnowledge()
+  const dir = tempWorkspace(null)
+  const initialized = await pk.ensureInit(dir, { name: '分类项目' })
+  assert.ok(initialized.files.some(f => f.path === 'README.md'))
+  for (const kind of ['features', 'issues', 'plans', 'decisions', 'tasks', 'docs']) assert.equal(existsSync(join(dir, '.project', kind)), true)
+  const docs = await pk.createDoc(dir, { kind: 'docs', title: '用户使用说明', description: '# 使用说明\n\n这是用户文档。', slug: 'user-guide' })
+  assert.equal(docs.file, 'docs/D-001-user-guide.md')
+  const feature = await pk.createDoc(dir, { kind: 'features', title: '登录体验', description: '描述功能', slug: 'login-experience' })
+  assert.equal(feature.file, 'features/F-001-login-experience.md')
+  const plan = await pk.createDoc(dir, { kind: 'plans', title: '实施方案', description: '描述方案', slug: 'implementation-plan' })
+  assert.equal(plan.file, 'plans/P-001-implementation-plan.md')
+  const ov = await pk.overview(dir)
+  assert.equal(ov.counts.docs, 1)
+  assert.equal(ov.counts.features, 1)
+  assert.equal(ov.counts.plans, 1)
+  assert.ok(ov.files.some(f => f.path === 'docs/D-001-user-guide.md' && f.kind === 'docs'))
+})
+
+test('project.status rejects docs without altering the document or summary', async () => {
+  const pk = new ProjectKnowledge()
+  const dir = tempWorkspace(null)
+  await pk.ensureInit(dir)
+  const { file } = await pk.createDoc(dir, { title: 'Guide', slug: 'guide' })
+  const docPath = join(dir, '.project', file)
+  const summaryPath = join(dir, '.project', 'SUMMARY.md')
+  const beforeDoc = readFileSync(docPath)
+  const beforeSummary = readFileSync(summaryPath)
+  await assert.rejects(() => pk.execute('project.status', { path: dir, kind: 'docs', file, status: 'done' }), {
+    name: CrewError.name, code: 'status_not_supported', status: 400,
+  })
+  assert.deepEqual(readFileSync(docPath), beforeDoc)
+  assert.deepEqual(readFileSync(summaryPath), beforeSummary)
+  assert.equal((await pk.overview(dir)).items.docs[0].status, undefined)
 })
 
 test('ProjectKnowledge: blank workspace init + existing README/project.yaml are never overwritten', async () => {

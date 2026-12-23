@@ -18,6 +18,7 @@ function HostProjectsView({ state, projects, onProjectsChanged, notify, focusPat
   const [overviewLoading, setOverviewLoading] = useState(false);
   const [overviewError, setOverviewError] = useState('');
   const [filePath, setFilePath] = useState('');
+  const [activeKind, setActiveKind] = useState('features');
   const [fileData, setFileData] = useState(null);
   const [fileLoading, setFileLoading] = useState(false);
   const [fileError, setFileError] = useState('');
@@ -186,9 +187,10 @@ function HostProjectsView({ state, projects, onProjectsChanged, notify, focusPat
 
   const openModal = kind => {
     setModal(kind); setModalError('');
-    if (kind === 'issue') setModalDraft({ title: '', severity: 'medium', module: '', description: '', workaround: '' });
-    else if (kind === 'decision') setModalDraft({ title: '', body: '', status: 'accepted', supersedes: '' });
-    else setModalDraft({ title: '', description: '', assignee: '', status: 'todo', priority: 'medium' });
+    if (kind === 'issues') setModalDraft({ title: '', severity: 'medium', module: '', description: '', workaround: '' });
+    else if (kind === 'decisions') setModalDraft({ title: '', body: '', status: 'accepted', supersedes: '' });
+    else if (kind === 'tasks') setModalDraft({ title: '', description: '', assignee: '', status: 'todo', priority: 'medium' });
+    else setModalDraft({ title: '', description: '' });
   };
   const setModalField = (key, value) => setModalDraft(d => Object.assign({}, d, { [key]: value }));
   const submitModal = async () => {
@@ -201,21 +203,27 @@ function HostProjectsView({ state, projects, onProjectsChanged, notify, focusPat
     try {
       let res
       let newFile = ''
-      if (modal === 'issue') {
+      if (modal === 'issues') {
         res = await hostProjectCommand('project.createIssue', { path: workspace, title: modalDraft.title, severity: modalDraft.severity, module: modalDraft.module, description: modalDraft.description, workaround: modalDraft.workaround });
         newFile = res.result.file;
         if (generation.current !== startGen || activeRef.current.workspace !== workspace) return;
         notify(`已创建 Issue ${res.result.id}`, 'success');
-      } else if (modal === 'decision') {
+      } else if (modal === 'decisions') {
         res = await hostProjectCommand('project.appendDecision', { path: workspace, title: modalDraft.title, body: modalDraft.body, status: modalDraft.status, supersedes: modalDraft.supersedes || undefined });
         newFile = res.result.file;
         if (generation.current !== startGen || activeRef.current.workspace !== workspace) return;
         notify(`已追加决策 ${res.result.id}${res.result.supersedes ? '，旧决策已标为 superseded' : ''}`, 'success');
-      } else {
+      } else if (modal === 'tasks') {
         res = await hostProjectCommand('project.upsertTask', { path: workspace, title: modalDraft.title, description: modalDraft.description, assignee: modalDraft.assignee, status: modalDraft.status, priority: modalDraft.priority });
         newFile = res.result.file;
         if (generation.current !== startGen || activeRef.current.workspace !== workspace) return;
         notify(`已写入任务卡文件 ${res.result.id}`, 'success');
+      } else {
+        const slug = String(modalDraft.title || 'doc').trim().toLowerCase().replace(/[^a-z0-9\u4e00-\u9fa5]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'doc';
+        res = await hostProjectCommand('project.createDoc', { path: workspace, title: modalDraft.title, description: modalDraft.description, slug, kind: modal });
+        newFile = res.result.file;
+        if (generation.current !== startGen || activeRef.current.workspace !== workspace) return;
+        notify(`已写入 ${activeTab.label} 文件 ${res.result.id || newFile}`, 'success');
       }
       if (generation.current !== startGen || activeRef.current.workspace !== workspace) return;
       setModal(null);
@@ -233,6 +241,16 @@ function HostProjectsView({ state, projects, onProjectsChanged, notify, focusPat
   const project = list.find(p => p.workspacePath === selectedPath) || null;
   const relatedRooms = state.rooms.filter(r => normalizePathKey(r.workspacePath) === normalizePathKey(selectedPath));
   const files = (overview && overview.files) || [];
+  const CATEGORY_TABS = [
+    { id: 'features', label: 'Features' },
+    { id: 'issues', label: 'Issues' },
+    { id: 'plans', label: 'Plans' },
+    { id: 'decisions', label: 'Decisions' },
+    { id: 'docs', label: 'Docs' },
+    { id: 'tasks', label: 'Tasks' },
+  ];
+  const activeTab = CATEGORY_TABS.find(t => t.id === activeKind) || CATEGORY_TABS[0];
+  const categoryFiles = files.filter(f => f.kind === activeKind || (activeKind === 'docs' && f.kind === 'doc'));
   const currentFileData = fileData && fileData.workspace === selectedPath && fileData.path === filePath ? fileData : null;
   const isSummary = currentFileData && currentFileData.path === 'SUMMARY.md';
   const editable = currentFileData && !isSummary;
@@ -319,11 +337,7 @@ function HostProjectsView({ state, projects, onProjectsChanged, notify, focusPat
                       h(Chip, { tone: 'brand' }, '.project/ 真实读写'),
                       overview.initialized
                         ? h(React.Fragment, null,
-                          h(Chip, { outline: true }, `features ${overview.counts.features}`),
-                          h(Chip, { outline: true }, `issues ${overview.counts.issues}`),
-                          h(Chip, { outline: true }, `plans ${overview.counts.plans}`),
-                          h(Chip, { outline: true }, `decisions ${overview.counts.decisions}`),
-                          h(Chip, { outline: true }, `tasks ${overview.counts.tasks}`),
+                           ...CATEGORY_TABS.map(tab => h(Chip, { key: tab.id, outline: true }, `${tab.id} ${overview.counts[tab.id] || 0}`)),
                         )
                         : null,
                     ),
@@ -348,17 +362,20 @@ function HostProjectsView({ state, projects, onProjectsChanged, notify, focusPat
                       h('div', { className: 'crew-panel-title', style: { margin: 0 } }, h(Icon, { name: 'file', size: 15 }), '.project/ 项目知识'),
                       h('div', { className: 'crew-row', style: { gap: '6px', flexWrap: 'wrap' } },
                         overview.initialized ? h(React.Fragment, null,
-                          h('button', { type: 'button', className: 'crew-btn crew-btn-sm', onClick: () => openModal('issue') }, h(Icon, { name: 'plus', size: 12 }), '新建 Issue'),
-                          h('button', { type: 'button', className: 'crew-btn crew-btn-sm', onClick: () => openModal('decision') }, h(Icon, { name: 'plus', size: 12 }), '追加决策'),
-                          h('button', { type: 'button', className: 'crew-btn crew-btn-sm', onClick: () => openModal('task') }, h(Icon, { name: 'plus', size: 12 }), '新建任务文件'),
+                           h('button', { type: 'button', className: 'crew-btn crew-btn-sm crew-btn-primary', onClick: () => openModal(activeKind) }, h(Icon, { name: 'plus', size: 12 }), `新建${activeTab.label}`),
                           h('button', { type: 'button', className: 'crew-btn crew-btn-sm crew-btn-ghost', onClick: syncSummary, title: '按当前 .project 文件重新生成 SUMMARY.md（工具生成，不手改）' }, h(Icon, { name: 'rotate', size: 12 }), '同步摘要'),
                         ) : null,
                       ),
                     ),
-                    overview.initialized
-                      ? h('div', { className: 'crew-file-layout' },
-                        h('div', { className: 'crew-file-tree' },
-                          files.map(f => h('button', {
+                     overview.initialized
+                       ? h('div', { className: 'crew-file-layout' },
+                         h('div', { className: 'crew-project-kind-tabs', role: 'tablist', 'aria-label': '项目知识分类' },
+                           CATEGORY_TABS.map(tab => h('button', { key: tab.id, type: 'button', role: 'tab', 'aria-selected': activeKind === tab.id, className: 'crew-project-kind-tab' + (activeKind === tab.id ? ' active' : ''), onClick: () => { setActiveKind(tab.id); activeRef.current = { ...activeRef.current, file: '' }; setFilePath(''); setFileData(null); setEditing(false); } },
+                             h('span', null, tab.label), h('small', null, `${overview.counts[tab.id] || 0}`),
+                           )),
+                         ),
+                         h('div', { className: 'crew-file-tree' },
+                           categoryFiles.map(f => h('button', {
                             key: f.path, type: 'button', className: 'crew-file-item' + (f.path === filePath ? ' active' : ''),
                             onClick: () => selectFile(f.path), title: f.path,
                           },
@@ -400,20 +417,20 @@ function HostProjectsView({ state, projects, onProjectsChanged, notify, focusPat
       ),
     ),
     modal ? h(Modal, {
-      title: modal === 'issue' ? '新建 Issue' : modal === 'decision' ? '追加决策' : '新建任务文件',
+      title: modal === 'issues' ? '新建 Issue' : modal === 'decisions' ? '追加决策' : modal === 'tasks' ? '新建任务文件' : `新建${activeTab.label}文档`,
       subtitle: `写入 .project/ · 工作区：${selectedPath}`,
       onClose: () => { if (!modalBusy) setModal(null); }, width: 560,
       footer: h(React.Fragment, null,
         h('button', { type: 'button', className: 'crew-btn', onClick: () => { if (!modalBusy) setModal(null); }, disabled: modalBusy }, '取消'),
-        h('button', { type: 'button', className: 'crew-btn crew-btn-primary', onClick: submitModal, disabled: modalBusy }, modalBusy ? '写入中…' : (modal === 'issue' ? '创建 Issue' : modal === 'decision' ? '追加决策' : '写入任务文件')),
+        h('button', { type: 'button', className: 'crew-btn crew-btn-primary', onClick: submitModal, disabled: modalBusy }, modalBusy ? '写入中…' : (modal === 'issues' ? '创建 Issue' : modal === 'decisions' ? '追加决策' : modal === 'tasks' ? '写入任务文件' : `写入${activeTab.label}文档`)),
       ),
     },
       modalError ? h('div', { className: 'crew-warnbox error' }, h(Icon, { name: 'alert', size: 14 }), h('div', null, modalError)) : null,
       h('div', { className: 'crew-field' },
         h('label', { className: 'crew-field-label' }, '标题', h('small', null, '必填')),
-        h('input', { className: 'crew-input', value: modalDraft.title || '', placeholder: modal === 'issue' ? '问题的一句话描述' : modal === 'decision' ? '决定了什么' : '任务标题', onChange: e => setModalField('title', e.target.value) }),
+        h('input', { className: 'crew-input', value: modalDraft.title || '', placeholder: modal === 'issues' ? '问题的一句话描述' : modal === 'decisions' ? '决定了什么' : modal === 'tasks' ? '任务标题' : '文档标题', onChange: e => setModalField('title', e.target.value) }),
       ),
-      modal === 'issue' ? h(React.Fragment, null,
+      modal === 'issues' ? h(React.Fragment, null,
         h('div', { className: 'crew-form-grid' },
           h('div', { className: 'crew-field' }, h('label', { className: 'crew-field-label' }, '严重程度'),
             h('select', { className: 'crew-select', value: modalDraft.severity || 'medium', onChange: e => setModalField('severity', e.target.value) },
@@ -425,7 +442,7 @@ function HostProjectsView({ state, projects, onProjectsChanged, notify, focusPat
         h('div', { className: 'crew-field' }, h('label', { className: 'crew-field-label' }, '临时方案'),
           h('textarea', { className: 'crew-textarea', rows: 2, value: modalDraft.workaround || '', onChange: e => setModalField('workaround', e.target.value), placeholder: '可选；没有就留空' })),
       ) : null,
-      modal === 'decision' ? h(React.Fragment, null,
+      modal === 'decisions' ? h(React.Fragment, null,
         h('div', { className: 'crew-form-grid' },
           h('div', { className: 'crew-field' }, h('label', { className: 'crew-field-label' }, '状态'),
             h('select', { className: 'crew-select', value: modalDraft.status || 'accepted', onChange: e => setModalField('status', e.target.value) },
@@ -439,7 +456,7 @@ function HostProjectsView({ state, projects, onProjectsChanged, notify, focusPat
         h('div', { className: 'crew-field' }, h('label', { className: 'crew-field-label' }, '正文', h('small', null, '背景 / 决定 / 后果')),
           h('textarea', { className: 'crew-textarea', rows: 6, value: modalDraft.body || '', onChange: e => setModalField('body', e.target.value), placeholder: 'Markdown 正文；创建后正文不可修改（决策只追加）。' })),
       ) : null,
-      modal === 'task' ? h(React.Fragment, null,
+      modal === 'tasks' ? h(React.Fragment, null,
         h('div', { className: 'crew-form-grid three' },
           h('div', { className: 'crew-field' }, h('label', { className: 'crew-field-label' }, '负责人'),
           h('input', { className: 'crew-input', value: modalDraft.assignee || '', placeholder: '员工姓名或 you', onChange: e => setModalField('assignee', e.target.value) })),
@@ -453,9 +470,13 @@ function HostProjectsView({ state, projects, onProjectsChanged, notify, focusPat
         h('div', { className: 'crew-field' }, h('label', { className: 'crew-field-label' }, '说明与验收标准'),
           h('textarea', { className: 'crew-textarea', rows: 4, value: modalDraft.description || '', onChange: e => setModalField('description', e.target.value) })),
       ) : null,
+      !['issues', 'decisions', 'tasks'].includes(modal) ? h('div', { className: 'crew-field' },
+        h('label', { className: 'crew-field-label' }, '文档内容 / 说明'),
+        h('textarea', { className: 'crew-textarea', rows: 10, value: modalDraft.description || '', onChange: e => setModalField('description', e.target.value), placeholder: 'Markdown 文档内容…' }),
+      ) : null,
       h('div', { className: 'crew-helper' },
-        modal === 'decision' ? '新决策写成新文件；若选择了「取代旧决策」，旧决策的状态会被改为 superseded，正文保持不变。'
-          : modal === 'issue' ? '会按顺序生成 I-00x 文件（issues/I-xxx-<标题>.md），并自动重建 SUMMARY.md。'
+        modal === 'decisions' ? '新决策写成新文件；若选择了「取代旧决策」，旧决策的状态会被改为 superseded，正文保持不变。'
+          : modal === 'issues' ? '会按顺序生成 I-00x 文件（issues/I-xxx-<标题>.md），并自动重建 SUMMARY.md。'
             : '会写入 tasks/<id>-<标题>.md 并自动重建 SUMMARY.md；这是项目知识文件，与群聊任务板的 Host 记录当前分别存在。'),
     ) : null,
   );

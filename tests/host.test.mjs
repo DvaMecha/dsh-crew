@@ -25,8 +25,11 @@ test('release seed has 优菈 + 宵宫 only, no prebuilt rooms/tasks/messages/pr
   assert.deepEqual(s.employees.map(e => e.id), ['emp-eula', 'emp-yoimiya'])
   assert.equal(s.employees[0].title, '前端工程师 · 需求分析')
   assert.equal(s.employees[1].title, '数据分析师 · 数据口径与报表')
-  assert.deepEqual(s.employees[0].skills, ['software-development', 'research', 'pmaster'])
-  assert.deepEqual(s.employees[1].skills, ['data-analysis', 'research', 'productivity'])
+  assert.deepEqual(s.employees[0].skills, [])
+  assert.deepEqual(s.employees[1].skills, [])
+  assert.deepEqual(s.employees[0].skillTags, ['Vue', '前端', '需求分析', '项目管理'])
+  assert.deepEqual(s.employees[1].skillTags, ['数据分析', '指标口径', '数据可视化', '报表'])
+  assert.deepEqual(s.customSkills, [])
   for (const e of s.employees) { assert.match(e.avatar, /^data:image\/jpeg;base64,/); assert.equal(e.memory, ''); assert.equal(e.memoryCapacity, 4000) }
   assert.deepEqual(s.rooms, []); assert.deepEqual(s.tasks, []); assert.deepEqual(s.messages, []); assert.deepEqual(s.projects, [])
   assert.equal(s.activeRoomId, null)

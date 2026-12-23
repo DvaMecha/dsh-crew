@@ -433,6 +433,13 @@ a.crew-msg-role:hover { border-color: var(--crew-macaron-blue); color: var(--dsw
 .crew-infotab:nth-child(2) svg { color: var(--crew-macaron-lavender); }
 .crew-infotab.active { color: var(--dsw-alias-label-primary); border-bottom-color: var(--crew-macaron-blue); background: color-mix(in srgb, var(--crew-macaron-blue) 8%, transparent); }
 
+/* Project knowledge category tabs */
+.crew-project-kind-tabs { grid-column: 1 / -1; display: flex; align-items: center; gap: 5px; flex-wrap: wrap; padding: 7px 8px; border: 1px solid var(--dsw-alias-border-l1); border-radius: 10px 10px 0 0; background: var(--dsw-alias-bg-layer-2); }
+.crew-project-kind-tab { display: inline-flex; align-items: center; gap: 5px; padding: 6px 10px; border: 0; border-radius: 8px; background: transparent; color: var(--dsw-alias-label-secondary); font-size: 11.5px; cursor: pointer; }
+.crew-project-kind-tab small { min-width: 17px; padding: 1px 4px; border-radius: 999px; background: color-mix(in srgb, var(--dsw-alias-label-primary) 8%, transparent); font-size: 10px; }
+.crew-project-kind-tab:hover { color: var(--dsw-alias-label-primary); background: color-mix(in srgb, var(--crew-macaron-blue) 9%, transparent); }
+.crew-project-kind-tab.active { color: var(--dsw-alias-label-primary); background: var(--dsw-alias-bg-layer-1); font-weight: 650; box-shadow: 0 1px 2px color-mix(in srgb, var(--dsw-alias-label-primary) 8%, transparent); }
+
 /* Add-members modal launched from the member rail */
 .crew-add-member-search { margin-bottom: 4px; }
 .crew-add-member-list { display: flex; flex-direction: column; gap: 8px; max-height: 350px; overflow-y: auto; padding-right: 2px; }
@@ -442,4 +449,36 @@ a.crew-msg-role:hover { border-color: var(--crew-macaron-blue); color: var(--dsw
 .crew-add-member-name { font-size: 12.5px; font-weight: 650; }
 .crew-add-member-role { font-size: 11px; color: var(--dsw-alias-label-secondary); }
 .crew-add-member-empty { padding: 18px 8px; text-align: center; color: var(--dsw-alias-label-secondary); font-size: 12px; }
+
+/* Skill tags + DSH skill-library / custom skill-pack manager */
+.crew-skill-tag-editor { display: flex; flex-direction: column; }
+.crew-skill-tags { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-height: 30px; }
+.crew-skill-tag { display: inline-flex; align-items: center; gap: 4px; padding: 4px 8px 4px 10px; border-radius: 999px; border: 1px solid color-mix(in srgb, var(--crew-macaron-blue) 45%, var(--dsw-alias-border-l1)); background: color-mix(in srgb, var(--crew-macaron-blue) 14%, var(--dsw-alias-bg-layer-1)); color: var(--dsw-alias-label-primary); font-size: 12px; line-height: 1.3; }
+.crew-skill-tag button { display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; padding: 0; border: 0; border-radius: 50%; background: transparent; color: var(--dsw-alias-label-secondary); font-size: 14px; line-height: 1; cursor: pointer; }
+.crew-skill-tag button:hover { background: color-mix(in srgb, var(--dsw-alias-label-primary) 10%, transparent); color: var(--dsw-alias-label-primary); }
+.crew-skill-toolbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.crew-skill-tabs { display: inline-flex; align-items: center; gap: 2px; padding: 3px; border-radius: 10px; background: var(--dsw-alias-bg-layer-2); }
+.crew-skill-tab { display: inline-flex; align-items: center; gap: 5px; padding: 6px 10px; border: 0; border-radius: 8px; background: transparent; color: var(--dsw-alias-label-secondary); font-size: 12px; cursor: pointer; }
+.crew-skill-tab svg { color: var(--crew-macaron-blue); }
+.crew-skill-tab.active { background: var(--dsw-alias-bg-layer-1); color: var(--dsw-alias-label-primary); font-weight: 650; box-shadow: 0 1px 2px color-mix(in srgb, var(--dsw-alias-label-primary) 8%, transparent); }
+.crew-skill-search { flex: 1; min-width: 190px; }
+.crew-skill-layout { display: grid; grid-template-columns: minmax(250px, 340px) minmax(0, 1fr); gap: 12px; min-height: 420px; max-height: 58vh; }
+.crew-skill-list { display: flex; flex-direction: column; gap: 6px; min-height: 0; overflow-y: auto; padding-right: 4px; }
+.crew-skill-section-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 2px 2px 4px; flex: none; }
+.crew-skill-section-title { font-size: 12px; font-weight: 650; color: var(--dsw-alias-label-secondary); }
+.crew-skill-row { display: flex; align-items: stretch; gap: 4px; flex: none; border: 1px solid var(--dsw-alias-border-l1); border-radius: 10px; background: var(--dsw-alias-bg-layer-1); overflow: hidden; }
+.crew-skill-row.active { border-color: var(--crew-macaron-blue); background: color-mix(in srgb, var(--crew-macaron-blue) 8%, var(--dsw-alias-bg-layer-1)); }
+.crew-skill-row-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; padding: 8px 10px; border: 0; background: transparent; text-align: left; cursor: pointer; color: var(--dsw-alias-label-primary); }
+.crew-skill-row-top { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.crew-skill-row-name { font-size: 12.5px; font-weight: 650; word-break: break-word; }
+.crew-skill-row-desc { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; font-size: 11px; line-height: 1.45; color: var(--dsw-alias-label-secondary); }
+.crew-skill-row-actions { display: flex; flex-direction: column; justify-content: center; gap: 4px; flex: none; padding: 4px 6px; }
+.crew-skill-detail { display: flex; flex-direction: column; min-height: 220px; max-height: 100%; overflow-y: auto; padding: 12px; border: 1px solid var(--dsw-alias-border-l1); border-radius: 10px; background: var(--dsw-alias-bg-layer-1); }
+.crew-skill-detail-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+.crew-skill-detail-name { font-size: 13px; font-weight: 700; word-break: break-word; }
+.crew-skill-content { margin: 0; white-space: pre-wrap; word-break: break-word; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11.5px; line-height: 1.65; color: var(--dsw-alias-label-primary); }
+.crew-skill-empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; padding: 24px 14px; text-align: center; color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 1.6; }
+.crew-skill-detail.crew-skill-empty { border-style: dashed; }
+.crew-skill-form { display: flex; flex-direction: column; gap: 10px; }
+.crew-skill-form .crew-field { margin-top: 0; }
 `;
