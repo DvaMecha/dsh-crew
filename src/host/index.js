@@ -13,6 +13,7 @@ import { CrewOrchestrator } from './crew-agents.js'
 import { MemoryStore } from './memory.js'
 import { normalizeImportPayload, previewImportPayload } from './employee-format.js'
 import { SKILL_LIBRARY, builtinSkillSummaries, customSkillSummaries, normalizeCustomSkills } from './skills.js'
+import { resolvePersonaAiStatus, generatePersonaDraft } from './persona-ai.js'
 
 export const name = 'dsh-crew'
 
@@ -220,7 +221,7 @@ function skillDetailOf(skill, fallback = {}) {
   }
 }
 
-export function createApiHandler(store, { logger, projects, orchestrator, memory, skills } = {}) {
+export function createApiHandler(store, { logger, projects, orchestrator, memory, skills, ai } = {}) {
   const skillService = () => {
     try { return typeof skills === 'function' ? skills() : (skills || null) } catch { return null }
   }
@@ -351,6 +352,42 @@ export function createApiHandler(store, { logger, projects, orchestrator, memory
           if (skill) return sendJson(res, 200, { ok: true, mode: 'host', skill })
         }
         throw new CrewError('skill_not_found', `技能不存在：${name}`, 404)
+      }
+
+      if (pathname === `${API_PREFIX}/ai/persona-draft`) {
+        if (req.method !== 'GET' && req.method !== 'POST') {
+          res.setHeader('allow', 'GET, POST')
+          return sendJson(res, 405, { ok: false, error: { code: 'method_not_allowed', message: '仅支持 GET 或 POST' } })
+        }
+        if (!ai || typeof ai.status !== 'function' || typeof ai.draft !== 'function') {
+          return sendJson(res, 503, { ok: false, error: { code: 'ai_unavailable', message: 'AI 完善服务不可用' } })
+        }
+        if (req.method === 'GET') {
+          const status = await ai.status()
+          return sendJson(res, 200, {
+            ok: true, mode: 'host', available: Boolean(status && status.available),
+            reason: String(status && status.reason || ''), model: (status && status.model) || null,
+          })
+        }
+        const contentType = String(req.headers['content-type'] || '').toLowerCase()
+        if (!contentType.startsWith('application/json')) {
+          return sendJson(res, 415, { ok: false, error: { code: 'unsupported_media_type', message: 'Content-Type 必须是 application/json' } })
+        }
+        const body = await readJsonBody(req)
+        // Abort the upstream model stream if the browser cancels/closes the
+        // request before the suggestion is delivered.
+        const abort = new AbortController()
+        const onClose = () => { try { if (!res.writableEnded) abort.abort() } catch { /* ignore */ } }
+        try { res.on?.('close', onClose) } catch { /* ignore */ }
+        try {
+          const out = await ai.draft(body, { signal: abort.signal })
+          return sendJson(res, 200, { ok: true, mode: 'host', draft: out.draft, model: out.model || null })
+        } catch (err) {
+          if (abort.signal.aborted) return
+          throw err
+        } finally {
+          try { res.off?.('close', onClose) } catch { /* ignore */ }
+        }
       }
 
       if (pathname === `${API_PREFIX}/command`) {
@@ -641,7 +678,11 @@ export function apply(ctx) {
           const getSkills = () => {
             try { return typeof ctx.get === 'function' ? ctx.get('skills') : ctx.skills } catch { return null }
           }
-          const handler = createApiHandler(store, { logger: ctx.logger || child.logger, projects, orchestrator, memory: memoryStore, skills: getSkills })
+          const ai = {
+            status: () => resolvePersonaAiStatus(ctx),
+            draft: (body, options = {}) => generatePersonaDraft({ ctx, body, signal: options.signal, logger: ctx.logger || child.logger }),
+          }
+          const handler = createApiHandler(store, { logger: ctx.logger || child.logger, projects, orchestrator, memory: memoryStore, skills: getSkills, ai })
           const disposers = []
           try {
             disposers.push(child.webServer.register({ kind: 'exact', path: `${API_PREFIX}/state`, handler: (req, res) => handler(req, res) }))
@@ -653,6 +694,7 @@ export function apply(ctx) {
             disposers.push(child.webServer.register({ kind: 'exact', path: `${API_PREFIX}/models`, handler: (req, res) => handler(req, res) }))
             disposers.push(child.webServer.register({ kind: 'exact', path: `${API_PREFIX}/skills`, handler: (req, res) => handler(req, res) }))
             disposers.push(child.webServer.register({ kind: 'exact', path: `${API_PREFIX}/skill`, handler: (req, res) => handler(req, res) }))
+            disposers.push(child.webServer.register({ kind: 'exact', path: `${API_PREFIX}/ai/persona-draft`, handler: (req, res) => handler(req, res) }))
           } catch (err) {
             try { ctx.logger?.warn?.(`[dsh-crew] route registration failed: ${String(err && err.message || err)}`) } catch { /* ignore */ }
           }

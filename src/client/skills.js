@@ -30,7 +30,7 @@ function normalizeCustomSkillClient(draft, { isNew = false, existing = [] } = {}
   };
 }
 
-function SkillTagInput({ value, onChange }) {
+function SkillTagInput({ value, onChange, suggestions = [] }) {
   const [input, setInput] = React.useState('');
   const [hint, setHint] = React.useState('');
   const tags = cleanSkillTagsClient(value);
@@ -44,7 +44,22 @@ function SkillTagInput({ value, onChange }) {
     else setHint('');
     setInput('');
   };
+  const addSuggested = raw => {
+    if (full) return;
+    const merged = cleanSkillTagsClient([...tags, raw]);
+    if (merged.length > tags.length) onChange(merged);
+    setHint('');
+  };
+  // Suggestions already selected (case-insensitive) are hidden so each chip
+  // is a one-click add and the row stays short.
+  const chosen = new Set(tags.map(t => t.toLowerCase()));
+  const suggested = (Array.isArray(suggestions) ? suggestions : [])
+    .filter(t => typeof t === 'string' && t.trim() && !chosen.has(t.trim().toLowerCase()))
+    .slice(0, 8);
   const onKeyDown = e => {
+    // Enter / comma during IME composition confirms the candidate; it must
+    // not add a tag or submit a surrounding form.
+    if (e.isComposing || e.keyCode === 229 || (e.nativeEvent && (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229))) return;
     if (e.key === 'Enter' || e.key === ',' || e.key === '，' || e.key === '、') {
       e.preventDefault();
       if (!full) add();
@@ -73,6 +88,15 @@ function SkillTagInput({ value, onChange }) {
       }),
       h('button', { type: 'button', className: 'crew-btn', disabled: full || !input.trim(), onClick: () => add() }, '添加标签'),
     ),
+    suggested.length
+      ? h('div', { className: 'crew-tag-suggestions', role: 'group', 'aria-label': '标签建议' },
+          h('span', { className: 'crew-helper' }, '点选添加：'),
+          suggested.map(tag => h('button', {
+            key: tag, type: 'button', className: 'crew-tag-suggestion', disabled: full,
+            title: `添加标签「${tag}」`, onClick: () => addSuggested(tag),
+          }, `+ ${tag}`)),
+        )
+      : null,
     h('div', { className: 'crew-helper', style: hint ? { color: 'var(--dsw-alias-state-warn-primary)' } : undefined },
       hint || `${tags.length}/${SKILL_TAG_MAX} 个标签 · 员工会用岗位和标签从 DSH 技能库中自行寻找并加载合适的技能，无需手动分配技能包。`),
   );

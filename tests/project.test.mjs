@@ -110,7 +110,7 @@ test('ProjectKnowledge: initializes docs category and creates docs/features/plan
   assert.ok(ov.files.some(f => f.path === 'docs/D-001-user-guide.md' && f.kind === 'docs'))
 })
 
-test('project.status rejects docs without altering the document or summary', async () => {
+test('project.status rejects docs as status_not_supported without altering the document or summary', async () => {
   const pk = new ProjectKnowledge()
   const dir = tempWorkspace(null)
   await pk.ensureInit(dir)
@@ -119,9 +119,27 @@ test('project.status rejects docs without altering the document or summary', asy
   const summaryPath = join(dir, '.project', 'SUMMARY.md')
   const beforeDoc = readFileSync(docPath)
   const beforeSummary = readFileSync(summaryPath)
-  await assert.rejects(() => pk.execute('project.status', { path: dir, kind: 'docs', file, status: 'done' }), {
+  await assert.rejects(() => pk.execute('project.status', { path: join(dir, 'missing-workspace'), kind: 'docs', file, status: 'done' }), {
     name: CrewError.name, code: 'status_not_supported', status: 400,
   })
+  // Public Host route must preserve the explicit domain status (400), never
+  // turn an unsupported docs transition into generic internal_error (500).
+  const { createApiHandler } = await import('../src/host/index.js')
+  const workspace = tempWorkspace(null)
+  await pk.ensureInit(workspace)
+  const doc = await pk.createDoc(workspace, { title: 'Guide', slug: 'guide' })
+  const store = {
+    async snapshot() { return { rev: 1, state: { employees: [], rooms: [], projects: [] } } },
+    async command() { throw new Error('unexpected store command') },
+  }
+  const handler = createApiHandler(store, { logger: { warn() {} }, projects: { execute: (...args) => pk.execute(...args) } })
+  const { Readable } = await import('node:stream')
+  const requestBody = Buffer.from(JSON.stringify({ command: 'project.status', payload: { path: join(workspace, 'missing-workspace'), kind: 'docs', file: doc.file, status: 'done' } }))
+  const req = Readable.from([requestBody]); req.method = 'POST'; req.url = '/dsh-crew/api/command'; req.headers = { host: '127.0.0.1:12345', 'content-type': 'application/json' }
+  const res = { status: 0, headers: {}, body: '', writableEnded: false, setHeader(k, v) { this.headers[k.toLowerCase()] = v }, writeHead(s) { this.status = s }, end(text) { this.body = text || ''; this.writableEnded = true }, destroy() { this.writableEnded = true } }
+  await handler(req, res)
+  assert.equal(res.status, 400)
+  assert.deepEqual(JSON.parse(res.body).error, { code: 'status_not_supported', message: 'docs 不支持状态流转' })
   assert.deepEqual(readFileSync(docPath), beforeDoc)
   assert.deepEqual(readFileSync(summaryPath), beforeSummary)
   assert.equal((await pk.overview(dir)).items.docs[0].status, undefined)
