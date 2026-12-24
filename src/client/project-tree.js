@@ -73,6 +73,7 @@ const PROJECT_SEVERITIES = [
   { id: 'critical', label: '严重' },
 ];
 const PROJECT_SEVERITY_LABELS = Object.fromEntries(PROJECT_SEVERITIES.map(s => [s.id, s.label]));
+const PROJECT_PROBLEM_SEVERITY_LABELS = { blocker: '阻断', critical: '严重', medium: '中等', low: '一般' };
 const PROJECT_FIX_RESULT_LABELS = { pending: '待验证', passed: '已通过', failed: '未通过' };
 
 function projectSplitList(value) {
@@ -110,17 +111,28 @@ function projectSeverityTone(severity) {
   if (severity === 'medium') return 'warn';
   return '';
 }
+function projectProblemSeverityLabel(severity) {
+  return PROJECT_PROBLEM_SEVERITY_LABELS[severity] || PROJECT_PROBLEM_SEVERITY_LABELS.medium;
+}
+function projectProblemSeverityFromIssue(issueSeverity) {
+  if (issueSeverity === 'critical') return 'blocker';
+  if (issueSeverity === 'high') return 'critical';
+  if (issueSeverity === 'medium') return 'medium';
+  return 'low';
+}
 function projectIssueProblems(issue) {
   const list = Array.isArray(issue && issue.problems) ? issue.problems.filter(p => p && p.title) : [];
   if (list.length) return list.map((p, index) => ({
     key: `${index}:${p.title}`,
     title: String(p.title),
     status: p.status || (issue && issue.status) || 'open',
+    severity: p.severity || projectProblemSeverityFromIssue(issue && issue.severity),
   }));
   return [{
     key: 'overall',
     title: (issue && (issue.title || issue.id)) || '问题',
     status: (issue && issue.status) || 'open',
+    severity: projectProblemSeverityFromIssue(issue && issue.severity),
   }];
 }
 function projectIssueProblemSummary(issue) {
@@ -136,6 +148,13 @@ function projectTaskCompletion(task) {
   }
   if (task.status === 'done') return 100;
   return task.status === 'testing' ? 80 : task.status === 'doing' ? 50 : 0;
+}
+function projectCompletionColor(progress) {
+  const p = Math.max(0, Math.min(100, Number(progress) || 0)) / 100;
+  const r = Math.round(249 + (34 - 249) * p);
+  const g = Math.round(115 + (197 - 115) * p);
+  const b = Math.round(22 + (94 - 22) * p);
+  return `rgb(${r}, ${g}, ${b})`;
 }
 function projectPlanLinkedTasks(plan, tasks) {
   const all = Array.isArray(tasks) ? tasks : [];

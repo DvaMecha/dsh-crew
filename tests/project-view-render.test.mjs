@@ -63,9 +63,9 @@ const overview = {
       module: 'project', files: ['src/client/a.js'], tasks: ['T-001'], description: '切换分类时列表闪烁',
       workaround: '暂无', file: 'issues/I-001-flash.md',
       problems: [
-        { title: 'P1 列表状态未更新', status: 'fixed' },
-        { title: 'P2 刷新时闪烁', status: 'testing' },
-        { title: 'P3 空状态残留', status: 'open' },
+        { title: 'P1 列表状态未更新', status: 'fixed', severity: 'blocker' },
+        { title: 'P2 刷新时闪烁', status: 'testing', severity: 'critical' },
+        { title: 'P3 空状态残留', status: 'open', severity: 'low' },
       ],
       fixRounds: [
         { round: 1, date: '2026-12-24', summary: '增加稳定 key', files: ['src/client/a.js'], result: 'pending', note: '' },
@@ -122,7 +122,9 @@ test('structured project views render issues list, topology graph, task lanes an
   assert.match(text, /1\/3 已修复/)
   const problemSegments = renderer.allHosts(n => n.props && String(n.props.className || '').includes('crew-problem-seg'))
   assert.equal(problemSegments.length, 3, 'one colored segment per sub-problem')
-  assert.match(problemSegments[0].props.title, /P1 列表状态未更新 · 已修复/)
+  assert.match(problemSegments[0].props.title, /P1 列表状态未更新 · 阻断 · 已修复/)
+  assert.match(problemSegments[0].props.className, /is-done/, 'fixed problem segment is green')
+  assert.match(problemSegments[1].props.className, /severity-critical/)
   assert.equal(renderer.find(n => n.props && n.props.className === 'crew-file-tree-pane'), null, 'issues do not render a file-tree pane')
 
   // Issue detail modal shows involved files and each fix round's summary.
@@ -150,6 +152,8 @@ test('structured project views render issues list, topology graph, task lanes an
   assert.match(text, /实现任务看板泳道/)
   assert.match(text, /0\/1 任务完成/)
   assert.match(text, /80%/)
+  const coloredProgress = renderer.allHosts(n => n.props && n.props.style && typeof n.props.style.background === 'string' && n.props.style.background.startsWith('rgb('))
+  assert.ok(coloredProgress.length >= 1, 'task progress bars carry an orange-to-green completion color')
   const planNodes = renderer.allHosts(n => n.props && String(n.props.className || '').includes('crew-topology-node'))
   assert.ok(planNodes.length >= 2, 'both plan and task nodes render in topology')
   assert.ok(renderer.allHosts(n => n.type === 'svg' && String(n.props.className || '').includes('crew-topology-edges')).length === 1)

@@ -92,10 +92,10 @@ TypeError: Cannot read properties of undefined (reading 'includes')
 
 ## 问题状态
 
-| 问题 | 状态 |
-| --- | --- |
-| P1 实时模型目录丢失推理强度信息 | 已修复 |
-| P2 docs 状态更新抛出未受控 TypeError | 已修复 |
+| 问题 | 状态 | 严重程度 |
+| --- | --- | --- |
+| P1 实时模型目录丢失推理强度信息 | 已修复 | 严重 |
+| P2 docs 状态更新抛出未受控 TypeError | 已修复 | 中等 |
 
 ## 修复记录
 

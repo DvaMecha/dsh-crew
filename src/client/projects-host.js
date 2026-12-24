@@ -365,6 +365,18 @@ function HostProjectsView({ state, projects, onProjectsChanged, notify, focusPat
     } catch (e) { notify((e && e.message) || `删除${label}失败`, 'error'); }
   };
 
+  const archiveItem = async (kind, item) => {
+    if (!item) return;
+    const label = kind === 'issues' ? '问题' : '任务';
+    try {
+      const res = await runProjectCommand('project.archiveItem', { kind, id: item.id, file: item.file });
+      if (!res) return;
+      const detailKind = modal === 'issueDetail' && kind === 'issues' || modal === 'taskDetail' && kind === 'tasks';
+      if (detailKind) setModal(null);
+      notify(`${label} ${item.id} 已归档，不再显示在界面中`, 'success');
+    } catch (e) { notify((e && e.message) || `归档${label}失败`, 'error'); }
+  };
+
   const project = list.find(p => p.workspacePath === selectedPath) || null;
   const relatedRooms = state.rooms.filter(r => normalizePathKey(r.workspacePath) === normalizePathKey(selectedPath));
   const files = (overview && overview.files) || [];
@@ -486,19 +498,19 @@ function HostProjectsView({ state, projects, onProjectsChanged, notify, focusPat
               h('div', {
                 className: 'crew-problem-bar', role: 'img',
                 'aria-label': `逐问题修复状态：${problemSummary.label}`,
-                title: problemSummary.list.map(p => `${p.title} · ${projectIssueStatusLabel(p.status)}`).join('\n'),
+                title: problemSummary.list.map(p => `${p.title} · ${projectProblemSeverityLabel(p.severity)} · ${projectIssueStatusLabel(p.status)}`).join('\n'),
               }, problemSummary.list.map(problem => h('span', {
                 key: problem.key,
-                className: 'crew-problem-seg tone-' + projectIssueStatusTone(problem.status),
-                title: `${problem.title} · ${projectIssueStatusLabel(problem.status)}`,
-                'aria-label': `${problem.title}：${projectIssueStatusLabel(problem.status)}`,
+                className: 'crew-problem-seg ' + (problem.status === 'fixed' ? 'is-done' : 'severity-' + (problem.severity || 'medium')),
+                title: `${problem.title} · ${projectProblemSeverityLabel(problem.severity)} · ${projectIssueStatusLabel(problem.status)}`,
+                'aria-label': `${problem.title}：${projectProblemSeverityLabel(problem.severity)}，${projectIssueStatusLabel(problem.status)}`,
               }))),
               h('small', { className: 'crew-problem-count' }, problemSummary.label),
             ),
           ),
           h('div', { className: 'crew-issue-actions' },
             h('button', { type: 'button', className: 'crew-btn crew-btn-sm', onClick: () => openIssueDetail(issue) }, h(Icon, { name: 'eye', size: 12 }), '详情'),
-            h('button', { type: 'button', className: 'crew-iconbtn', title: `删除问题 ${issue.id}`, 'aria-label': `删除问题 ${issue.id}`, onClick: () => deleteItem('issues', issue) }, h(Icon, { name: 'trash', size: 13 })),
+            h('button', { type: 'button', className: 'crew-iconbtn', title: `归档问题 ${issue.id}`, 'aria-label': `归档问题 ${issue.id}`, onClick: () => archiveItem('issues', issue) }, h(Icon, { name: 'archive', size: 13 })),
           ),
         );
       }),
@@ -548,9 +560,9 @@ function HostProjectsView({ state, projects, onProjectsChanged, notify, focusPat
           h('span', null, linkedIssues.length ? `关联问题 ${linkedIssues.length}` : '完成情况'),
           h('strong', null, `${progress}%`),
         ),
-        h('div', { className: 'crew-progress-bar' }, h('span', { style: { width: progress + '%' } })),
+        h('div', { className: 'crew-progress-bar' }, h('span', { style: { width: progress + '%', background: projectCompletionColor(progress) } })),
       ),
-      h('button', { type: 'button', className: 'crew-topology-delete crew-iconbtn', title: `删除任务 ${task.id}`, 'aria-label': `删除任务 ${task.id}`, onClick: () => deleteItem('tasks', task) }, h(Icon, { name: 'trash', size: 12 })),
+      h('button', { type: 'button', className: 'crew-topology-delete crew-iconbtn', title: `归档任务 ${task.id}`, 'aria-label': `归档任务 ${task.id}`, onClick: () => archiveItem('tasks', task) }, h(Icon, { name: 'archive', size: 12 })),
     );
   };
 
@@ -593,7 +605,7 @@ function HostProjectsView({ state, projects, onProjectsChanged, notify, focusPat
                 return h('article', { key: task.file, className: 'crew-task-card', role: 'listitem' },
                   h('div', { className: 'crew-task-card-top' },
                     h('button', { type: 'button', className: 'crew-task-title', onClick: () => openTaskDetail(task), title: '查看任务详情' }, task.title),
-                    h('button', { type: 'button', className: 'crew-iconbtn', title: `删除任务 ${task.id}`, 'aria-label': `删除任务 ${task.id}`, onClick: () => deleteItem('tasks', task) }, h(Icon, { name: 'trash', size: 12 })),
+                    h('button', { type: 'button', className: 'crew-iconbtn', title: `归档任务 ${task.id}`, 'aria-label': `归档任务 ${task.id}`, onClick: () => archiveItem('tasks', task) }, h(Icon, { name: 'archive', size: 12 })),
                   ),
                   h('div', { className: 'crew-task-meta' },
                     h('small', { className: 'crew-task-id' }, task.id),
@@ -602,7 +614,7 @@ function HostProjectsView({ state, projects, onProjectsChanged, notify, focusPat
                     task.planIds && task.planIds.length ? h(Chip, { outline: true }, `方案 ${task.planIds.join('、')}`) : null,
                   ),
                   h('div', { className: 'crew-progress-row' },
-                    h('div', { className: 'crew-progress-bar' }, h('span', { style: { width: progress + '%' } })),
+                    h('div', { className: 'crew-progress-bar' }, h('span', { style: { width: progress + '%', background: projectCompletionColor(progress) } })),
                     h('span', null, `${progress}%`),
                   ),
                   linkedIssues.length ? h('div', { className: 'crew-task-issues' },
@@ -663,6 +675,7 @@ function HostProjectsView({ state, projects, onProjectsChanged, notify, focusPat
       title: `问题详情 · ${issue.id}`, subtitle: `.project/${issue.file}`,
       onClose: () => { if (!modalBusy) setModal(null); }, width: 760,
       footer: h(React.Fragment, null,
+        h('button', { type: 'button', className: 'crew-btn', onClick: () => archiveItem('issues', issue) }, h(Icon, { name: 'archive', size: 13 }), '归档问题'),
         h('button', { type: 'button', className: 'crew-btn crew-btn-danger', onClick: () => deleteItem('issues', issue) }, h(Icon, { name: 'trash', size: 13 }), '删除问题'),
         h('span', { className: 'crew-spacer' }),
         h('button', { type: 'button', className: 'crew-btn', onClick: () => openModal('issueFix', { id: issue.id, file: issue.file, files: issue.files }) }, '记录本轮修复'),
@@ -696,7 +709,8 @@ function HostProjectsView({ state, projects, onProjectsChanged, notify, focusPat
       (issue.problems && issue.problems.length) ? h('div', { className: 'crew-detail-section' },
         h('div', { className: 'crew-detail-label' }, `子问题修复状态（${projectIssueProblemSummary(issue).label}）`),
         h('div', { className: 'crew-problem-list' }, issue.problems.map((problem, index) => h('div', { key: `${index}:${problem.title}`, className: 'crew-problem-row' },
-          h('span', { className: 'crew-problem-row-title' }, h('i', { className: 'crew-problem-dot tone-' + projectIssueStatusTone(problem.status) }), problem.title),
+          h('span', { className: 'crew-problem-row-title' }, h('i', { className: 'crew-problem-dot ' + (problem.status === 'fixed' ? 'is-done' : 'severity-' + (problem.severity || 'medium')) }), problem.title),
+          h('span', { className: 'crew-problem-severity sev-' + (problem.severity || 'medium') }, projectProblemSeverityLabel(problem.severity)),
           h('span', { className: 'crew-issue-status tone-' + projectIssueStatusTone(problem.status) }, projectIssueStatusLabel(problem.status)),
         ))),
         h('div', { className: 'crew-helper' }, '修改问题文档「## 问题状态」表格中对应行的状态并保存，刷新概览后进度条与这里会同步更新。'),
@@ -784,6 +798,7 @@ function HostProjectsView({ state, projects, onProjectsChanged, notify, focusPat
       title: `任务详情 · ${task.id}`, subtitle: `.project/${task.file}`,
       onClose: () => { if (!modalBusy) setModal(null); }, width: 720,
       footer: h(React.Fragment, null,
+        h('button', { type: 'button', className: 'crew-btn', onClick: () => archiveItem('tasks', task) }, h(Icon, { name: 'archive', size: 13 }), '归档任务'),
         h('button', { type: 'button', className: 'crew-btn crew-btn-danger', onClick: () => deleteItem('tasks', task) }, h(Icon, { name: 'trash', size: 13 }), '删除任务'),
         h('span', { className: 'crew-spacer' }),
         h('button', { type: 'button', className: 'crew-btn crew-btn-primary', onClick: () => openModal('issues', { taskId: task.id }) }, '新建关联问题'),
@@ -809,7 +824,7 @@ function HostProjectsView({ state, projects, onProjectsChanged, notify, focusPat
         h(RichText, { text: String(task.body || '').replace(/^\s*#\s+.*(?:\r?\n)+/, '').trim() || '（暂无说明）' }),
       ),
       h('div', { className: 'crew-progress-row' },
-        h('div', { className: 'crew-progress-bar' }, h('span', { style: { width: progress + '%' } })),
+        h('div', { className: 'crew-progress-bar' }, h('span', { style: { width: progress + '%', background: projectCompletionColor(progress) } })),
         h('span', null, `${progress}%`),
       ),
       h('div', { className: 'crew-detail-section' },

@@ -9,7 +9,7 @@ const source = readFileSync(join(root, 'src', 'client', 'projects-host.js'), 'ut
 const treeSource = readFileSync(join(root, 'src', 'client', 'project-tree.js'), 'utf8')
 
 function loadTree() {
-  const fn = new Function(`${treeSource}\nreturn { buildProjectFileTree, projectTreeEntries, countProjectTreeFiles, buildPlanTopology, projectPlanProgress, projectTaskCompletion, projectIssueStatusLabel, projectTaskStatusLabel, projectIssueProblems, projectIssueProblemSummary, PROJECT_TASK_LANES, PROJECT_ISSUE_STATUS_ORDER, PROJECT_ISSUE_TYPE_LABELS }`)
+  const fn = new Function(`${treeSource}\nreturn { buildProjectFileTree, projectTreeEntries, countProjectTreeFiles, buildPlanTopology, projectPlanProgress, projectTaskCompletion, projectCompletionColor, projectIssueStatusLabel, projectTaskStatusLabel, projectIssueProblems, projectIssueProblemSummary, projectProblemSeverityLabel, PROJECT_TASK_LANES, PROJECT_ISSUE_STATUS_ORDER, PROJECT_ISSUE_TYPE_LABELS }`)
   return fn()
 }
 
@@ -161,20 +161,34 @@ test('crew-project-detail scrolls as a whole instead of shrinking the project kn
 })
 
 test('issue info block renders a segmented color progress bar for each sub-problem', () => {
-  const { projectIssueProblems, projectIssueProblemSummary } = loadTree()
+  const { projectIssueProblems, projectIssueProblemSummary, projectProblemSeverityLabel } = loadTree()
   const multi = { status: 'testing', problems: [
-    { title: 'P1 选择器', status: 'fixed' },
-    { title: 'P2 版本', status: 'testing' },
-    { title: 'P3 枚举', status: 'open' },
+    { title: 'P1 选择器', status: 'fixed', severity: 'blocker' },
+    { title: 'P2 版本', status: 'testing', severity: 'critical' },
+    { title: 'P3 枚举', status: 'open', severity: 'low' },
   ] }
   assert.equal(projectIssueProblems(multi).length, 3)
   assert.equal(projectIssueProblemSummary(multi).label, '1/3 已修复')
+  assert.deepEqual(['blocker', 'critical', 'medium', 'low'].map(projectProblemSeverityLabel), ['阻断', '严重', '中等', '一般'])
   assert.equal(projectIssueProblems({ status: 'fixed', problems: [] }).length, 1, 'single issue falls back to one overall segment')
   assert.match(source, /crew-problem-progress-row/)
-  assert.match(source, /crew-problem-seg tone-/)
+  assert.match(source, /className: 'crew-problem-seg '/)
+  assert.match(source, /problem\.status === 'fixed' \? 'is-done'/)
+  assert.match(source, /projectCompletionColor\(progress\)/)
+  assert.match(source, /project\.archiveItem/)
+  assert.match(source, /归档问题/)
+  assert.match(source, /归档任务/)
   assert.match(source, /子问题修复状态/)
   const styles = readFileSync(join(root, 'src', 'client', 'styles.js'), 'utf8')
   assert.match(styles, /\.crew-problem-bar\s*\{[^}]*display:\s*flex/)
-  assert.match(styles, /\.crew-problem-seg\.tone-success/)
-  assert.match(styles, /\.crew-problem-seg\.tone-danger/)
+  assert.match(styles, /\.crew-problem-seg\s*\{[^}]*flex:\s*0 0 40px[^}]*width:\s*40px/)
+  assert.match(styles, /\.crew-problem-seg\.severity-blocker[^{]*\{[^}]*#dc2626/)
+  assert.match(styles, /\.crew-problem-seg\.severity-critical[^{]*\{[^}]*#f97316/)
+  assert.match(styles, /\.crew-problem-seg\.severity-medium[^{]*\{[^}]*#f59e0b/)
+  assert.match(styles, /\.crew-problem-seg\.severity-low[^{]*\{[^}]*#fde047/)
+  assert.match(styles, /\.crew-problem-seg\.is-done[^{]*\{[^}]*#22c55e/)
+  const { projectCompletionColor } = loadTree()
+  assert.equal(projectCompletionColor(0), 'rgb(249, 115, 22)')
+  assert.equal(projectCompletionColor(100), 'rgb(34, 197, 94)')
+  assert.notEqual(projectCompletionColor(50), projectCompletionColor(0))
 })

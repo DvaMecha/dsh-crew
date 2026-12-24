@@ -521,6 +521,14 @@ test('issue sub-problem status table is parsed into per-problem states for the U
     { title: 'P2 版本元数据不一致', status: 'testing' },
     { title: 'P3 非法枚举静默回退', status: 'open' },
   ])
+  assert.deepEqual(parseIssueProblems([
+    '## 问题状态', '', '| 问题 | 状态 | 严重程度 |', '| --- | --- | --- |',
+    '| P1 选择器 | 已修复 | 阻断 |', '| P2 版本 | 送测 | 严重 |', '| P3 枚举 | 待修复 | 一般 |',
+  ].join('\n')), [
+    { title: 'P1 选择器', status: 'fixed', severity: 'blocker' },
+    { title: 'P2 版本', status: 'testing', severity: 'critical' },
+    { title: 'P3 枚举', status: 'open', severity: 'low' },
+  ])
   assert.deepEqual(parseIssueProblems('没有状态表'), [])
   assert.match(DEFAULT_PROJECT_README, /## 问题状态/)
   assert.match(DEFAULT_PROJECT_README, /修改对应行的状态单元格/)
@@ -534,10 +542,36 @@ test('issue sub-problem status table is parsed into per-problem states for the U
   const ov = await pk.overview(dir)
   const issue = ov.items.issues.find(i => i.id === 'I-001')
   assert.deepEqual(issue.problems, [
-    { title: 'P1 普通会话选择器不显示', status: 'fixed' },
-    { title: 'P2 版本元数据不一致', status: 'testing' },
-    { title: 'P3 非法枚举静默回退', status: 'open' },
+    { title: 'P1 普通会话选择器不显示', status: 'fixed', severity: 'critical' },
+    { title: 'P2 版本元数据不一致', status: 'testing', severity: 'critical' },
+    { title: 'P3 非法枚举静默回退', status: 'open', severity: 'critical' },
   ])
+})
+
+test('issues and tasks can be archived without deleting their files, and hidden from overview', async () => {
+  const pk = new ProjectKnowledge()
+  const dir = tempWorkspace(null)
+  await pk.ensureInit(dir)
+  const issue = await pk.createIssue(dir, { title: '待归档问题', severity: 'high' })
+  const task = await pk.upsertTask(dir, { title: '待归档任务', status: 'done' })
+  const plan = await pk.createPlan(dir, { title: '不可归档方案' })
+  const archivedIssue = await pk.execute('project.archiveItem', { path: dir, kind: 'issues', id: issue.id })
+  assert.equal(archivedIssue.result.archived, true)
+  assert.equal(archivedIssue.overview.counts.issues, 0)
+  assert.equal(archivedIssue.overview.items.issues.length, 0)
+  assert.equal(existsSync(join(dir, '.project', issue.file)), true, 'archive keeps the issue file')
+  assert.equal(splitFrontmatter(readFileSync(join(dir, '.project', issue.file), 'utf8')).data.archived, true)
+
+  const archivedTask = await pk.execute('project.archiveItem', { path: dir, kind: 'tasks', id: task.id })
+  assert.equal(archivedTask.result.archived, true)
+  assert.equal(archivedTask.overview.counts.tasks, 0)
+  assert.equal(archivedTask.overview.items.tasks.length, 0)
+  assert.equal(existsSync(join(dir, '.project', task.file)), true, 'archive keeps the task file')
+  assert.equal(splitFrontmatter(readFileSync(join(dir, '.project', task.file), 'utf8')).data.archived, true)
+  assert.doesNotMatch(archivedTask.overview.summary, /待归档问题|待归档任务/)
+
+  await assertCode(() => pk.archiveItem(dir, { kind: 'plans', id: plan.id }), 'archive_not_supported')
+  assert.equal(existsSync(join(dir, '.project', plan.file)), true)
 })
 
 test('ProjectKnowledge: fix summaries keep multi-line content across reloads and plan reassignment clears old links', async () => {

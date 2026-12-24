@@ -15,6 +15,7 @@ import {
   normalizeSeverity, normalizeFixResult, normalizeList, parseFixRounds,
   replaceFixRoundsSection, parseTaskChecklist, taskCompletionOf, extractBodySection, normalizeFixText,
   parseIssueProblems, normalizeIssueProblems,
+  problemSeverityFromIssue,
 } from './project-format.js'
 
 const MAX_READ_BYTES = 1024 * 1024
@@ -289,6 +290,10 @@ export class ProjectKnowledge {
           const frontmatterProblems = normalizeIssueProblems(item.problems)
           item.problems = parseIssueProblems(parsedBody)
           if (!item.problems.length) item.problems = frontmatterProblems.length ? frontmatterProblems : normalizeIssueProblems(item.problemList || item.subIssues)
+          item.problems = item.problems.map(problem => ({
+            ...problem,
+            severity: problem.severity || problemSeverityFromIssue(item.severity),
+          }))
           item.description = extractBodySection(parsedBody, '现象')
             || parsedBody.replace(/^\s*#\s+.*(?:\r?\n)+/, '').trim()
           item.workaround = extractBodySection(parsedBody, '临时方案')
@@ -310,6 +315,7 @@ export class ProjectKnowledge {
           item.body = parsedBody
           item.completion = taskCompletionOf(item)
         }
+        if ((kind === 'issues' || kind === 'tasks') && (item.archived === true || item.archived === 'true')) continue
         items[kind].push(item)
       }
     }
@@ -816,6 +822,22 @@ export class ProjectKnowledge {
     })
   }
 
+  async archiveItem(workspacePath, payload = {}) {
+    const rootReal = await this.resolveWorkspace(workspacePath)
+    return withWorkspaceLock(rootReal, async () => {
+      const rawKind = String(payload.kind || '')
+      const kind = ({ issue: 'issues', task: 'tasks' })[rawKind] || rawKind
+      if (!['issues', 'tasks'].includes(kind)) {
+        throw new CrewError('archive_not_supported', '只能归档 issues / tasks 条目', 400)
+      }
+      const item = await this.#findItem(rootReal, kind, { id: payload.id, file: payload.file })
+      const id = String(item.data.id || String(payload.id || '').trim()).trim()
+      const nextText = replaceFrontmatterFields(item.text, { archived: true, archivedAt: today() })
+      await this.#writeFileUnlocked(rootReal, item.rel, nextText)
+      return { kind, id, file: item.rel, archived: true }
+    })
+  }
+
   async appendDecision(workspacePath, payload = {}) {
     const rootReal = await this.resolveWorkspace(workspacePath)
     return withWorkspaceLock(rootReal, async () => {
@@ -1041,6 +1063,11 @@ export class ProjectKnowledge {
       case 'project.delete':
       case 'project.removeItem': {
         const result = await this.deleteItem(payload.path, payload)
+        return { result, overview: await this.overview(payload.path) }
+      }
+      case 'project.archiveItem':
+      case 'project.archive': {
+        const result = await this.archiveItem(payload.path, payload)
         return { result, overview: await this.overview(payload.path) }
       }
       case 'project.appendDecision': {

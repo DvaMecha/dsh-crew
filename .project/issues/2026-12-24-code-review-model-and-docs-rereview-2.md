@@ -7,6 +7,8 @@ severity: high
 module: crew
 files: [src/client/core.js, src/client/people.js, src/client/employee-templates.js, src/host/project.js, src/host/project-format.js, tests/agents.test.mjs, tests/employee-create.test.mjs, tests/project.test.mjs, tests/bundle.test.mjs]
 createdAt: 2026-12-24
+archived: true
+archivedAt: 2026-12-24
 ---
 
 # Code Review 复核问题列表（第 2 轮）
@@ -42,11 +44,11 @@ createdAt: 2026-12-24
 
 ## 问题状态
 
-| 问题 | 状态 |
-| --- | --- |
-| 原 P1 实时模型目录丢失推理强度信息 | 已修复 |
-| 原 P2 docs 状态更新抛出 TypeError | 已修复 |
-| 关联回归 P1 快速创建硬编码 medium 推理档位 | 已修复 |
+| 问题 | 状态 | 严重程度 |
+| --- | --- | --- |
+| 原 P1 实时模型目录丢失推理强度信息 | 已修复 | 严重 |
+| 原 P2 docs 状态更新抛出 TypeError | 已修复 | 中等 |
+| 关联回归 P1 快速创建硬编码 medium 推理档位 | 已修复 | 严重 |
 
 ## 修复记录
 
