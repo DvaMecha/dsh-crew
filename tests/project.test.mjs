@@ -8,7 +8,7 @@ import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { ProjectKnowledge } from '../src/host/project.js'
 import { CrewError } from '../src/host/domain.js'
-import { parseYaml, splitFrontmatter, replaceFrontmatterFields, renderSummary, parseYamlScalar, SUMMARY_BEGIN, SUMMARY_END, DEFAULT_PROJECT_README } from '../src/host/project-format.js'
+import { parseYaml, splitFrontmatter, replaceFrontmatterFields, renderSummary, parseYamlScalar, SUMMARY_BEGIN, SUMMARY_END, DEFAULT_PROJECT_README, parseIssueProblems } from '../src/host/project-format.js'
 import { ensureDemoWorkspaces } from '../src/host/demo-workspaces.js'
 import { resolveWorkspaceRoot } from '../src/host/workspaces.js'
 import { CrewStore } from '../src/host/store.js'
@@ -309,4 +309,310 @@ test('coordinator: only room-bound workspaces are accessible; project commands r
   await assertCode(() => coord.execute('project.write', { path: unbound, file: 'README.md', content: 'x' }), 'workspace_not_bound')
   // path traversal through the coordinator is still blocked by the project service
   await assertCode(() => coord.readFile(generalPath, '../project.yaml'), 'path_escape')
+})
+
+test('ProjectKnowledge: issue type/status/files/tasks and per-round fix history with test rollback', async () => {
+  const pk = new ProjectKnowledge()
+  const dir = tempWorkspace(null)
+  await pk.ensureInit(dir)
+  const issue = await pk.createIssue(dir, {
+    title: '列表刷新闪烁', type: '优化', severity: '高', status: '待修复',
+    description: '切换分类时列表闪烁', workaround: '暂时用刷新按钮',
+    files: ['src/client/projects-host.js', 'src/client/styles.js'], tasks: ['T-001'],
+  })
+  assert.equal(issue.status, 'open')
+  assert.equal(issue.type, 'optimization')
+  assert.equal(issue.severity, 'high')
+  assert.deepEqual(issue.files, ['src/client/projects-host.js', 'src/client/styles.js'])
+  assert.deepEqual(issue.tasks, ['T-001'])
+  let ov = await pk.overview(dir)
+  let item = ov.items.issues.find(i => i.id === issue.id)
+  assert.equal(item.type, 'optimization')
+  assert.equal(item.severity, 'high')
+  assert.deepEqual(item.tasks, ['T-001'])
+  assert.deepEqual(item.fixRounds, [])
+
+  const round1 = await pk.recordIssueFix(dir, {
+    id: issue.id, summary: '增加稳定 key 避免重渲染', files: ['src/client/projects-host.js'], result: 'pending',
+  })
+  assert.equal(round1.round, 1)
+  assert.equal(round1.status, 'testing')
+  ov = await pk.overview(dir)
+  item = ov.items.issues.find(i => i.id === issue.id)
+  assert.equal(item.status, 'testing')
+  assert.equal(item.fixRounds.length, 1)
+  assert.equal(item.fixRounds[0].summary, '增加稳定 key 避免重渲染')
+  assert.equal(item.fixRounds[0].result, 'pending')
+
+  const failed = await pk.resolveIssueTest(dir, { id: issue.id, passed: false, note: '快速切换仍闪烁' })
+  assert.equal(failed.status, 'open')
+  assert.equal(failed.result, 'failed')
+  ov = await pk.overview(dir)
+  item = ov.items.issues.find(i => i.id === issue.id)
+  assert.equal(item.status, 'open', 'failed test must set issue back to 待修复')
+  assert.equal(item.fixRounds[0].result, 'failed')
+  assert.equal(item.fixRounds[0].note, '快速切换仍闪烁')
+  await assertCode(() => pk.resolveIssueTest(dir, { id: issue.id, passed: true }), 'invalid_issue_state')
+
+  const round2 = await pk.recordIssueFix(dir, {
+    id: issue.id, summary: '改用批量状态更新', files: ['src/client/styles.js'], result: 'pending',
+  })
+  assert.equal(round2.round, 2)
+  assert.equal(round2.status, 'testing')
+  const passed = await pk.resolveIssueTest(dir, { id: issue.id, passed: true })
+  assert.equal(passed.status, 'fixed')
+  ov = await pk.overview(dir)
+  item = ov.items.issues.find(i => i.id === issue.id)
+  assert.equal(item.status, 'fixed')
+  assert.equal(item.fixRounds.length, 2)
+  assert.equal(item.fixRounds[0].summary, '增加稳定 key 避免重渲染')
+  assert.equal(item.fixRounds[1].summary, '改用批量状态更新')
+  assert.equal(item.fixRounds[1].result, 'passed')
+  const fileText = readFileSync(join(dir, '.project', issue.file), 'utf8')
+  assert.match(fileText, /## 修复记录/)
+  assert.match(fileText, /### 第 1 轮/)
+  assert.match(fileText, /### 第 2 轮/)
+  assert.match(fileText, /改用批量状态更新/)
+  assert.match(DEFAULT_PROJECT_README, /代码审核先看 issue 状态/)
+  assert.match(DEFAULT_PROJECT_README, /未开始本轮修改的 issue/)
+  assert.match(DEFAULT_PROJECT_README, /送测未通过时把 `status` 改回 `open`/)
+})
+
+test('ProjectKnowledge: plan links, task progress/testing lane and manual deletion', async () => {
+  const pk = new ProjectKnowledge()
+  const dir = tempWorkspace(null)
+  await pk.ensureInit(dir)
+  const task1 = await pk.upsertTask(dir, {
+    title: '实现拓扑布局', description: '- [x] 计算层级\n- [ ] 画连线', status: '开发中', priority: 'high', assignee: '优菈',
+  })
+  assert.equal(task1.created, true)
+  let ov = await pk.overview(dir)
+  let t1 = ov.items.tasks.find(t => t.id === task1.id)
+  assert.equal(t1.status, 'doing')
+  assert.equal(t1.completion, 50, 'checklist completion is 1/2')
+
+  const task2 = await pk.upsertTask(dir, { title: '补充任务看板', status: 'testing', progress: 30, planId: '' })
+  const plan = await pk.createPlan(dir, {
+    title: '项目知识结构化展示', status: 'active',
+    tasks: [task1.id], dependsOn: [], description: '问题列表 + 方案拓扑 + 任务泳道',
+  })
+  await pk.updatePlan(dir, { id: plan.id, tasks: [task1.id, task2.id] })
+  const issue = await pk.createIssue(dir, { title: '测试中发现连线错位', type: 'bug', tasks: [task2.id], status: 'open', severity: 'medium' })
+  await pk.upsertTask(dir, { id: task2.id, status: 'testing' })
+  ov = await pk.overview(dir)
+  const p = ov.items.plans.find(x => x.id === plan.id)
+  const t2 = ov.items.tasks.find(x => x.id === task2.id)
+  assert.deepEqual(p.tasks, [task1.id, task2.id])
+  assert.deepEqual(p.linkedTaskIds, [task1.id, task2.id])
+  assert.equal(t2.status, 'testing')
+  assert.equal(t2.progress, 30)
+  assert.deepEqual(t2.issueIds, [issue.id])
+  assert.ok(t2.planIds.includes(plan.id))
+  assert.deepEqual(ov.items.issues.find(i => i.id === issue.id).tasks, [task2.id])
+  assert.match(ov.summary, /测试中 1/)
+
+  await pk.deleteItem(dir, { kind: 'issues', id: issue.id })
+  await pk.deleteItem(dir, { kind: 'plans', id: plan.id })
+  await pk.deleteItem(dir, { kind: 'tasks', id: task1.id })
+  ov = await pk.overview(dir)
+  assert.equal(ov.items.issues.length, 0)
+  assert.equal(ov.items.plans.length, 0)
+  assert.equal(ov.items.tasks.length, 1)
+  assert.equal(existsSync(join(dir, '.project', issue.file)), false)
+  assert.equal(existsSync(join(dir, '.project', plan.file)), false)
+  assert.equal(existsSync(join(dir, '.project', task1.file)), false)
+  // decisions stay append-only and are not deletable through the manual item endpoint
+  const decision = await pk.appendDecision(dir, { title: '保留决策', body: '不应被删除' })
+  await assertCode(() => pk.deleteItem(dir, { kind: 'decisions', id: decision.id }), 'delete_not_supported')
+})
+
+test('ProjectKnowledge: legacy/Chinese status aliases normalize on read and update', async () => {
+  const pk = new ProjectKnowledge()
+  const dir = tempWorkspace('sample-project')
+  await pk.ensureInit(dir)
+  await pk.writeFile(dir, 'issues/I-001-edit-rules.md', `---\nid: I-001\ntitle: 旧状态问题\nstatus: in_progress\ntype: optimization\nseverity: high\n---\n\n# 旧状态问题\n\n旧描述\n`)
+  let ov = await pk.overview(dir)
+  let issue = ov.items.issues.find(i => i.id === 'I-001')
+  assert.equal(issue.status, 'fixing', 'in_progress maps to fixing 修复中')
+  assert.equal(issue.type, 'optimization')
+  const upd = await pk.updateStatus(dir, { kind: 'issues', id: 'I-001', status: '送测' })
+  assert.equal(upd.status, 'testing')
+  const task = await pk.upsertTask(dir, { title: '旧任务', status: '测试中' })
+  ov = await pk.overview(dir)
+  assert.equal(ov.items.tasks.find(t => t.id === task.id).status, 'testing')
+  await pk.writeFile(dir, task.file, readFileSync(join(dir, '.project', task.file), 'utf8').replace('status: testing', 'status: blocked'))
+  ov = await pk.overview(dir)
+  assert.equal(ov.items.tasks.find(t => t.id === task.id).status, 'todo', 'legacy blocked task maps into the four-lane board')
+})
+
+test('project.execute exposes issue rounds, plan updates, task testing and delete commands with fresh overview', async () => {
+  const pk = new ProjectKnowledge()
+  const dir = tempWorkspace(null)
+  await pk.ensureInit(dir)
+  const created = await pk.execute('project.createIssue', { path: dir, title: '命令问题', type: 'optimization', severity: 'high', tasks: ['T-001'] })
+  const issueId = created.result.id
+  assert.equal(created.overview.items.issues[0].type, 'optimization')
+  const fixed = await pk.execute('project.recordIssueFix', { path: dir, id: issueId, summary: '第一轮修复', files: ['src/a.js'], result: 'pending' })
+  assert.equal(fixed.result.round, 1)
+  assert.equal(fixed.overview.items.issues[0].status, 'testing')
+  const rejected = await pk.execute('project.resolveIssueTest', { path: dir, id: issueId, passed: false, note: '未通过' })
+  assert.equal(rejected.result.status, 'open')
+  assert.equal(rejected.overview.items.issues[0].fixRounds[0].result, 'failed')
+  const updated = await pk.execute('project.updateIssue', { path: dir, id: issueId, status: '已排期', type: 'bug' })
+  assert.equal(updated.result.status, 'scheduled')
+  assert.equal(updated.overview.items.issues[0].type, 'bug')
+  const task = await pk.execute('project.upsertTask', { path: dir, title: '测试任务', status: '测试中', planId: 'P-001' })
+  assert.equal(task.overview.items.tasks[0].status, 'testing')
+  const plan = await pk.execute('project.createPlan', { path: dir, title: '拓扑方案', tasks: [task.result.id], status: 'active' })
+  const planId = plan.result.id
+  assert.deepEqual(plan.overview.items.plans[0].tasks, [task.result.id])
+  const planUpdated = await pk.execute('project.updatePlan', { path: dir, id: planId, tasks: [] })
+  assert.deepEqual(planUpdated.overview.items.plans[0].linkedTaskIds, [], 'removing a plan task also clears the task.planId reverse link')
+  assert.equal(planUpdated.overview.items.tasks[0].planId, '')
+  await pk.execute('project.updatePlan', { path: dir, id: planId, tasks: [task.result.id] })
+  const linkedIssue = await pk.execute('project.createIssue', { path: dir, title: '关联清理', tasks: [task.result.id] })
+  const removedTask = await pk.execute('project.deleteItem', { path: dir, kind: 'tasks', id: task.result.id })
+  assert.deepEqual(removedTask.overview.items.plans.find(p => p.id === planId).tasks, [], 'deleting a task removes plan references')
+  assert.deepEqual(removedTask.overview.items.issues.find(i => i.id === linkedIssue.result.id).tasks, [], 'deleting a task removes issue references')
+  const deleted = await pk.execute('project.deleteItem', { path: dir, kind: 'issue', id: issueId })
+  assert.equal(deleted.result.deleted, true)
+  assert.equal(deleted.overview.counts.issues, 1)
+  assert.equal(deleted.overview.items.issues[0].id, linkedIssue.result.id)
+})
+
+test('createIssue and createPlan reject explicit invalid enums and only default omitted fields', async () => {
+  const pk = new ProjectKnowledge()
+  const dir = tempWorkspace(null)
+  await pk.ensureInit(dir)
+  await assertCode(() => pk.createIssue(dir, { title: '非法类型', type: 'bogus' }), 'invalid_issue_type')
+  await assertCode(() => pk.createIssue(dir, { title: '非法严重程度', severity: 'bogus' }), 'invalid_severity')
+  await assertCode(() => pk.createIssue(dir, { title: '非法状态', status: 'bogus' }), 'invalid_status')
+  await assertCode(() => pk.createIssue(dir, { title: '空类型', type: '' }), 'invalid_issue_type')
+  await assertCode(() => pk.createIssue(dir, { title: '空状态', status: '' }), 'invalid_status')
+  await assertCode(() => pk.createPlan(dir, { title: '非法方案状态', status: 'bogus' }), 'invalid_status')
+  await assertCode(() => pk.createDoc(dir, { title: '非法方案文档状态', kind: 'plans', status: 'bogus' }), 'invalid_status')
+  let ov = await pk.overview(dir)
+  assert.equal(ov.counts.issues, 0)
+  assert.equal(ov.counts.plans, 0)
+
+  const issue = await pk.createIssue(dir, { title: '使用默认值的问题' })
+  assert.equal(issue.type, 'bug')
+  assert.equal(issue.severity, 'medium')
+  assert.equal(issue.status, 'open')
+  const plan = await pk.createPlan(dir, { title: '使用默认值的方案' })
+  assert.equal(plan.status, 'draft')
+  ov = await pk.overview(dir)
+  assert.equal(ov.counts.issues, 1)
+  assert.equal(ov.counts.plans, 1)
+})
+
+test('issue sub-problem status table is parsed into per-problem states for the UI progress bar', async () => {
+  const body = [
+    '## 问题状态',
+    '',
+    '| 问题 | 状态 |',
+    '| --- | --- |',
+    '| P1 普通会话选择器不显示 | 已修复 |',
+    '| P2 版本元数据不一致 | 送测 |',
+    '| P3 非法枚举静默回退 | 待修复 |',
+  ].join('\n')
+  assert.deepEqual(parseIssueProblems(body), [
+    { title: 'P1 普通会话选择器不显示', status: 'fixed' },
+    { title: 'P2 版本元数据不一致', status: 'testing' },
+    { title: 'P3 非法枚举静默回退', status: 'open' },
+  ])
+  assert.deepEqual(parseIssueProblems([
+    '## 问题状态', '', '| 问题 | 状态 | 严重程度 |', '| --- | --- | --- |',
+    '| P1 选择器 | 已修复 | 阻断 |', '| P2 版本 | 送测 | 严重 |', '| P3 枚举 | 待修复 | 一般 |',
+  ].join('\n')), [
+    { title: 'P1 选择器', status: 'fixed', severity: 'blocker' },
+    { title: 'P2 版本', status: 'testing', severity: 'critical' },
+    { title: 'P3 枚举', status: 'open', severity: 'low' },
+  ])
+  assert.deepEqual(parseIssueProblems('没有状态表'), [])
+  assert.match(DEFAULT_PROJECT_README, /## 问题状态/)
+  assert.match(DEFAULT_PROJECT_README, /修改对应行的状态单元格/)
+  const pk = new ProjectKnowledge()
+  const dir = tempWorkspace(null)
+  await pk.ensureInit(dir)
+  await pk.writeFile(dir, 'issues/I-001-multi.md', [
+    '---', 'id: I-001', 'title: 多问题审核文档', 'status: testing', 'type: bug', 'severity: high', '---', '',
+    '# 多问题审核文档', '', body, '',
+  ].join('\n'))
+  const ov = await pk.overview(dir)
+  const issue = ov.items.issues.find(i => i.id === 'I-001')
+  assert.deepEqual(issue.problems, [
+    { title: 'P1 普通会话选择器不显示', status: 'fixed', severity: 'critical' },
+    { title: 'P2 版本元数据不一致', status: 'testing', severity: 'critical' },
+    { title: 'P3 非法枚举静默回退', status: 'open', severity: 'critical' },
+  ])
+})
+
+test('issues and tasks can be archived without deleting their files, and hidden from overview', async () => {
+  const pk = new ProjectKnowledge()
+  const dir = tempWorkspace(null)
+  await pk.ensureInit(dir)
+  const issue = await pk.createIssue(dir, { title: '待归档问题', severity: 'high' })
+  const task = await pk.upsertTask(dir, { title: '待归档任务', status: 'done' })
+  const plan = await pk.createPlan(dir, { title: '不可归档方案' })
+  const archivedIssue = await pk.execute('project.archiveItem', { path: dir, kind: 'issues', id: issue.id })
+  assert.equal(archivedIssue.result.archived, true)
+  assert.equal(archivedIssue.overview.counts.issues, 0)
+  assert.equal(archivedIssue.overview.items.issues.length, 0)
+  assert.equal(existsSync(join(dir, '.project', issue.file)), true, 'archive keeps the issue file')
+  assert.equal(splitFrontmatter(readFileSync(join(dir, '.project', issue.file), 'utf8')).data.archived, true)
+
+  const archivedTask = await pk.execute('project.archiveItem', { path: dir, kind: 'tasks', id: task.id })
+  assert.equal(archivedTask.result.archived, true)
+  assert.equal(archivedTask.overview.counts.tasks, 0)
+  assert.equal(archivedTask.overview.items.tasks.length, 0)
+  assert.equal(existsSync(join(dir, '.project', task.file)), true, 'archive keeps the task file')
+  assert.equal(splitFrontmatter(readFileSync(join(dir, '.project', task.file), 'utf8')).data.archived, true)
+  assert.doesNotMatch(archivedTask.overview.summary, /待归档问题|待归档任务/)
+
+  await assertCode(() => pk.archiveItem(dir, { kind: 'plans', id: plan.id }), 'archive_not_supported')
+  assert.equal(existsSync(join(dir, '.project', plan.file)), true)
+})
+
+test('ProjectKnowledge: fix summaries keep multi-line content across reloads and plan reassignment clears old links', async () => {
+  const pk = new ProjectKnowledge()
+  const dir = tempWorkspace(null)
+  await pk.ensureInit(dir)
+  const issue = await pk.createIssue(dir, { title: '多行修复记录', type: 'bug', severity: 'high' })
+  await pk.recordIssueFix(dir, {
+    id: issue.id,
+    summary: '第一行说明\n第二行说明',
+    files: ['src/a.js'],
+    result: 'pending',
+    note: '复测备注第一行\n复测备注第二行',
+  })
+  let ov = await pk.overview(dir)
+  let item = ov.items.issues.find(i => i.id === issue.id)
+  assert.equal(item.status, 'testing')
+  assert.equal(item.fixRounds[0].summary, '第一行说明 第二行说明', 'multi-line summary survives overview parsing')
+  assert.equal(item.fixRounds[0].note, '复测备注第一行 复测备注第二行', 'multi-line note survives overview parsing')
+  assert.match(ov.summary, /修复记录 1 轮/)
+  assert.doesNotMatch(ov.summary, /已修复 1 轮/, 'an issue still in testing is not reported as already fixed')
+  const passed = await pk.resolveIssueTest(dir, { id: issue.id, passed: true })
+  assert.equal(passed.status, 'fixed')
+  ov = await pk.overview(dir)
+  item = ov.items.issues.find(i => i.id === issue.id)
+  assert.equal(item.fixRounds[0].result, 'passed')
+  assert.equal(item.fixRounds[0].note, '复测备注第一行 复测备注第二行')
+
+  const planA = await pk.createPlan(dir, { title: '方案甲' })
+  const planB = await pk.createPlan(dir, { title: '方案乙' })
+  const task = await pk.upsertTask(dir, { title: '跨方案任务', status: 'doing', planId: planA.id })
+  await pk.updatePlan(dir, { id: planA.id, tasks: [task.id, 'T-999'] })
+  await pk.upsertTask(dir, { id: task.id, planId: planB.id })
+  ov = await pk.overview(dir)
+  assert.deepEqual(ov.items.plans.find(p => p.id === planA.id).tasks, ['T-999'], 'the old plan drops only the reassigned task and keeps other links')
+  assert.deepEqual(ov.items.plans.find(p => p.id === planA.id).linkedTaskIds, ['T-999'])
+  assert.ok(ov.items.plans.find(p => p.id === planB.id).linkedTaskIds.includes(task.id))
+  assert.deepEqual(ov.items.tasks.find(t => t.id === task.id).planIds, [planB.id], 'the moved task is no longer shown under its old plan')
+  // Detaching the task removes it from the new plan too.
+  await pk.upsertTask(dir, { id: task.id, planId: '' })
+  ov = await pk.overview(dir)
+  assert.deepEqual(ov.items.tasks.find(t => t.id === task.id).planIds, [])
+  assert.equal(ov.items.plans.some(p => p.linkedTaskIds.includes(task.id)), false)
 })

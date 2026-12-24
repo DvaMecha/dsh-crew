@@ -10,6 +10,12 @@ import { CrewError } from './domain.js'
 import {
   ITEM_KINDS, SUMMARY_FILE, STATUS_BY_KIND, DEFAULT_PROJECT_README, defaultProjectYaml,
   parseYaml, splitFrontmatter, replaceFrontmatterFields, renderSummary,
+  ISSUE_SEVERITIES,
+  normalizeIssueStatus, normalizeTaskStatus, normalizePlanStatus, normalizeIssueType,
+  normalizeSeverity, normalizeFixResult, normalizeList, parseFixRounds,
+  replaceFixRoundsSection, parseTaskChecklist, taskCompletionOf, extractBodySection, normalizeFixText,
+  parseIssueProblems, normalizeIssueProblems,
+  problemSeverityFromIssue,
 } from './project-format.js'
 
 const MAX_READ_BYTES = 1024 * 1024
@@ -18,7 +24,6 @@ const MAX_FILES = 600
 const MAX_SCAN_BYTES = 256 * 1024
 const MAX_DEPTH = 6
 const ALLOWED_EXT = /\.(md|markdown|ya?ml|json|txt)$/i
-const ISSUE_SEVERITIES = ['low', 'medium', 'high', 'critical']
 const TASK_PRIORITIES = ['low', 'medium', 'high']
 
 let writeSeq = 0
@@ -269,8 +274,66 @@ export class ProjectKnowledge {
         if (!item.id) item.id = stem
         if (!item.title) item.title = stem
         if (kind !== 'docs' && !item.status) item.status = kind === 'issues' ? 'open' : kind === 'decisions' ? 'proposed' : kind === 'tasks' ? 'todo' : 'planned'
+        const parsedBody = kind === 'issues' || kind === 'plans' || kind === 'tasks' ? splitFrontmatter(entry.text).body : ''
+        if (kind === 'issues') {
+          item.status = normalizeIssueStatus(item.status)
+          item.type = normalizeIssueType(item.type)
+          item.severity = normalizeSeverity(item.severity)
+          item.files = normalizeList(item.files)
+          const taskRefs = normalizeList(item.tasks)
+          if (item.taskId) {
+            for (const ref of normalizeList(item.taskId)) if (!taskRefs.includes(ref)) taskRefs.push(ref)
+          }
+          item.tasks = taskRefs
+          delete item.taskId
+          item.fixRounds = parseFixRounds(parsedBody)
+          const frontmatterProblems = normalizeIssueProblems(item.problems)
+          item.problems = parseIssueProblems(parsedBody)
+          if (!item.problems.length) item.problems = frontmatterProblems.length ? frontmatterProblems : normalizeIssueProblems(item.problemList || item.subIssues)
+          item.problems = item.problems.map(problem => ({
+            ...problem,
+            severity: problem.severity || problemSeverityFromIssue(item.severity),
+          }))
+          item.description = extractBodySection(parsedBody, '现象')
+            || parsedBody.replace(/^\s*#\s+.*(?:\r?\n)+/, '').trim()
+          item.workaround = extractBodySection(parsedBody, '临时方案')
+          item.body = parsedBody
+        } else if (kind === 'plans') {
+          item.status = normalizePlanStatus(item.status)
+          item.tasks = normalizeList(item.tasks)
+          item.dependsOn = normalizeList(item.dependsOn)
+          item.body = parsedBody
+        } else if (kind === 'tasks') {
+          item.status = normalizeTaskStatus(item.status)
+          item.dependsOn = normalizeList(item.dependsOn)
+          item.planId = item.planId ? String(item.planId).trim() : ''
+          if (item.progress !== undefined && item.progress !== null && String(item.progress).trim() !== '') {
+            const progress = Number(item.progress)
+            if (Number.isFinite(progress)) item.progress = Math.max(0, Math.min(100, Math.round(progress)))
+          }
+          item.checklist = parseTaskChecklist(parsedBody)
+          item.body = parsedBody
+          item.completion = taskCompletionOf(item)
+        }
+        if ((kind === 'issues' || kind === 'tasks') && (item.archived === true || item.archived === 'true')) continue
         items[kind].push(item)
       }
+    }
+    for (const task of items.tasks) {
+      task.issueIds = items.issues.filter(issue => issue.tasks.includes(task.id)).map(issue => issue.id)
+      const planIds = []
+      if (task.planId) planIds.push(task.planId)
+      for (const plan of items.plans) {
+        if (plan.tasks.includes(task.id) && !planIds.includes(plan.id)) planIds.push(plan.id)
+      }
+      task.planIds = planIds
+    }
+    for (const plan of items.plans) {
+      const linked = plan.tasks.slice()
+      for (const task of items.tasks) {
+        if (task.planId === plan.id && !linked.includes(task.id)) linked.push(task.id)
+      }
+      plan.linkedTaskIds = linked
     }
 
     const manifest = {
@@ -447,7 +510,10 @@ export class ProjectKnowledge {
     if (!ITEM_KINDS.includes(kind)) throw new CrewError('invalid_item_kind', `未知的项目条目类型：${kind}`)
     const allowed = STATUS_BY_KIND[kind]
     if (!Array.isArray(allowed)) throw new CrewError('status_not_supported', `${kind} 不支持状态流转`)
-    const status = String(payload.status || '')
+    const rawStatus = String(payload.status || '')
+    const status = kind === 'issues' ? normalizeIssueStatus(rawStatus, '')
+      : kind === 'tasks' ? normalizeTaskStatus(rawStatus, '')
+        : kind === 'plans' ? normalizePlanStatus(rawStatus, '') : rawStatus
     if (!allowed.includes(status)) throw new CrewError('invalid_status', `${kind} 不支持状态 ${status}（允许：${allowed.join(' / ')}）`)
     const rootReal = await this.resolveWorkspace(workspacePath)
     return withWorkspaceLock(rootReal, async () => {
@@ -468,25 +534,307 @@ export class ProjectKnowledge {
       const title = String(payload.title || '').trim()
       if (!title) throw new CrewError('title_required', '请填写 issue 标题')
       if (title.length > 200) throw new CrewError('title_too_long', '标题过长（最多 200 字）')
-      const severity = ISSUE_SEVERITIES.includes(payload.severity) ? payload.severity : 'medium'
-      const body = `# ${title}\n\n## 现象\n\n${String(payload.description || '').trim() || '待补充'}\n\n## 临时方案\n\n${String(payload.workaround || '').trim() || '暂无'}\n\n## 修复后\n\n把 \`status\` 改为 \`fixed\`，不要删除本文件。\n`
+      const type = payload.type === undefined ? 'bug' : normalizeIssueType(payload.type, '')
+      if (!type) throw new CrewError('invalid_issue_type', `issue 类型无效：${String(payload.type)}（允许：bug / optimization / security / performance / other）`)
+      const severity = payload.severity === undefined ? 'medium' : normalizeSeverity(payload.severity, '')
+      if (!severity) throw new CrewError('invalid_severity', `严重程度无效：${String(payload.severity)}（允许：low / medium / high / critical）`)
+      const status = payload.status === undefined ? 'open' : normalizeIssueStatus(payload.status, '')
+      if (!status) throw new CrewError('invalid_status', `issue 不支持状态 ${String(payload.status)}（允许：${STATUS_BY_KIND.issues.join(' / ')}）`)
+      const files = normalizeList(payload.files)
+      const taskRefs = normalizeList(payload.tasks)
+      for (const ref of normalizeList(payload.taskId)) if (!taskRefs.includes(ref)) taskRefs.push(ref)
+      const moduleName = String(payload.module || '').trim()
+      const body = `# ${title}\n\n## 现象\n\n${String(payload.description || '').trim() || '待补充'}\n\n## 临时方案\n\n${String(payload.workaround || '').trim() || '暂无'}\n\n## 修复记录\n\n暂无。\n`
       for (let attempt = 0; attempt < 50; attempt++) {
         const id = await this.#nextId(rootReal, 'issues', 'I')
         const rel = `issues/${id}-${slugify(title, 'issue')}.md`
         const text = replaceFrontmatterFields(body, {
-          id, title, status: 'open', severity,
-          ...(payload.module ? { module: String(payload.module).trim() } : {}),
+          id, title, status, type, severity,
+          ...(moduleName ? { module: moduleName } : {}),
+          ...(files.length ? { files } : {}),
+          ...(taskRefs.length ? { tasks: taskRefs } : {}),
           createdAt: today(),
         })
         try {
           await this.#createExclusive(rootReal, rel, text)
-          return { id, file: rel, status: 'open' }
+          return { id, file: rel, status, type, severity, files, tasks: taskRefs }
         } catch (err) {
           if (err && err.code === 'EEXIST') continue
           throw err
         }
       }
       throw new CrewError('id_allocation_failed', '无法分配唯一的 Issue 编号，请重试', 409)
+    })
+  }
+
+  async updateIssue(workspacePath, payload = {}) {
+    const rootReal = await this.resolveWorkspace(workspacePath)
+    return withWorkspaceLock(rootReal, async () => {
+      const item = await this.#findItem(rootReal, 'issues', { id: payload.id, file: payload.file })
+      const id = String(item.data.id || String(payload.id || '').trim())
+      const fields = {}
+      if (payload.title !== undefined) {
+        const title = String(payload.title || '').trim()
+        if (!title) throw new CrewError('title_required', '请填写 issue 标题')
+        if (title.length > 200) throw new CrewError('title_too_long', '标题过长（最多 200 字）')
+        fields.title = title
+      }
+      if (payload.status !== undefined) {
+        const status = normalizeIssueStatus(payload.status, '')
+        if (!status) throw new CrewError('invalid_status', `issue 不支持状态 ${String(payload.status)}（允许：${STATUS_BY_KIND.issues.join(' / ')}）`)
+        fields.status = status
+      }
+      if (payload.type !== undefined) {
+        const type = normalizeIssueType(payload.type, '')
+        if (!type) throw new CrewError('invalid_issue_type', `issue 类型无效：${String(payload.type)}（允许：bug / optimization / security / performance / other）`)
+        fields.type = type
+      }
+      if (payload.severity !== undefined) {
+        const rawSeverity = String(payload.severity || '')
+        const severity = normalizeSeverity(rawSeverity, '')
+        if (!severity || !ISSUE_SEVERITIES.includes(severity)) throw new CrewError('invalid_severity', `严重程度无效：${rawSeverity}（允许：low / medium / high / critical）`)
+        fields.severity = severity
+      }
+      if (payload.module !== undefined) fields.module = String(payload.module || '').trim()
+      if (payload.files !== undefined) fields.files = normalizeList(payload.files)
+      if (payload.tasks !== undefined || payload.taskId !== undefined) {
+        const taskRefs = normalizeList(payload.tasks)
+        for (const ref of normalizeList(payload.taskId)) if (!taskRefs.includes(ref)) taskRefs.push(ref)
+        fields.tasks = taskRefs
+      }
+      let nextText = item.text
+      if (fields.title) nextText = nextText.replace(/^#\s+.*$/m, `# ${fields.title}`)
+      nextText = replaceFrontmatterFields(nextText, fields)
+      await this.#writeFileUnlocked(rootReal, item.rel, nextText)
+      return {
+        id, file: item.rel,
+        status: fields.status || normalizeIssueStatus(item.data.status),
+        type: fields.type || normalizeIssueType(item.data.type),
+        severity: fields.severity || normalizeSeverity(item.data.severity),
+        files: fields.files || normalizeList(item.data.files),
+        tasks: fields.tasks || normalizeList(item.data.tasks),
+      }
+    })
+  }
+
+  async recordIssueFix(workspacePath, payload = {}) {
+    const rootReal = await this.resolveWorkspace(workspacePath)
+    return withWorkspaceLock(rootReal, async () => {
+      const item = await this.#findItem(rootReal, 'issues', { id: payload.id, file: payload.file })
+      const summary = normalizeFixText(payload.summary || payload.description || '')
+      if (!summary) throw new CrewError('summary_required', '请填写本轮修复摘要')
+      if (summary.length > 4000) throw new CrewError('summary_too_long', '修复摘要过长（最多 4000 字）')
+      const result = normalizeFixResult(payload.result, 'pending')
+      const rawStatus = payload.status !== undefined && String(payload.status).trim()
+        ? String(payload.status)
+        : result === 'failed' ? 'open' : result === 'passed' ? 'fixed' : 'testing'
+      const status = normalizeIssueStatus(rawStatus, '')
+      if (!status) throw new CrewError('invalid_status', `issue 不支持状态 ${rawStatus}`)
+      const files = normalizeList(payload.files)
+      const note = normalizeFixText(payload.note || '')
+      const parsed = splitFrontmatter(item.text)
+      const rounds = parseFixRounds(parsed.body)
+      const nextNumber = rounds.reduce((max, round) => Math.max(max, Number(round.round) || 0), 0) + 1
+      const round = { round: nextNumber, date: today(), summary, files, result, note, status }
+      rounds.push(round)
+      const fm = item.text.match(/^(---\r?\n[\s\S]*?\r?\n---\r?\n?)([\s\S]*)$/)
+      const front = fm ? fm[1] : '---\n---\n\n'
+      const body = replaceFixRoundsSection(parsed.body, rounds)
+      const allFiles = normalizeList([...normalizeList(item.data.files), ...files])
+      let nextText = `${front}${body}`
+      nextText = replaceFrontmatterFields(nextText, { status, ...(allFiles.length ? { files: allFiles } : {}) })
+      await this.#writeFileUnlocked(rootReal, item.rel, nextText)
+      return {
+        id: String(item.data.id || String(payload.id || '').trim()), file: item.rel,
+        round: nextNumber, status, result, summary, files, note,
+      }
+    })
+  }
+
+  async resolveIssueTest(workspacePath, payload = {}) {
+    const rootReal = await this.resolveWorkspace(workspacePath)
+    return withWorkspaceLock(rootReal, async () => {
+      const item = await this.#findItem(rootReal, 'issues', { id: payload.id, file: payload.file })
+      const currentStatus = normalizeIssueStatus(item.data.status)
+      if (currentStatus !== 'testing') {
+        throw new CrewError('invalid_issue_state', '只有状态为「送测」的 issue 才能登记测试结果', 409)
+      }
+      let result = ''
+      if (payload.result !== undefined) result = normalizeFixResult(payload.result, '')
+      else if (payload.passed === true) result = 'passed'
+      else if (payload.passed === false) result = 'failed'
+      if (result !== 'passed' && result !== 'failed') {
+        throw new CrewError('invalid_result', '测试结果必须是 passed / failed（通过或未通过）')
+      }
+      const status = result === 'passed' ? 'fixed' : 'open'
+      const note = payload.note !== undefined ? String(payload.note || '').trim() : undefined
+      const parsed = splitFrontmatter(item.text)
+      const rounds = parseFixRounds(parsed.body)
+      let body = parsed.body
+      let lastRound = null
+      if (rounds.length) {
+        lastRound = rounds[rounds.length - 1]
+        lastRound.result = result
+        if (note !== undefined) lastRound.note = note
+        lastRound.status = status
+        body = replaceFixRoundsSection(body, rounds)
+      }
+      const fm = item.text.match(/^(---\r?\n[\s\S]*?\r?\n---\r?\n?)([\s\S]*)$/)
+      const front = fm ? fm[1] : '---\n---\n\n'
+      const nextText = replaceFrontmatterFields(`${front}${body}`, { status })
+      await this.#writeFileUnlocked(rootReal, item.rel, nextText)
+      return {
+        id: String(item.data.id || String(payload.id || '').trim()), file: item.rel,
+        status, result, round: lastRound ? lastRound.round : null,
+      }
+    })
+  }
+
+  async updatePlan(workspacePath, payload = {}) {
+    const rootReal = await this.resolveWorkspace(workspacePath)
+    return withWorkspaceLock(rootReal, async () => {
+      const item = await this.#findItem(rootReal, 'plans', { id: payload.id, file: payload.file })
+      const oldTitle = String(item.data.title || '')
+      const fields = {}
+      if (payload.title !== undefined) {
+        const title = String(payload.title || '').trim()
+        if (!title) throw new CrewError('title_required', '请填写方案标题')
+        if (title.length > 200) throw new CrewError('title_too_long', '标题过长（最多 200 字）')
+        fields.title = title
+      }
+      if (payload.status !== undefined) {
+        const status = normalizePlanStatus(payload.status, '')
+        if (!status) throw new CrewError('invalid_status', `方案不支持状态 ${String(payload.status)}`)
+        fields.status = status
+      }
+      if (payload.tasks !== undefined) fields.tasks = normalizeList(payload.tasks)
+      if (payload.dependsOn !== undefined) fields.dependsOn = normalizeList(payload.dependsOn)
+      if (payload.module !== undefined) fields.module = String(payload.module || '').trim()
+      let nextText = item.text
+      const nextTitle = fields.title || oldTitle
+      if (payload.description !== undefined) {
+        const fm = item.text.match(/^(---\r?\n[\s\S]*?\r?\n---\r?\n?)([\s\S]*)$/)
+        const front = fm ? fm[1] : '---\n---\n\n'
+        nextText = `${front}# ${nextTitle}\n\n${String(payload.description || '').trim()}\n`
+      } else if (fields.title) {
+        nextText = nextText.replace(/^#\s+.*$/m, `# ${fields.title}`)
+      }
+      nextText = replaceFrontmatterFields(nextText, fields)
+      await this.#writeFileUnlocked(rootReal, item.rel, nextText)
+      if (payload.tasks !== undefined) {
+        const planId = String(item.data.id || String(payload.id || '').trim())
+        const nextTasks = normalizeList(fields.tasks)
+        const taskFiles = await this.#listKindFiles(rootReal, 'tasks')
+        for (const taskFile of taskFiles) {
+          const linkedPlanId = String(taskFile.data.planId || '').trim()
+          const taskId = String(taskFile.data.id || taskFile.name.replace(/\.(md|markdown)$/i, '')).trim()
+          if (linkedPlanId === planId && !nextTasks.includes(taskId)) {
+            await this.#writeAtomic(taskFile.abs, replaceFrontmatterFields(taskFile.text, { planId: null }))
+          }
+        }
+      }
+      return {
+        id: String(item.data.id || String(payload.id || '').trim()), file: item.rel,
+        status: fields.status || normalizePlanStatus(item.data.status),
+        tasks: fields.tasks || normalizeList(item.data.tasks),
+        dependsOn: fields.dependsOn || normalizeList(item.data.dependsOn),
+      }
+    })
+  }
+
+  async createPlan(workspacePath, payload = {}) {
+    const rootReal = await this.resolveWorkspace(workspacePath)
+    return withWorkspaceLock(rootReal, async () => {
+      await this.#requireProjectDir(rootReal)
+      const title = String(payload.title || '').trim()
+      if (!title) throw new CrewError('title_required', '新建方案需要标题')
+      if (title.length > 200) throw new CrewError('title_too_long', '标题过长（最多 200 字）')
+      const status = payload.status === undefined ? 'draft' : normalizePlanStatus(payload.status, '')
+      if (!STATUS_BY_KIND.plans.includes(status)) throw new CrewError('invalid_status', `方案不支持状态 ${String(payload.status)}`)
+      const tasks = normalizeList(payload.tasks)
+      const dependsOn = normalizeList(payload.dependsOn)
+      const moduleName = String(payload.module || '').trim()
+      const slug = String(payload.slug || '').trim().replace(/[^a-zA-Z0-9\u4e00-\u9fa5_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 80) || slugify(title, 'plan')
+      const body = `# ${title}\n\n${String(payload.description || payload.body || '').trim() || '（待补充方案说明）'}\n`
+      for (let attempt = 0; attempt < 50; attempt++) {
+        const id = await this.#nextId(rootReal, 'plans', 'P')
+        const rel = `plans/${id}-${slug}.md`
+        const text = replaceFrontmatterFields(body, {
+          id, title, status,
+          ...(moduleName ? { module: moduleName } : {}),
+          ...(tasks.length ? { tasks } : {}),
+          ...(dependsOn.length ? { dependsOn } : {}),
+          createdAt: today(),
+        })
+        try {
+          await this.#createExclusive(rootReal, rel, text)
+          return { id, file: rel, status, tasks, dependsOn, created: true }
+        } catch (err) {
+          if (err && err.code === 'EEXIST') continue
+          throw err
+        }
+      }
+      throw new CrewError('id_allocation_failed', '无法分配唯一的方案编号，请重试', 409)
+    })
+  }
+
+  async deleteItem(workspacePath, payload = {}) {
+    const rootReal = await this.resolveWorkspace(workspacePath)
+    return withWorkspaceLock(rootReal, async () => {
+      const rawKind = String(payload.kind || '')
+      const kind = ({ issue: 'issues', plan: 'plans', task: 'tasks' })[rawKind] || rawKind
+      if (!['issues', 'plans', 'tasks'].includes(kind)) {
+        throw new CrewError('delete_not_supported', '只能手动删除 issues / plans / tasks 条目', 400)
+      }
+      const item = await this.#findItem(rootReal, kind, { id: payload.id, file: payload.file })
+      const deletedId = String(item.data.id || String(payload.id || '').trim()).trim()
+      const clean = async (file, fields) => {
+        const next = replaceFrontmatterFields(file.text, fields)
+        if (next !== file.text) await this.#writeAtomic(file.abs, next)
+      }
+      if (kind === 'tasks') {
+        for (const plan of await this.#listKindFiles(rootReal, 'plans')) {
+          const tasks = normalizeList(plan.data.tasks)
+          if (tasks.includes(deletedId)) await clean(plan, { tasks: tasks.filter(id => id !== deletedId) })
+        }
+        for (const issue of await this.#listKindFiles(rootReal, 'issues')) {
+          const tasks = normalizeList(issue.data.tasks)
+          if (tasks.includes(deletedId)) await clean(issue, { tasks: tasks.filter(id => id !== deletedId) })
+        }
+        for (const other of await this.#listKindFiles(rootReal, 'tasks')) {
+          if (other.rel === item.rel) continue
+          const deps = normalizeList(other.data.dependsOn)
+          if (deps.includes(deletedId)) await clean(other, { dependsOn: deps.filter(id => id !== deletedId) })
+        }
+      } else if (kind === 'plans') {
+        for (const task of await this.#listKindFiles(rootReal, 'tasks')) {
+          if (String(task.data.planId || '').trim() === deletedId) await clean(task, { planId: null })
+        }
+        for (const other of await this.#listKindFiles(rootReal, 'plans')) {
+          if (other.rel === item.rel) continue
+          const deps = normalizeList(other.data.dependsOn)
+          if (deps.includes(deletedId)) await clean(other, { dependsOn: deps.filter(id => id !== deletedId) })
+        }
+      }
+      await unlink(item.abs)
+      await this.#syncSummaryUnlocked(rootReal)
+      return { kind, id: String(item.data.id || String(payload.id || '').trim()), file: item.rel, deleted: true }
+    })
+  }
+
+  async archiveItem(workspacePath, payload = {}) {
+    const rootReal = await this.resolveWorkspace(workspacePath)
+    return withWorkspaceLock(rootReal, async () => {
+      const rawKind = String(payload.kind || '')
+      const kind = ({ issue: 'issues', task: 'tasks' })[rawKind] || rawKind
+      if (!['issues', 'tasks'].includes(kind)) {
+        throw new CrewError('archive_not_supported', '只能归档 issues / tasks 条目', 400)
+      }
+      const item = await this.#findItem(rootReal, kind, { id: payload.id, file: payload.file })
+      const id = String(item.data.id || String(payload.id || '').trim()).trim()
+      const nextText = replaceFrontmatterFields(item.text, { archived: true, archivedAt: today() })
+      await this.#writeFileUnlocked(rootReal, item.rel, nextText)
+      return { kind, id, file: item.rel, archived: true }
     })
   }
 
@@ -540,11 +888,20 @@ export class ProjectKnowledge {
     return withWorkspaceLock(rootReal, async () => {
       await this.#requireProjectDir(rootReal)
       const hasStatus = payload.status !== undefined
-      const status = hasStatus ? String(payload.status) : 'todo'
+      const status = hasStatus ? normalizeTaskStatus(payload.status, '') : 'todo'
       if (!STATUS_BY_KIND.tasks.includes(status)) throw new CrewError('invalid_status', `任务状态无效（允许：${STATUS_BY_KIND.tasks.join(' / ')}）`)
       const hasPriority = payload.priority !== undefined
       const priority = hasPriority ? String(payload.priority) : 'medium'
       if (!TASK_PRIORITIES.includes(priority)) throw new CrewError('invalid_priority', '任务优先级只能是 low / medium / high')
+      let progress
+      if (payload.progress !== undefined) {
+        if (payload.progress === null || String(payload.progress).trim() === '') progress = null
+        else {
+          const n = Number(payload.progress)
+          if (!Number.isFinite(n) || n < 0 || n > 100) throw new CrewError('invalid_progress', '任务进度必须是 0–100 的数字')
+          progress = Math.round(n)
+        }
+      }
 
       // R02 re-review: explicit IDs are normalized ONCE before validation,
       // lookup and allocation. " T-001 " and "T-001" denote the same task.
@@ -572,9 +929,29 @@ export class ProjectKnowledge {
         if (hasPriority) fields.priority = priority
         if (payload.assignee !== undefined) fields.assignee = String(payload.assignee || '')
         if (payload.roomId !== undefined) fields.roomId = String(payload.roomId || '')
+        if (payload.planId !== undefined) fields.planId = String(payload.planId || '').trim()
+        if (payload.dependsOn !== undefined) fields.dependsOn = normalizeList(payload.dependsOn)
+        if (payload.progress !== undefined) fields.progress = progress
         text = replaceFrontmatterFields(text, fields)
         await this.#writeFileUnlocked(rootReal, existing.rel, text)
-        return { id: String(existing.data.id || requestedId).trim(), file: existing.rel, created: false }
+        const savedId = String(existing.data.id || requestedId).trim()
+        // Moving a task to another plan (or detaching it) also drops the
+        // reverse link from any other plan's explicit tasks list, otherwise
+        // the overview would keep showing it under the old plan as well.
+        if (payload.planId !== undefined) {
+          const previousPlanId = String(existing.data.planId || '').trim()
+          const nextPlanId = String(payload.planId || '').trim()
+          if (nextPlanId !== previousPlanId) {
+            for (const plan of await this.#listKindFiles(rootReal, 'plans')) {
+              const planId = String(plan.data.id || '').trim()
+              const planTasks = normalizeList(plan.data.tasks)
+              if (planId !== nextPlanId && planTasks.includes(savedId)) {
+                await this.#writeAtomic(plan.abs, replaceFrontmatterFields(plan.text, { tasks: planTasks.filter(id => id !== savedId) }))
+              }
+            }
+          }
+        }
+        return { id: savedId, file: existing.rel, created: false }
       }
 
       const title = String(payload.title || '').trim()
@@ -589,6 +966,10 @@ export class ProjectKnowledge {
           ...(payload.assignee !== undefined ? { assignee: String(payload.assignee || '') } : {}),
           ...(payload.roomId !== undefined ? { roomId: String(payload.roomId || '') } : {}),
           ...(payload.createdBy !== undefined ? { createdBy: String(payload.createdBy || '') } : {}),
+          ...(payload.planId !== undefined ? { planId: String(payload.planId || '').trim() } : {}),
+          ...(payload.dependsOn !== undefined ? { dependsOn: normalizeList(payload.dependsOn) } : {}),
+          ...(payload.progress !== undefined && progress !== null ? { progress } : {}),
+          createdAt: today(),
         })
         try {
           await this.#createExclusive(rootReal, rel, text)
@@ -615,11 +996,20 @@ export class ProjectKnowledge {
       if (title.length > 200) throw new CrewError('title_too_long', '标题过长（最多 200 字）')
       const slug = String(payload.slug || '').trim().replace(/[^a-zA-Z0-9\u4e00-\u9fa5_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 80) || 'doc'
       const prefix = kind === 'features' ? 'F' : kind === 'plans' ? 'P' : 'D'
+      const planStatus = kind === 'plans' ? (payload.status === undefined ? 'draft' : normalizePlanStatus(payload.status, '')) : ''
+      if (kind === 'plans' && !STATUS_BY_KIND.plans.includes(planStatus)) throw new CrewError('invalid_status', `方案不支持状态 ${String(payload.status)}`)
+      const planTasks = kind === 'plans' ? normalizeList(payload.tasks) : []
+      const planDependsOn = kind === 'plans' ? normalizeList(payload.dependsOn) : []
+      const moduleName = String(payload.module || '').trim()
       for (let attempt = 0; attempt < 50; attempt++) {
         const id = await this.#nextId(rootReal, kind, prefix)
         const rel = `${kind}/${id}-${slug}.md`
         const text = replaceFrontmatterFields(`# ${title}\n\n${String(payload.description || '').trim() || '（待补充）'}\n`, {
-          id, title, ...(kind === 'docs' ? {} : { status: kind === 'features' ? 'planned' : 'draft' }),
+          id, title, ...(kind === 'docs' ? {} : { status: kind === 'features' ? 'planned' : planStatus }),
+          ...(kind === 'plans' && planTasks.length ? { tasks: planTasks } : {}),
+          ...(kind === 'plans' && planDependsOn.length ? { dependsOn: planDependsOn } : {}),
+          ...(kind === 'plans' && moduleName ? { module: moduleName } : {}),
+          ...(kind === 'plans' ? { createdAt: today() } : {}),
         })
         try {
           await this.#createExclusive(rootReal, rel, text)
@@ -647,6 +1037,37 @@ export class ProjectKnowledge {
       }
       case 'project.createIssue': {
         const result = await this.createIssue(payload.path, payload)
+        return { result, overview: await this.overview(payload.path) }
+      }
+      case 'project.updateIssue': {
+        const result = await this.updateIssue(payload.path, payload)
+        return { result, overview: await this.overview(payload.path) }
+      }
+      case 'project.recordIssueFix': {
+        const result = await this.recordIssueFix(payload.path, payload)
+        return { result, overview: await this.overview(payload.path) }
+      }
+      case 'project.resolveIssueTest': {
+        const result = await this.resolveIssueTest(payload.path, payload)
+        return { result, overview: await this.overview(payload.path) }
+      }
+      case 'project.createPlan': {
+        const result = await this.createPlan(payload.path, payload)
+        return { result, overview: await this.overview(payload.path) }
+      }
+      case 'project.updatePlan': {
+        const result = await this.updatePlan(payload.path, payload)
+        return { result, overview: await this.overview(payload.path) }
+      }
+      case 'project.deleteItem':
+      case 'project.delete':
+      case 'project.removeItem': {
+        const result = await this.deleteItem(payload.path, payload)
+        return { result, overview: await this.overview(payload.path) }
+      }
+      case 'project.archiveItem':
+      case 'project.archive': {
+        const result = await this.archiveItem(payload.path, payload)
         return { result, overview: await this.overview(payload.path) }
       }
       case 'project.appendDecision': {

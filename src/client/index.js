@@ -964,23 +964,6 @@ function App({ mode = 'demo', initialState = null, initialRev = 0, capabilities 
             t.id === 'employees' ? h('span', { style: { opacity: .65, fontSize: '11px' } }, String(state.employees.length)) : null,
           )),
         ),
-        h('div', { className: 'crew-top-actions' },
-          h('span', {
-            className: 'crew-mode-pill',
-        title: realAgents
-        ? `真实员工：每位员工的回复由独立的 DSH Agent 生成（按其模型绑定调用真实模型）；配置/项目知识/任务卡/会话绑定由 Host 持久化${capabilities.liveCatalog ? '' : '。模型目录本次未取到，但执行方式仍是真实员工，不会追加脚本演示回复。'}`
-        : isHost && scriptedReplies
-        ? 'Host 显式声明为 store-only：数据保存在 DSH_HOME/dsh-crew/state.json；演示回复为脚本，不调用模型'
-        : isHost
-        ? '旧版/未声明执行方式的 Host：不会追加脚本演示回复，也不保证执行是否计费；仅按 Host 返回的活动回合决定是否轮询'
-        : 'UI 交互原型：不调用模型，数据保存在浏览器本地（未连接 Host 存储）',
-        },
-        h('span', { className: 'crew-dot' }), realAgents
-          ? (capabilities.liveCatalog ? '真实员工 · DSH Agent' : '真实员工 · DSH Agent（模型目录未取到）')
-          : isHost && scriptedReplies ? 'Host 持久化 · 脚本演示'
-          : isHost ? 'Host · 执行方式未知' : 'UI 演示 · 本地数据',
-          ),
-        ),
       ),
   initialWarning ? h('div', { className: 'crew-recovery-banner', role: 'status' },
     h(Icon, { name: 'alert', size: 14 }),
@@ -1193,11 +1176,117 @@ function CrewSidebarIcon({ size = 16 } = {}) {
   return h(AITeamIcon, { size: size || 16, strokeWidth: 1.9 });
 }
 
+function CrewEmployeePicker({ ctx, sessionId, useSessions, useInput }) {
+  // `conversation.hero.options` is only rendered with a Session; keep the
+  // additional guard because this component must never act on another view.
+  const selected = useSessions(s => s.byId[sessionId]?.projectionValues?.agentPreset);
+  const locked = useSessions(s => s.byId[sessionId]?.projectionValues?.agentPresetSelectable === false);
+  const phase = useInput(s => s.phase);
+  const [roster, setRoster] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const busyRef = useRef(false);
+  const mountedRef = useRef(true);
+  const opRef = useRef(0);
+  const sessionRef = useRef(sessionId);
+  sessionRef.current = sessionId;
+  useEffect(() => {
+    mountedRef.current = true;
+    busyRef.current = false;
+    opRef.current += 1;
+    setBusy(false);
+    let active = true;
+    setError('');
+    fetchWithTimeout(`${CREW_API_BASE}/employee-sessions`, { credentials: 'same-origin', cache: 'no-store' }, 6000)
+      .then(async response => response.ok ? (await response.json()).employees : null)
+      .then(rows => { if (active) setRoster(Array.isArray(rows) ? rows : []); })
+      .catch(() => { if (active) setRoster([]); });
+    return () => { active = false; opRef.current += 1; busyRef.current = false; mountedRef.current = false; };
+  }, [sessionId]);
+  if (!sessionId || !roster?.length) return null;
+  const chosen = roster.find(e => e.presetId === selected);
+  const employeeSelected = typeof selected === 'string' && selected.startsWith('crew-employee-');
+  const editable = !busy && phase === 'plain' && !locked;
+  const readRoster = async () => {
+    const response = await fetchWithTimeout(`${CREW_API_BASE}/employee-sessions`, { credentials: 'same-origin', cache: 'no-store' }, 6000);
+    if (!response.ok) throw new Error('无法刷新员工列表，请稍后重试');
+    const body = await response.json();
+    if (!body || body.ok !== true || !Array.isArray(body.employees)) throw new Error('员工列表响应无效');
+    return body.employees;
+  };
+  const pick = async preset => {
+    if (busyRef.current || phase !== 'plain' || locked || preset === selected) return;
+    const op = ++opRef.current;
+    const sid = sessionId;
+    const stillHere = () => mountedRef.current && op === opRef.current && sessionRef.current === sid;
+    busyRef.current = true;
+    setBusy(true); setError('');
+    try {
+      if (!preset) {
+        const result = await ctx.remote.agentPresets.list();
+        if (!result.ok) throw new Error(result.error?.message || '无法读取普通对话模式');
+        const ordinary = result.value.presets.filter(p => !p.broken && !p.id.startsWith('crew-employee-'));
+        preset = (ordinary.find(p => p.isDefault) || ordinary.find(p => p.id === 'standard') || ordinary[0])?.id;
+        if (!preset) throw new Error('找不到可用的普通对话模式');
+      } else {
+        // Refresh the Host roster/cache first: profile edits must apply to this
+        // new session, and a deleted employee must not remain selectable.
+        const fresh = await readRoster();
+        if (!stillHere()) return;
+        setRoster(fresh);
+        if (!fresh.some(e => e.presetId === preset)) throw new Error('所选 AI 员工已不存在，请重新选择');
+      }
+      if (!stillHere()) return;
+      // Select on the SAME native blank Session. The Host commits the preset
+      // before the first turn; existing text, quotes and attachments stay in
+      // place and the native preset lock continues to own later turns.
+      const result = await ctx.remote.agentPresets.select(sid, preset);
+      if (!result.ok) {
+        const details = result.error?.details;
+        throw new Error((details && typeof details.reason === 'string' && details.reason) || result.error?.message || '无法选择员工');
+      }
+    } catch (e) {
+      if (stillHere()) setError(e?.message || '无法选择员工');
+    } finally {
+      if (op === opRef.current) {
+        busyRef.current = false;
+        if (mountedRef.current) setBusy(false);
+      }
+    }
+  };
+  return h('div', { role: 'group', 'aria-label': '选择 AI 员工', className: 'crew-employee-picker', style: { display: 'flex', alignItems: 'center', gap: 6, color: 'var(--dsw-alias-label-primary)', minWidth: 0, maxWidth: '100%' } },
+    h('span', { style: { fontSize: 12 } }, busy ? '正在切换…' : 'AI员工'),
+    h('div', { className: 'crew-employee-picker-list', style: { display: 'flex', alignItems: 'center', gap: 4, minWidth: 0, maxWidth: 'min(56vw, 480px)', overflowX: 'auto', overflowY: 'hidden', padding: '2px' } },
+      ...roster.map(e => {
+        const active = selected === e.presetId;
+        return h('button', {
+          type: 'button', key: e.presetId, 'aria-label': `与${e.name}对话`, 'aria-pressed': active,
+          title: `${e.name}${e.title ? ` · ${e.title}` : ''}${active ? ' · 已选择' : ''}`, disabled: !editable, onClick: () => void pick(e.presetId),
+          style: { display: 'inline-flex', alignItems: 'center', gap: 5, borderRadius: 16, padding: '1px 6px 1px 1px', cursor: editable ? 'pointer' : 'default',
+            flex: 'none', opacity: editable ? 1 : 0.68, color: 'inherit', background: 'var(--dsw-alias-bg-layer-1)',
+            border: `1px solid ${active ? 'var(--dsw-alias-state-success-primary)' : 'var(--dsw-alias-border-l1)'}` },
+        }, e.avatar
+          ? h('img', { src: e.avatar, alt: '', width: 24, height: 24, style: { borderRadius: '50%', objectFit: 'cover', boxShadow: active ? `0 0 0 2px var(--dsw-alias-state-success-primary)` : 'none' } })
+          : h('span', { 'aria-hidden': true, style: { width: 24, height: 24, lineHeight: '24px', textAlign: 'center', borderRadius: '50%', background: 'var(--dsw-alias-bg-layer-2)', boxShadow: active ? `0 0 0 2px var(--dsw-alias-state-success-primary)` : 'none' } }, Array.from(e.name || '?')[0]), e.name);
+      }),
+    ),
+    employeeSelected ? h('button', {
+      type: 'button', disabled: !editable, onClick: () => void pick(null),
+      title: '清除员工选择，继续使用普通 DSH 对话', 'aria-label': '清除员工选择，切换到普通对话',
+      style: { fontSize: 12, padding: '2px 8px', borderRadius: 12, cursor: editable ? 'pointer' : 'default', color: 'inherit',
+        opacity: editable ? 1 : 0.68, background: 'var(--dsw-alias-bg-layer-1)', border: '1px solid var(--dsw-alias-border-l1)' },
+    }, '普通对话') : null,
+    employeeSelected && !chosen ? h('span', { role: 'status', style: { fontSize: 12 } }, '所选员工已不在员工库') : null,
+    error ? h('span', { role: 'alert', style: { color: 'var(--dsw-alias-state-error-primary)' } }, error) : null,
+  );
+}
+
 module.exports = {
-  inject: ['slots', 'layout', 'uiWorkspace', 'accountUi'],
+  inject: ['slots', 'layout', 'uiWorkspace', 'accountUi', 'remote', 'remote.agentPresets'],
   apply(ctx) {
     ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: 'crew' }, CrewPanel));
     ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({ name: 'sidebar.panellist', id: 'crew', order: 15, label: 'AI团队' }, CrewSidebarIcon));
+    ctx.slots.inject('conversation.hero.options', () => ctx.slots.register({ name: 'conversation.hero.options', id: 'dsh-crew.employee-picker', order: 20 }, props => h(CrewEmployeePicker, { ...props, ctx })));
     try {
       setCrewUiContext(ctx);
       const disposeSidebar = initCrewSidebar(ctx);

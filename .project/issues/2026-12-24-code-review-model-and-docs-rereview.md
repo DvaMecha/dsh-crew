@@ -1,3 +1,16 @@
+---
+id: 2026-12-24-code-review-model-and-docs-rereview
+title: Code Review 复核问题列表
+status: fixed
+type: bug
+severity: high
+module: crew
+files: [src/client/employee-templates.js, src/client/people.js, tests/employee-create.test.mjs, lib/client.js]
+createdAt: 2026-12-24
+archived: true
+archivedAt: 2026-12-24
+---
+
 # Code Review 复核问题列表
 
 > **状态：已修复（2026-12-24 13:38:43 +08:00）**
@@ -43,12 +56,19 @@ reasoningEffort: 'medium'
 - `git diff --check`：通过
 - 新增修复测试已覆盖原 P1/P2，但尚未覆盖快速创建对非 `medium` 模型的默认档位选择。
 
-## 修复轮次摘要
+## 问题状态
 
-### 第 1 轮｜2026-12-24 13:38:43 +08:00｜lead
+| 问题 | 状态 | 严重程度 |
+| --- | --- | --- |
+| 原 P1 实时模型目录丢失推理强度信息 | 已修复 | 严重 |
+| 原 P2 docs 状态更新抛出 TypeError | 已修复 | 中等 |
+| 关联回归 P1 快速创建硬编码 medium 推理档位 | 已修复 | 严重 |
 
-- **处理内容**：`defaultQuickEmployeeModel()` 不再无条件写入 `medium`；仅当首个模型目录声明且有效的 `defaultEffort` 存在时保存该值，否则写空字符串，让 Host/模型采用默认行为。无 reasoning 模型、没有目录的场景都不会注入猜测档位。
-- **修改文件**：`src/client/employee-templates.js`、`tests/employee-create.test.mjs`、`lib/client.js`。
-- **回归测试**：快速创建首个模型支持 `low/high` 且默认 `high` 时保存 `high`；空目录/无 reasoning 时保存空档位；目录有值但默认值不在支持列表时不使用无效默认值。
-- **验证结果**：`npm run build` 通过；`npm test` **150/150 通过**；`git diff --check` 通过。
-- **后续**：关联回归关闭；原复核建议中“默认设置优先 defaultEffort，否则空字符串”已落实。后续文档类型 UI 仍应另立需求。
+## 修复记录
+
+### 第 1 轮 · 2026-12-24
+
+- 摘要：`defaultQuickEmployeeModel()` 不再无条件写入 `medium`；仅当首个模型目录声明且有效的 `defaultEffort` 存在时保存该值，否则写空字符串，让 Host/模型采用默认行为，无 reasoning 模型、没有目录的场景都不会注入猜测档位。已送测并通过复核，关联回归关闭。
+- 涉及文件：`src/client/employee-templates.js`, `tests/employee-create.test.mjs`, `lib/client.js`
+- 结果：已通过 · `npm run build` 通过；`npm test` 150/150；`git diff --check` 通过
+- 备注：回归测试覆盖首个模型支持 low/high 且默认 high 时保存 high、空目录或无 reasoning 时保存空档位、目录声明但默认值不在支持列表时不使用无效默认值；后续文档类型 UI 另立需求。

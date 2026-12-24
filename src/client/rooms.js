@@ -5,6 +5,7 @@ function RoomsView({ state, notify, onSelectRoom, onCreateRoom, onSendMessage, o
   // substitute static demo paths for real room bindings.
   const projectOptions = Array.isArray(projects) ? projects : [];
   const [tab, setTab] = useState('tasks');
+  const [sideCollapsed, setSideCollapsed] = useState(false);
   const [taskModal, setTaskModal] = useState(null); // { task: object|null, roomId }
   const [newRoomOpen, setNewRoomOpen] = useState(false);
   const [newRoomProjectPath, setNewRoomProjectPath] = useState('');
@@ -53,11 +54,13 @@ const submitTask = async (draft, explicitTaskId) => {
           onSend: onSendMessage, onNewTask: openNewTask, onEditTask: openEditTask,
     onCancel: onCancelRoom, canCancel, onOpenTrace, executionMode, scriptedReplies,
           pendingRequests: (pendingRequests || []).filter(p => p.roomId === room.id), onAnswerHitl,
+          sideCollapsed, onToggleSide: () => setSideCollapsed(v => !v),
+          onOpenSettings: () => { setSideCollapsed(false); setTab('settings'); },
         })
         : h('main', { className: 'crew-chat-main' },
         h(EmptyState, { icon: 'chat', title: '还没有选择群聊' }, '从左侧「团队项目」选择一个群聊，或点击团队项目右侧的 + 新建团队项目。'),
         ),
-      room
+      room && !sideCollapsed
         ? h(RoomSidePanel, {
           // Distinct from ChatRoom's key: both are siblings in this children list,
           // and duplicate sibling keys make React keep the previous ChatRoom DOM.
@@ -253,9 +256,35 @@ function HitlCard({ request, onAnswer }) {
   );
 }
 
-function ChatRoom({ room, employees, messages, onSend, onNewTask, onEditTask, onCancel, canCancel = false, onOpenTrace, pendingRequests = [], onAnswerHitl, executionMode = 'demo', scriptedReplies = false }) {
+function mentionTokenAt(value, caret) {
+  const text = String(value == null ? '' : value);
+  const pos = Number.isInteger(caret) && caret >= 0 && caret <= text.length ? caret : text.length;
+  const before = text.slice(0, pos);
+  const at = before.lastIndexOf('@');
+  if (at < 0) return null;
+  const query = before.slice(at + 1);
+  if (/[\s@]/.test(query)) return null;
+  return { start: at, end: pos, query };
+}
+
+function buildMentionCandidates(memberEmps, query) {
+  const q = String(query || '').trim().toLowerCase();
+  const out = [];
+  if (!q || 'all'.includes(q)) out.push({ key: 'all', name: 'all', label: '@all', desc: '唤起所有可用成员' });
+  for (const emp of memberEmps) {
+    if (!emp || !modelStatus(emp.model).ok) continue;
+    const haystack = `${emp.name || ''} ${emp.id || ''} ${emp.title || ''}`.toLowerCase();
+    if (q && !haystack.includes(q)) continue;
+    out.push({ key: emp.id, name: emp.name, label: `@${emp.name}`, desc: [emp.id, emp.title].filter(Boolean).join(' · ') });
+  }
+  return out;
+}
+
+function ChatRoom({ room, employees, messages, onSend, onNewTask, onEditTask, onCancel, canCancel = false, onOpenTrace, pendingRequests = [], onAnswerHitl, executionMode = 'demo', scriptedReplies = false, sideCollapsed = false, onToggleSide, onOpenSettings }) {
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
+  const [mentionMenu, setMentionMenu] = useState(null);
+  const [mentionIndex, setMentionIndex] = useState(0);
   const listRef = useRef(null);
   const taRef = useRef(null);
   const mode = displayModeOf(room);
@@ -272,6 +301,7 @@ function ChatRoom({ room, employees, messages, onSend, onNewTask, onEditTask, on
   }, [tick, room.id, mode]);
 
   const memberEmps = room.members.map(m => employees.find(e => e.id === m.employeeId)).filter(Boolean);
+  const mentionItems = mentionMenu ? buildMentionCandidates(memberEmps, mentionMenu.query) : [];
   const pendingNames = [];
   for (const m of pending) {
     const emp = employees.find(e => e.id === m.senderId);
@@ -283,7 +313,22 @@ function ChatRoom({ room, employees, messages, onSend, onNewTask, onEditTask, on
       const sep = d && !/\s$/.test(d) ? ' ' : '';
       return `${d}${sep}@${name} `;
     });
+    setMentionMenu(null);
     if (taRef.current) taRef.current.focus();
+  };
+  const chooseMention = item => {
+    if (!item || !mentionMenu) return;
+    const token = mentionMenu;
+    setDraft(d => `${d.slice(0, token.start)}@${item.name} ${d.slice(token.end)}`);
+    setMentionMenu(null);
+    setMentionIndex(0);
+    const caret = token.start + item.name.length + 2;
+    setTimeout(() => {
+      const ta = taRef.current;
+      if (!ta) return;
+      ta.focus();
+      try { ta.setSelectionRange(caret, caret); } catch (e) { /* ignore */ }
+    }, 0);
   };
   const submit = async () => {
     const text = draft.trim();
@@ -295,18 +340,44 @@ function ChatRoom({ room, employees, messages, onSend, onNewTask, onEditTask, on
     // Clear only the version that was actually submitted; typing during the
     // request is preserved.
     setDraft(d => (d.trim() === text ? '' : d));
+    setMentionMenu(null);
     if (taRef.current) { taRef.current.style.height = 'auto'; taRef.current.focus(); }
   };
   const resize = el => {
-    if (!el) return;
+    if (!el || !el.style) return;
     el.style.height = 'auto';
     el.style.height = Math.min(132, el.scrollHeight) + 'px';
   };
   const onInput = e => {
     setDraft(e.target.value);
+    const token = mentionTokenAt(e.target.value, e.target.selectionStart == null ? e.target.value.length : e.target.selectionStart);
+    setMentionMenu(token);
+    setMentionIndex(0);
     resize(e.target);
   };
   const onKeyDown = e => {
+    if (mentionMenu) {
+      if (e.key === 'ArrowDown' && mentionItems.length) {
+        e.preventDefault();
+        setMentionIndex(i => (i + 1) % mentionItems.length);
+        return;
+      }
+      if (e.key === 'ArrowUp' && mentionItems.length) {
+        e.preventDefault();
+        setMentionIndex(i => (i - 1 + mentionItems.length) % mentionItems.length);
+        return;
+      }
+      if ((e.key === 'Enter' || e.key === 'Tab') && mentionItems.length) {
+        e.preventDefault();
+        chooseMention(mentionItems[mentionIndex] || mentionItems[0]);
+        return;
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setMentionMenu(null);
+        return;
+      }
+    }
     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
       e.preventDefault();
       if (sending) return;
@@ -328,6 +399,18 @@ function ChatRoom({ room, employees, messages, onSend, onNewTask, onEditTask, on
           h('span', { className: 'crew-workspace-chip', title: '项目知识保存在工作区的 .project/ 目录' }, '.project/'),
         ),
       ),
+    h('div', { className: 'crew-chat-head-actions' },
+      h('button', {
+        type: 'button', className: 'crew-iconbtn',
+        title: sideCollapsed ? '展开右侧边栏' : '收起右侧边栏',
+        'aria-label': sideCollapsed ? '展开右侧边栏' : '收起右侧边栏', 'aria-expanded': sideCollapsed ? 'false' : 'true',
+        onClick: () => onToggleSide && onToggleSide(),
+      }, h(Icon, { name: sideCollapsed ? 'chevronLeft' : 'chevronRight', size: 16 })),
+      h('button', {
+        type: 'button', className: 'crew-iconbtn', title: '群聊设置', 'aria-label': '群聊设置',
+        onClick: () => onOpenSettings && onOpenSettings(),
+      }, h(Icon, { name: 'settings', size: 16 })),
+    ),
     canCancel && pending.length > 0
         ? h('button', { type: 'button', className: 'crew-btn crew-btn-sm crew-btn-danger', onClick: () => onCancel && onCancel(room.id), title: '停止当前房间所有员工的本轮工作' }, h(Icon, { name: 'x', size: 12 }), '停止')
         : null,
@@ -357,7 +440,7 @@ function ChatRoom({ room, employees, messages, onSend, onNewTask, onEditTask, on
           key: emp.id, type: 'button', className: 'crew-mention-chip' + (ok ? '' : ' off'),
           style: { '--chip-color': MACARON_ACCENTS[idx % MACARON_ACCENTS.length] },
             disabled: !ok, title: ok ? (fault ? `@${emp.name} 重试（上次调用故障：${fault.reason}）` : `@${emp.name} 发言`) : `@${emp.name} · ${modelUnavailableReason(emp)}`,
-                onClick: () => { if (ok) appendMention(emp.id); },
+                onClick: () => { if (ok) appendMention(emp.name); },
           }, `@${emp.name}`);
         }),
         h('button', { type: 'button', className: 'crew-mention-chip', onClick: () => appendMention('all'), title: '@all 唤起所有模型可用的成员' }, '@all'),
@@ -365,13 +448,20 @@ function ChatRoom({ room, employees, messages, onSend, onNewTask, onEditTask, on
       h('div', { className: 'crew-composer-box' },
         h('textarea', {
           ref: taRef, className: 'crew-composer-textarea', rows: 1, value: draft,
-          placeholder: '输入消息，@ 员工姓名或 @all 唤起回复…', onChange: onInput, onKeyDown,
+          placeholder: '输入消息，直接输入 @ 点名员工，或 @all 唤起回复…', onChange: onInput, onKeyDown,
           'aria-label': '群聊消息输入框',
         }),
             h('button', { type: 'button', className: 'crew-send', onClick: submit, disabled: !draft.trim() || sending, title: '发送 (Enter)' },
           h(Icon, { name: 'send', size: 15 }),
         ),
       ),
+      mentionMenu && mentionItems.length ? h('div', { className: 'crew-mention-menu', role: 'listbox', 'aria-label': '选择要点名的员工' },
+        mentionItems.map((item, index) => h('button', {
+          key: item.key, type: 'button', role: 'option', 'aria-selected': index === mentionIndex,
+          className: 'crew-mention-option' + (index === mentionIndex ? ' active' : ''),
+          onMouseDown: e => e.preventDefault(), onClick: () => chooseMention(item),
+        }, h('strong', null, item.label), h('small', null, item.desc))),
+      ) : null,
       h('div', { className: 'crew-composer-hint' },
         h('span', null, 'Enter 发送 · Shift+Enter 换行'),
             h('span', null, `${MODE_NAME[mode]}模式 · ${canCancel ? '真实员工由 DSH Agent 生成（模型调用）' : executionMode === 'unknown' ? 'Host 执行方式未知：不追加脚本演示回复，也不保证是否调用模型' : (executionMode === 'store-only' && scriptedReplies) ? 'Host 显式脚本演示（不调用模型）' : '演示回复不调用模型'}`),
@@ -510,7 +600,24 @@ function RoomSettingsPanel({ room, employees, onSaveRoom, notify, projects = [] 
     workspacePath: room.workspacePath || '',
   }));
   const [projectChanged, setProjectChanged] = useState(false);
+  const [pendingPermission, setPendingPermission] = useState(null);
+  const [permissionAck, setPermissionAck] = useState(false);
   const set = (key, value) => setDraft(d => ({ ...d, [key]: value }));
+  const choosePermission = value => {
+    if (value === draft.permissionPreset) return;
+    if (permissionRiskCopy(value)) {
+      setPermissionAck(false);
+      setPendingPermission(value);
+      return;
+    }
+    set('permissionPreset', value);
+  };
+  const closePermissionConfirm = () => { setPermissionAck(false); setPendingPermission(null); };
+  const confirmPermission = () => {
+    if (!pendingPermission || !permissionAck) return;
+    set('permissionPreset', pendingPermission);
+    closePermissionConfirm();
+  };
   const chosenProject = projectOptions.find(p => p.id === draft.projectId) || projectOptions.find(p => p.path === draft.workspacePath) || null;
   const changeProject = id => {
     const picked = projectOptions.find(p => p.id === id);
@@ -600,12 +707,15 @@ function RoomSettingsPanel({ room, employees, onSaveRoom, notify, projects = [] 
       h('label', { className: 'crew-field-label' }, '权限预设（DSH 原生）', h('small', null, '与 DSH /permission 同一套 preset')),
       h('select', {
         className: 'crew-select', value: draft.permissionPreset || '', 'aria-label': '权限预设（DSH 原生）',
-        onChange: e => set('permissionPreset', e.target.value),
+        onChange: e => choosePermission(e.target.value),
       },
-        h('option', { value: '' }, `不覆盖（沿用各员工会话的 DSH 预设${PERMISSION_DEFAULT ? ' · 当前默认 ' + PERMISSION_DEFAULT : ''}）`),
-        PERMISSION_CATALOG.map(o => h('option', { key: o.value, value: o.value }, `${o.name}${o.description ? ' — ' + o.description : ''}`)),
+        h('option', { value: '' }, `不覆盖（沿用各员工会话的 DSH 预设${PERMISSION_DEFAULT ? ' · 当前默认 ' + permissionPresetLabel(PERMISSION_DEFAULT, PERMISSION_DEFAULT) : ''}）`),
+        PERMISSION_CATALOG.map(o => {
+          const desc = permissionPresetDescription(o.value, o.description);
+          return h('option', { key: o.value, value: o.value }, `${permissionPresetLabel(o.value, o.name)}${desc ? ' — ' + desc : ''}`);
+        }),
       ),
-      h('div', { className: 'crew-helper' }, '不另起权限体系：沿用 DSH 的权限预设（沙箱模式 + 审批策略 ask/never）。选了预设后，本群员工下一次被唤起时应用到其 DSH Session；权限请求通过 DSH 原生 approval 通道，由下方同一张卡片作答。'),
+      h('div', { className: 'crew-helper' }, '不另起权限体系：沿用 DSH 的权限预设（沙箱模式 + 审批策略 ask/never）。选择「完全权限」时需像原生一样确认风险；点击「保存设置」后，本群员工下一次被唤起时应用到其 DSH Session。'),
     ),
     h('div', { className: 'crew-field' },
       h('label', { className: 'crew-field-label' }, '绑定项目工作区'),
@@ -623,6 +733,22 @@ function RoomSettingsPanel({ room, employees, onSaveRoom, notify, projects = [] 
     ),
       h('div', { className: 'crew-helper' }, '成员列表与添加/移出成员已移到群聊左侧成员栏；这里只保存群聊本身与项目绑定的设置。'),
     h('button', { type: 'button', className: 'crew-btn crew-btn-primary', style: { width: '100%', marginTop: '2px' }, onClick: save }, h(Icon, { name: 'check', size: 14 }), '保存设置'),
+    pendingPermission ? h(Modal, {
+      title: (permissionRiskCopy(pendingPermission) || {}).title || '确认权限变更',
+      subtitle: '权限预设 · 群聊设置',
+      onClose: closePermissionConfirm,
+      width: 520,
+      footer: h(React.Fragment, null,
+        h('button', { type: 'button', className: 'crew-btn', onClick: closePermissionConfirm }, (permissionRiskCopy(pendingPermission) || {}).cancel || '取消'),
+        h('button', { type: 'button', className: 'crew-btn crew-btn-primary', disabled: !permissionAck, onClick: confirmPermission }, (permissionRiskCopy(pendingPermission) || {}).confirm || '确认'),
+      ),
+    },
+      h('div', { className: 'crew-helper', style: { fontSize: '13px', lineHeight: 1.7 } }, (permissionRiskCopy(pendingPermission) || {}).description || ''),
+      h('label', { className: 'crew-row', style: { gap: 8, alignItems: 'center', fontSize: '13px', cursor: 'pointer' } },
+        h('input', { type: 'checkbox', checked: permissionAck, onChange: e => setPermissionAck(e.target.checked), 'aria-label': (permissionRiskCopy(pendingPermission) || {}).acknowledge || '我已了解风险' }),
+        h('span', null, (permissionRiskCopy(pendingPermission) || {}).acknowledge || '我已了解风险'),
+      ),
+    ) : null,
   );
 }
 

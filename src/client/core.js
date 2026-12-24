@@ -3,13 +3,52 @@ const { useState, useEffect, useRef, useMemo, useCallback } = React;
 const h = React.createElement;
 
 const STORAGE_KEY = 'dsh-crew.demo.v1';
-const APP_VERSION = '1.1.1';
+const APP_VERSION = __CREW_APP_VERSION__;
 const AVATARS = (typeof DEMO_AVATARS !== 'undefined') ? DEMO_AVATARS : {};
 // Populated from Host state.runtimeFaults while App renders; runtime model
 // failures gray an employee just like a missing catalog entry.
 let CREW_RUNTIME_FAULTS = {};
 let PERMISSION_CATALOG = [];
 let PERMISSION_DEFAULT = '';
+const PERMISSION_ZH_LABELS = {
+  'read-only': '仅可查看',
+  'workspace-write': '工作区内修改',
+  'danger-full-access': '完全权限',
+  auto: '自动审查',
+};
+const PERMISSION_ZH_DESCRIPTIONS = {
+  'read-only': '仅可查看文件和内容，不能修改文件或执行命令',
+  'workspace-write': '可在工作区内修改；更广的操作需要审批',
+  'danger-full-access': '完全文件访问，不弹审批提示',
+  auto: '无沙箱运行；每次原生调用前由同一模型进行实验性审查',
+};
+const PERMISSION_RISK_COPY = {
+  'danger-full-access': {
+    title: '确认启用完全权限？',
+    description: '启用完全权限后，智能体将减少确认步骤，并且可以直接执行更多操作，包括敏感操作、文件修改或外部命令。仅建议在你信任当前任务时使用。',
+    acknowledge: '我已了解风险，并愿意继续',
+    confirm: '启用完全权限',
+    cancel: '取消',
+  },
+  auto: {
+    title: '确认启用自动审查（实验）？',
+    description: '自动审查不使用沙箱。每次原生工具调用和 PTC 内层调用前，都会由与当前 agent 相同的模型进行审查；审查拒绝的调用由你批准或拒绝。此功能仍属实验性，可能误放行或误拒绝，并会消耗额外 token。',
+    acknowledge: '我已了解这些风险，并愿意继续',
+    confirm: '启用自动审查',
+    cancel: '取消',
+  },
+};
+function permissionPresetLabel(value, fallback) {
+  const id = String(value || '');
+  return PERMISSION_ZH_LABELS[id] || fallback || id;
+}
+function permissionPresetDescription(value, fallback) {
+  const id = String(value || '');
+  return PERMISSION_ZH_DESCRIPTIONS[id] || fallback || '';
+}
+function permissionRiskCopy(value) {
+  return PERMISSION_RISK_COPY[String(value || '')] || null;
+}
 // Logged-in DSH account profile (avatar picture + display name), refreshed by
 // the App shell from the official accountUi service. Avatar falls back to a
 // letter/\"你\" when signed out or before the picture finishes loading.
@@ -586,6 +625,7 @@ const ICONS = {
   send: ['M22 2 11 13', 'M22 2 15 22l-4-9-9-4z'],
   x: ['M18 6 6 18', 'M6 6l12 12'],
   trash: ['M3 6h18', 'M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6', 'M10 11v6', 'M14 11v6', 'M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2'],
+  archive: ['M3 4h18v4H3z', 'M5 8v11a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8', 'M10 12h4'],
   check: ['M20 6 9 17l-5-5'],
   alert: ['M12 9v4', 'M12 17h.01', 'M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z'],
   task: ['M9 11l3 3L22 4', 'M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11'],
@@ -601,6 +641,7 @@ const ICONS = {
   sparkle: ['M12 3l1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2z'],
   arrow: ['M5 12h14', 'M13 6l6 6-6 6'],
   chevronRight: ['m9 18 6-6-6-6'],
+  chevronLeft: ['m15 18-6-6 6-6'],
   chevronDown: ['m6 9 6 6 6-6'],
   folderOpen: ['M2 8h7l2 2h11l-2 9H4L2 8z', 'M2 8l1-3h7l2 2'],
 };
