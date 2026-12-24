@@ -1,3 +1,14 @@
+---
+id: 2026-12-24-code-review-model-and-docs-rereview-2
+title: Code Review 复核问题列表（第 2 轮）
+status: fixed
+type: bug
+severity: high
+module: crew
+files: [src/client/core.js, src/client/people.js, src/client/employee-templates.js, src/host/project.js, src/host/project-format.js, tests/agents.test.mjs, tests/employee-create.test.mjs, tests/project.test.mjs, tests/bundle.test.mjs]
+createdAt: 2026-12-24
+---
+
 # Code Review 复核问题列表（第 2 轮）
 
 - 复核日期：2026-12-24
@@ -28,3 +39,12 @@
 ## 备注
 
 当前修复涉及部分仍处于工作区未暂存状态（`git status` 中显示 `MM` / `AM`）。本复核确认的是工作区中的最新代码；提交或合并前应确认这些修复文件已重新加入暂存区，并再次核对 `git diff --cached` 与工作区内容一致。
+
+## 修复记录
+
+### 第 1 轮 · 2026-12-24
+
+- 摘要：第 2 轮复核确认实时模型目录 reasoning 元数据、`docs` 状态受控错误以及快速创建默认推理档位三项修复均已通过，未发现新的可复现问题；已送测并通过复核，原 P1/P2 与关联回归均已关闭。
+- 涉及文件：`src/client/core.js`, `src/client/people.js`, `src/client/employee-templates.js`, `src/host/project.js`, `src/host/project-format.js`, `tests/agents.test.mjs`, `tests/employee-create.test.mjs`, `tests/project.test.mjs`, `tests/bundle.test.mjs`
+- 结果：已通过 · 第 2 轮复核通过；`npm test` 150/150；bundle 一致性测试与 `git diff --check` 通过
+- 备注：复核确认的是工作区最新代码；合并前需确认修复文件已重新暂存并核对 `git diff --cached` 与工作区一致。

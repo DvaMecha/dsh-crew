@@ -524,9 +524,12 @@ export class ProjectKnowledge {
       const title = String(payload.title || '').trim()
       if (!title) throw new CrewError('title_required', '请填写 issue 标题')
       if (title.length > 200) throw new CrewError('title_too_long', '标题过长（最多 200 字）')
-      const type = normalizeIssueType(payload.type, 'bug')
-      const severity = normalizeSeverity(payload.severity, 'medium')
-      const status = normalizeIssueStatus(payload.status, 'open')
+      const type = payload.type === undefined ? 'bug' : normalizeIssueType(payload.type, '')
+      if (!type) throw new CrewError('invalid_issue_type', `issue 类型无效：${String(payload.type)}（允许：bug / optimization / security / performance / other）`)
+      const severity = payload.severity === undefined ? 'medium' : normalizeSeverity(payload.severity, '')
+      if (!severity) throw new CrewError('invalid_severity', `严重程度无效：${String(payload.severity)}（允许：low / medium / high / critical）`)
+      const status = payload.status === undefined ? 'open' : normalizeIssueStatus(payload.status, '')
+      if (!status) throw new CrewError('invalid_status', `issue 不支持状态 ${String(payload.status)}（允许：${STATUS_BY_KIND.issues.join(' / ')}）`)
       const files = normalizeList(payload.files)
       const taskRefs = normalizeList(payload.tasks)
       for (const ref of normalizeList(payload.taskId)) if (!taskRefs.includes(ref)) taskRefs.push(ref)
@@ -736,7 +739,7 @@ export class ProjectKnowledge {
       const title = String(payload.title || '').trim()
       if (!title) throw new CrewError('title_required', '新建方案需要标题')
       if (title.length > 200) throw new CrewError('title_too_long', '标题过长（最多 200 字）')
-      const status = normalizePlanStatus(payload.status, 'draft')
+      const status = payload.status === undefined ? 'draft' : normalizePlanStatus(payload.status, '')
       if (!STATUS_BY_KIND.plans.includes(status)) throw new CrewError('invalid_status', `方案不支持状态 ${String(payload.status)}`)
       const tasks = normalizeList(payload.tasks)
       const dependsOn = normalizeList(payload.dependsOn)
@@ -967,7 +970,8 @@ export class ProjectKnowledge {
       if (title.length > 200) throw new CrewError('title_too_long', '标题过长（最多 200 字）')
       const slug = String(payload.slug || '').trim().replace(/[^a-zA-Z0-9\u4e00-\u9fa5_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 80) || 'doc'
       const prefix = kind === 'features' ? 'F' : kind === 'plans' ? 'P' : 'D'
-      const planStatus = kind === 'plans' ? normalizePlanStatus(payload.status, 'draft') : ''
+      const planStatus = kind === 'plans' ? (payload.status === undefined ? 'draft' : normalizePlanStatus(payload.status, '')) : ''
+      if (kind === 'plans' && !STATUS_BY_KIND.plans.includes(planStatus)) throw new CrewError('invalid_status', `方案不支持状态 ${String(payload.status)}`)
       const planTasks = kind === 'plans' ? normalizeList(payload.tasks) : []
       const planDependsOn = kind === 'plans' ? normalizeList(payload.dependsOn) : []
       const moduleName = String(payload.module || '').trim()

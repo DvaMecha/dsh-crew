@@ -1193,10 +1193,9 @@ function CrewSidebarIcon({ size = 16 } = {}) {
   return h(AITeamIcon, { size: size || 16, strokeWidth: 1.9 });
 }
 
-function CrewEmployeePicker({ ctx, sessionId, useSessions, useWorkspaces, useInput }) {
+function CrewEmployeePicker({ ctx, sessionId, useSessions, useInput }) {
   // `conversation.hero.options` is only rendered with a Session; keep the
   // additional guard because this component must never act on another view.
-  const workspaceId = useWorkspaces(s => s.phase === 'ready' ? s.items.find(w => w.sessionIds.includes(sessionId))?.workspaceId : undefined);
   const selected = useSessions(s => s.byId[sessionId]?.projectionValues?.agentPreset);
   const locked = useSessions(s => s.byId[sessionId]?.projectionValues?.agentPresetSelectable === false);
   const phase = useInput(s => s.phase);
@@ -1221,7 +1220,7 @@ function CrewEmployeePicker({ ctx, sessionId, useSessions, useWorkspaces, useInp
       .catch(() => { if (active) setRoster([]); });
     return () => { active = false; opRef.current += 1; busyRef.current = false; mountedRef.current = false; };
   }, [sessionId]);
-  if (!sessionId || !roster?.length || !workspaceId) return null;
+  if (!sessionId || !roster?.length) return null;
   const chosen = roster.find(e => e.presetId === selected);
   const employeeSelected = typeof selected === 'string' && selected.startsWith('crew-employee-');
   const editable = !busy && phase === 'plain' && !locked;

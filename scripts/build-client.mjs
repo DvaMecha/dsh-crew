@@ -19,8 +19,11 @@ if (existsSync(avatarsFile)) parts.push(readFileSync(avatarsFile, 'utf8'))
 for (const file of ['styles.js', 'api.js', 'core.js', 'sidebar.js', 'rooms.js', 'skills.js', 'persona-assist.js', 'employee-templates.js', 'project-tree.js', 'people.js', 'projects.js', 'projects-host.js', 'usage.js', 'index.js']) {
   parts.push(readFileSync(join(clientDir, file), 'utf8'))
 }
+// Version metadata is injected from package.json so the runtime constant,
+// bundle header and npm package can never drift apart.
+const versionLine = `const __CREW_APP_VERSION__ = ${JSON.stringify(pkg.version)};`
 // Git may check out sources with CRLF on Windows. Always emit canonical LF.
-const body = parts.join('\n').replace(/\r\n/g, '\n')
+const body = [versionLine, ...parts].join('\n').replace(/\r\n/g, '\n')
 
 if (/<\/script/i.test(body)) throw new Error('client source must not contain a closing script tag')
 

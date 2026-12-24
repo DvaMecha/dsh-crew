@@ -567,3 +567,46 @@ test('employee picker selects in place on the native preset API, preserves ordin
   assert.equal(calls.select.length, before, 'a deleted employee is never selected from stale UI state')
   assert.match(renderer.textOf(renderer.root()), /所选 AI 员工已不存在/)
 })
+
+test('employee picker renders in an ordinary New Session without any Crew workspace membership', async () => {
+  const source = readFileSync(new URL('../src/client/index.js', import.meta.url), 'utf8')
+  const start = source.indexOf('function CrewEmployeePicker')
+  const end = source.indexOf('\nmodule.exports = {', start)
+  assert.ok(start > 0 && end > start)
+  assert.doesNotMatch(source.slice(start, end), /workspaceId/, 'ordinary sessions must not be gated on Crew workspace membership')
+  const renderer = createMiniRenderer()
+  const factory = new Function('h', 'useState', 'useEffect', 'useRef', 'fetchWithTimeout', 'CREW_API_BASE',
+    `${source.slice(start, end)}\nreturn CrewEmployeePicker`)
+  const roster = [
+    { presetId: 'crew-employee-a', name: '甲', title: '前端', avatar: '', color: '#123456' },
+    { presetId: 'crew-employee-b', name: '乙', title: '数据', avatar: '', color: '#3b82f6' },
+  ]
+  const fetchImpl = async () => ({ ok: true, json: async () => ({ ok: true, employees: roster }) })
+  const CrewEmployeePicker = factory(
+    renderer.React.createElement, renderer.React.useState, renderer.React.useEffect, renderer.React.useRef,
+    (url, options, timeout) => { assert.equal(url, '/dsh-crew/api/employee-sessions'); assert.equal(timeout, 6000); assert.equal(options.credentials, 'same-origin'); return fetchImpl(url, options) },
+    '/dsh-crew/api',
+  )
+  const selected = { preset: 'standard', selectable: true, phase: 'plain' }
+  const calls = []
+  const ctx = { remote: { agentPresets: {
+    async list() { return { ok: true, value: { presets: [{ id: 'standard', isDefault: true }] } } },
+    async select(sessionId, preset) { calls.push([sessionId, preset]); return { ok: true, value: preset } },
+  } } }
+  const useSessions = selector => selector({ byId: { 'session-no-workspace': { projectionValues: { agentPreset: selected.preset, agentPresetSelectable: true } } } })
+  const useInput = selector => selector({ phase: selected.phase })
+  renderer.mount(renderer.React.createElement(CrewEmployeePicker, {
+    ctx, sessionId: 'session-no-workspace', useSessions, useInput,
+  }))
+  await new Promise(resolve => setImmediate(resolve))
+  renderer.rerender()
+  const buttons = renderer.allHosts(node => node.type === 'button')
+  assert.equal(buttons.length, 2, 'picker shows both employees without any workspace')
+  assert.match(renderer.textOf(renderer.root()), /AI员工/)
+  const first = buttons.find(button => button.props['aria-label'] === '与甲对话')
+  assert.ok(first, 'employee button is rendered')
+  await renderer.click(first)
+  await new Promise(resolve => setImmediate(resolve))
+  renderer.rerender()
+  assert.deepEqual(calls, [['session-no-workspace', 'crew-employee-a']])
+})

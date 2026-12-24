@@ -1,3 +1,14 @@
+---
+id: 2026-12-24-code-review-model-and-docs
+title: 暂存区 Code Review 问题列表
+status: fixed
+type: bug
+severity: high
+module: crew
+files: [src/host/crew-agents.js, src/client/core.js, src/client/people.js, src/host/project-format.js, src/host/project.js, tests/agents.test.mjs, tests/employee-create.test.mjs, tests/project.test.mjs, tests/bundle.test.mjs]
+createdAt: 2026-12-24
+---
+
 # 暂存区 Code Review 问题列表
 
 > **状态：已修复（2026-12-24 13:24:40 +08:00）**
@@ -79,11 +90,11 @@ TypeError: Cannot read properties of undefined (reading 'includes')
 - 新增/更新回归覆盖：实时 reasoning 元数据及动态选项、无 reasoning 模型、模型切换清理旧档位、docs 状态 API 受控错误与文档/摘要不变。
 - `git diff --check`：通过。
 
-## 修复轮次摘要
+## 修复记录
 
-### 第 1 轮｜2026-12-24 13:24:40 +08:00｜lead
+### 第 1 轮 · 2026-12-24
 
-- **处理内容**：保留实时模型目录的 reasoning 元数据，并让员工编辑器按模型能力显示推理档位；不支持的档位不再伪装显示或提交。将 `docs` 状态更新校验提前，返回受控 `status_not_supported`；补充公共 Host API 回归，验证不会修改文档和 SUMMARY。
-- **修改文件**：`src/client/core.js`、`src/client/people.js`、`src/host/project.js`、`src/host/project-format.js`、`tests/agents.test.mjs`、`tests/employee-create.test.mjs`、`tests/project.test.mjs`、`tests/bundle.test.mjs`。
-- **结果**：`npm run build` 通过；`npm test` 150/150；`git diff --check` 通过。
-- **后续**：原评审问题关闭；若未来需要不同文档类型的专属 UI 展示，应新建独立需求/评审记录，不在本文件覆盖本轮结论。
+- 摘要：保留实时模型目录的 reasoning 元数据，并让员工编辑器按模型能力显示推理档位，不支持的档位不再伪装显示或提交；将 `docs` 状态更新校验提前，返回受控 `status_not_supported`，并补充公共 Host API 回归，验证不会修改文档和 SUMMARY。已送测并通过复核，原评审问题关闭。
+- 涉及文件：`src/client/core.js`, `src/client/people.js`, `src/host/project.js`, `src/host/project-format.js`, `tests/agents.test.mjs`, `tests/employee-create.test.mjs`, `tests/project.test.mjs`, `tests/bundle.test.mjs`
+- 结果：已通过 · `npm run build` 通过；`npm test` 150/150；`git diff --check` 通过
+- 备注：若未来需要不同文档类型的专属 UI 展示，应新建独立需求或评审记录，不在本文件覆盖本轮结论。

@@ -1,7 +1,7 @@
 <!-- CREW:SUMMARY:BEGIN -->
 # 项目摘要
 
-> 由 dsh-crew 工具生成于 2026-12-24T11:03:07.830Z，请勿手改；下次同步会覆盖本块。
+> 由 dsh-crew 工具生成于 2026-12-24T12:04:21.110Z，请勿手改；下次同步会覆盖本块。
 > 真相源是 `.project/` 下的原始文件；本文件只是供员工按需读取的派生摘要与索引。
 
 ## 项目
@@ -13,11 +13,9 @@
 
 - 无
 
-## 未处理问题（3）
+## 未处理问题（0）
 
-- [open] 2026-12-24-code-review-model-and-docs-rereview-2 2026-12-24-code-review-model-and-docs-rereview-2 — `issues/2026-12-24-code-review-model-and-docs-rereview-2.md`
-- [open] 2026-12-24-code-review-model-and-docs-rereview 2026-12-24-code-review-model-and-docs-rereview — `issues/2026-12-24-code-review-model-and-docs-rereview.md`
-- [open] 2026-12-24-code-review-model-and-docs 2026-12-24-code-review-model-and-docs — `issues/2026-12-24-code-review-model-and-docs.md`
+- 无
 
 ## 进行中的方案（0）
 
@@ -29,13 +27,13 @@
 
 ## 任务卡索引（0）
 
-- 待办 0 · 进行中 0 · 阻塞 0 · 已完成 0
+- 未开始 0 · 开发中 0 · 测试中 0 · 已完成 0
 - 当前没有未完成任务卡
 
 ## 文件索引
 
 - features/：无
-- issues/：`issues/2026-12-24-code-review-model-and-docs-rereview-2.md`、`issues/2026-12-24-code-review-model-and-docs-rereview.md`、`issues/2026-12-24-code-review-model-and-docs.md`
+- issues/：`issues/2026-12-24-code-review-5d1e159-5c158e0-036a647.md`、`issues/2026-12-24-code-review-model-and-docs-rereview-2.md`、`issues/2026-12-24-code-review-model-and-docs-rereview.md`、`issues/2026-12-24-code-review-model-and-docs.md`
 - plans/：无
 - decisions/：无
 - tasks/：无

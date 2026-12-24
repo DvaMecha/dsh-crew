@@ -149,3 +149,13 @@ test('plan topology lays out dependencies and task associations with completion 
   assert.equal(progress.completed, 1)
   assert.equal(progress.progress, 75)
 })
+
+test('crew-project-detail scrolls as a whole instead of shrinking the project knowledge block', () => {
+  const styles = readFileSync(join(root, 'src', 'client', 'styles.js'), 'utf8')
+  assert.match(styles, /\.crew-project-detail\s*\{[^}]*min-height:\s*0[^}]*overflow-y:\s*auto/)
+  assert.match(styles, /\.crew-project-detail > \*\s*\{[^}]*flex:\s*0 0 auto/)
+  assert.match(styles, /\.crew-project-knowledge\s*\{[^}]*flex:\s*0 0 auto[^}]*display:\s*flex[^}]*flex-direction:\s*column/)
+  assert.doesNotMatch(styles, /\.crew-project-knowledge-body\s*\{[^}]*overflow-y:\s*auto/)
+  assert.match(styles, /\.crew-project-knowledge-head\s*\{[^}]*flex:\s*none/)
+  assert.match(styles, /\.crew-projects\s*\{[^}]*overflow:\s*hidden/)
+})

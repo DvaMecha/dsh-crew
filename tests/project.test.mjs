@@ -480,6 +480,32 @@ test('project.execute exposes issue rounds, plan updates, task testing and delet
   assert.equal(deleted.overview.items.issues[0].id, linkedIssue.result.id)
 })
 
+test('createIssue and createPlan reject explicit invalid enums and only default omitted fields', async () => {
+  const pk = new ProjectKnowledge()
+  const dir = tempWorkspace(null)
+  await pk.ensureInit(dir)
+  await assertCode(() => pk.createIssue(dir, { title: '非法类型', type: 'bogus' }), 'invalid_issue_type')
+  await assertCode(() => pk.createIssue(dir, { title: '非法严重程度', severity: 'bogus' }), 'invalid_severity')
+  await assertCode(() => pk.createIssue(dir, { title: '非法状态', status: 'bogus' }), 'invalid_status')
+  await assertCode(() => pk.createIssue(dir, { title: '空类型', type: '' }), 'invalid_issue_type')
+  await assertCode(() => pk.createIssue(dir, { title: '空状态', status: '' }), 'invalid_status')
+  await assertCode(() => pk.createPlan(dir, { title: '非法方案状态', status: 'bogus' }), 'invalid_status')
+  await assertCode(() => pk.createDoc(dir, { title: '非法方案文档状态', kind: 'plans', status: 'bogus' }), 'invalid_status')
+  let ov = await pk.overview(dir)
+  assert.equal(ov.counts.issues, 0)
+  assert.equal(ov.counts.plans, 0)
+
+  const issue = await pk.createIssue(dir, { title: '使用默认值的问题' })
+  assert.equal(issue.type, 'bug')
+  assert.equal(issue.severity, 'medium')
+  assert.equal(issue.status, 'open')
+  const plan = await pk.createPlan(dir, { title: '使用默认值的方案' })
+  assert.equal(plan.status, 'draft')
+  ov = await pk.overview(dir)
+  assert.equal(ov.counts.issues, 1)
+  assert.equal(ov.counts.plans, 1)
+})
+
 test('ProjectKnowledge: fix summaries keep multi-line content across reloads and plan reassignment clears old links', async () => {
   const pk = new ProjectKnowledge()
   const dir = tempWorkspace(null)
