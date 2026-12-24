@@ -90,6 +90,13 @@ TypeError: Cannot read properties of undefined (reading 'includes')
 - 新增/更新回归覆盖：实时 reasoning 元数据及动态选项、无 reasoning 模型、模型切换清理旧档位、docs 状态 API 受控错误与文档/摘要不变。
 - `git diff --check`：通过。
 
+## 问题状态
+
+| 问题 | 状态 |
+| --- | --- |
+| P1 实时模型目录丢失推理强度信息 | 已修复 |
+| P2 docs 状态更新抛出未受控 TypeError | 已修复 |
+
 ## 修复记录
 
 ### 第 1 轮 · 2026-12-24

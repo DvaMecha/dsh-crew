@@ -536,7 +536,11 @@ test('employee picker selects in place on the native preset API, preserves ordin
   assert.deepEqual(calls.select, [['session-1', 'crew-employee-a']])
   assert.equal(calls.openWorkspace, 0, 'selection stays on the same native Session and preserves its draft/attachments')
   assert.equal(byLabel('与甲对话').props['aria-pressed'], true)
-  assert.match(renderer.textOf(renderer.root()), /已选：甲/)
+  assert.doesNotMatch(renderer.textOf(renderer.root()), /已选：甲/, 'selected employee is shown by avatar ring, not extra text')
+  const selectedAvatar = byLabel('与甲对话').children.find(child => child.type === 'img')
+  assert.match(selectedAvatar.props.style.boxShadow, /state-success-primary/, 'selected employee avatar gets a green ring')
+  const unselectedAvatar = byLabel('与乙对话').children.find(child => child.type === 'span')
+  assert.equal(unselectedAvatar.props.style.boxShadow, 'none')
   assert.ok(byLabel('清除员工选择，切换到普通对话'))
 
   // Locking (first turn started / sending) keeps the selected identity visible

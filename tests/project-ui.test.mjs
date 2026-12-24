@@ -9,7 +9,7 @@ const source = readFileSync(join(root, 'src', 'client', 'projects-host.js'), 'ut
 const treeSource = readFileSync(join(root, 'src', 'client', 'project-tree.js'), 'utf8')
 
 function loadTree() {
-  const fn = new Function(`${treeSource}\nreturn { buildProjectFileTree, projectTreeEntries, countProjectTreeFiles, buildPlanTopology, projectPlanProgress, projectTaskCompletion, projectIssueStatusLabel, projectTaskStatusLabel, PROJECT_TASK_LANES, PROJECT_ISSUE_STATUS_ORDER, PROJECT_ISSUE_TYPE_LABELS }`)
+  const fn = new Function(`${treeSource}\nreturn { buildProjectFileTree, projectTreeEntries, countProjectTreeFiles, buildPlanTopology, projectPlanProgress, projectTaskCompletion, projectIssueStatusLabel, projectTaskStatusLabel, projectIssueProblems, projectIssueProblemSummary, PROJECT_TASK_LANES, PROJECT_ISSUE_STATUS_ORDER, PROJECT_ISSUE_TYPE_LABELS }`)
   return fn()
 }
 
@@ -158,4 +158,23 @@ test('crew-project-detail scrolls as a whole instead of shrinking the project kn
   assert.doesNotMatch(styles, /\.crew-project-knowledge-body\s*\{[^}]*overflow-y:\s*auto/)
   assert.match(styles, /\.crew-project-knowledge-head\s*\{[^}]*flex:\s*none/)
   assert.match(styles, /\.crew-projects\s*\{[^}]*overflow:\s*hidden/)
+})
+
+test('issue info block renders a segmented color progress bar for each sub-problem', () => {
+  const { projectIssueProblems, projectIssueProblemSummary } = loadTree()
+  const multi = { status: 'testing', problems: [
+    { title: 'P1 选择器', status: 'fixed' },
+    { title: 'P2 版本', status: 'testing' },
+    { title: 'P3 枚举', status: 'open' },
+  ] }
+  assert.equal(projectIssueProblems(multi).length, 3)
+  assert.equal(projectIssueProblemSummary(multi).label, '1/3 已修复')
+  assert.equal(projectIssueProblems({ status: 'fixed', problems: [] }).length, 1, 'single issue falls back to one overall segment')
+  assert.match(source, /crew-problem-progress-row/)
+  assert.match(source, /crew-problem-seg tone-/)
+  assert.match(source, /子问题修复状态/)
+  const styles = readFileSync(join(root, 'src', 'client', 'styles.js'), 'utf8')
+  assert.match(styles, /\.crew-problem-bar\s*\{[^}]*display:\s*flex/)
+  assert.match(styles, /\.crew-problem-seg\.tone-success/)
+  assert.match(styles, /\.crew-problem-seg\.tone-danger/)
 })

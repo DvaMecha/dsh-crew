@@ -776,6 +776,36 @@ test('E6.5 room permissionPreset is applied to the employee DSH session via perm
   assert.equal(h.fake.permissionSets.at(-1).sessionId, sessionId, 'same DSH Session receives the switched preset')
 })
 
+test('danger-full-access allows Crew write tools without hitting approval=never rejection; workspace-write still asks', async () => {
+  const h = makeHarness()
+  const orch = h.makeOrchestrator()
+  await h.store.command('room.update', { roomId: 'room-general', patch: { permissionPreset: 'danger-full-access' } })
+  h.fake.approvalOutcome = 'rejected'
+  h.fake.behaviors.push('ok')
+  orch.enqueueTurn({ roomId: 'room-general', employeeId: 'emp-eula', userText: '全权限写任务' })
+  await waitIdle(orch)
+  const rec = h.fake.lastAgentCtx
+  const tools = new Map(rec.registered.map(t => [t.name, t]))
+  const exec = { agent: rec.agent }
+  const before = h.fake.approvalRequests.length
+  const written = await tools.get('crew_task_create').execute({ title: '全权限直接写入' }, exec)
+  assert.match(written, /已创建任务卡/)
+  assert.equal(h.fake.approvalRequests.length, before, 'full access does not send a doomed approval request under approval=never')
+
+  await h.store.command('room.update', { roomId: 'room-general', patch: { permissionPreset: 'workspace-write' } })
+  h.fake.behaviors.push('ok')
+  orch.enqueueTurn({ roomId: 'room-general', employeeId: 'emp-eula', userText: '普通权限写任务' })
+  await waitIdle(orch)
+  const rec2 = h.fake.lastAgentCtx
+  const tools2 = new Map(rec2.registered.map(t => [t.name, t]))
+  const afterFull = h.fake.approvalRequests.length
+  await assert.rejects(
+    () => tools2.get('crew_task_create').execute({ title: '普通权限需审批' }, { agent: rec2.agent }),
+    /权限请求未通过/,
+  )
+  assert.equal(h.fake.approvalRequests.length, afterFull + 1, 'workspace-write keeps the native approval path')
+})
+
 test('R05 crew_memory_write appends are deltas merged in the store queue, never stale full overwrites', async () => {
   const h = makeHarness()
   const orch = h.makeOrchestrator()

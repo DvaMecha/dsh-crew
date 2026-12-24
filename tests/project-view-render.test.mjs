@@ -62,6 +62,11 @@ const overview = {
       id: 'I-001', title: '列表切换时闪烁', status: 'testing', type: 'optimization', severity: 'high',
       module: 'project', files: ['src/client/a.js'], tasks: ['T-001'], description: '切换分类时列表闪烁',
       workaround: '暂无', file: 'issues/I-001-flash.md',
+      problems: [
+        { title: 'P1 列表状态未更新', status: 'fixed' },
+        { title: 'P2 刷新时闪烁', status: 'testing' },
+        { title: 'P3 空状态残留', status: 'open' },
+      ],
       fixRounds: [
         { round: 1, date: '2026-12-24', summary: '增加稳定 key', files: ['src/client/a.js'], result: 'pending', note: '' },
       ],
@@ -114,6 +119,10 @@ test('structured project views render issues list, topology graph, task lanes an
   assert.match(text, /类型：优化/)
   assert.match(text, /严重程度：高/)
   assert.match(text, /送测/)
+  assert.match(text, /1\/3 已修复/)
+  const problemSegments = renderer.allHosts(n => n.props && String(n.props.className || '').includes('crew-problem-seg'))
+  assert.equal(problemSegments.length, 3, 'one colored segment per sub-problem')
+  assert.match(problemSegments[0].props.title, /P1 列表状态未更新 · 已修复/)
   assert.equal(renderer.find(n => n.props && n.props.className === 'crew-file-tree-pane'), null, 'issues do not render a file-tree pane')
 
   // Issue detail modal shows involved files and each fix round's summary.
@@ -124,6 +133,8 @@ test('structured project views render issues list, topology graph, task lanes an
   assert.match(text, /问题详情 · I-001/)
   assert.match(text, /src\/client\/a\.js/)
   assert.match(text, /修复记录（1 轮）/)
+  assert.match(text, /子问题修复状态（1\/3 已修复）/)
+  assert.match(text, /P2 刷新时闪烁/)
   assert.match(text, /第 1 轮/)
   assert.match(text, /增加稳定 key/)
   assert.ok(renderer.button('记录本轮修复'))

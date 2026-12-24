@@ -14,6 +14,7 @@ import {
   normalizeIssueStatus, normalizeTaskStatus, normalizePlanStatus, normalizeIssueType,
   normalizeSeverity, normalizeFixResult, normalizeList, parseFixRounds,
   replaceFixRoundsSection, parseTaskChecklist, taskCompletionOf, extractBodySection, normalizeFixText,
+  parseIssueProblems, normalizeIssueProblems,
 } from './project-format.js'
 
 const MAX_READ_BYTES = 1024 * 1024
@@ -285,6 +286,9 @@ export class ProjectKnowledge {
           item.tasks = taskRefs
           delete item.taskId
           item.fixRounds = parseFixRounds(parsedBody)
+          const frontmatterProblems = normalizeIssueProblems(item.problems)
+          item.problems = parseIssueProblems(parsedBody)
+          if (!item.problems.length) item.problems = frontmatterProblems.length ? frontmatterProblems : normalizeIssueProblems(item.problemList || item.subIssues)
           item.description = extractBodySection(parsedBody, '现象')
             || parsedBody.replace(/^\s*#\s+.*(?:\r?\n)+/, '').trim()
           item.workaround = extractBodySection(parsedBody, '临时方案')

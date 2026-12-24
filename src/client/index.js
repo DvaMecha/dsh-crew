@@ -964,23 +964,6 @@ function App({ mode = 'demo', initialState = null, initialRev = 0, capabilities 
             t.id === 'employees' ? h('span', { style: { opacity: .65, fontSize: '11px' } }, String(state.employees.length)) : null,
           )),
         ),
-        h('div', { className: 'crew-top-actions' },
-          h('span', {
-            className: 'crew-mode-pill',
-        title: realAgents
-        ? `真实员工：每位员工的回复由独立的 DSH Agent 生成（按其模型绑定调用真实模型）；配置/项目知识/任务卡/会话绑定由 Host 持久化${capabilities.liveCatalog ? '' : '。模型目录本次未取到，但执行方式仍是真实员工，不会追加脚本演示回复。'}`
-        : isHost && scriptedReplies
-        ? 'Host 显式声明为 store-only：数据保存在 DSH_HOME/dsh-crew/state.json；演示回复为脚本，不调用模型'
-        : isHost
-        ? '旧版/未声明执行方式的 Host：不会追加脚本演示回复，也不保证执行是否计费；仅按 Host 返回的活动回合决定是否轮询'
-        : 'UI 交互原型：不调用模型，数据保存在浏览器本地（未连接 Host 存储）',
-        },
-        h('span', { className: 'crew-dot' }), realAgents
-          ? (capabilities.liveCatalog ? '真实员工 · DSH Agent' : '真实员工 · DSH Agent（模型目录未取到）')
-          : isHost && scriptedReplies ? 'Host 持久化 · 脚本演示'
-          : isHost ? 'Host · 执行方式未知' : 'UI 演示 · 本地数据',
-          ),
-        ),
       ),
   initialWarning ? h('div', { className: 'crew-recovery-banner', role: 'status' },
     h(Icon, { name: 'alert', size: 14 }),
@@ -1271,19 +1254,22 @@ function CrewEmployeePicker({ ctx, sessionId, useSessions, useInput }) {
       }
     }
   };
-  return h('div', { role: 'group', 'aria-label': '选择 AI 员工', style: { display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 6, color: 'var(--dsw-alias-label-primary)' } },
+  return h('div', { role: 'group', 'aria-label': '选择 AI 员工', className: 'crew-employee-picker', style: { display: 'flex', alignItems: 'center', gap: 6, color: 'var(--dsw-alias-label-primary)', minWidth: 0, maxWidth: '100%' } },
     h('span', { style: { fontSize: 12 } }, busy ? '正在切换…' : 'AI员工'),
-    ...roster.map(e => h('button', {
-      type: 'button', key: e.presetId, 'aria-label': `与${e.name}对话`, 'aria-pressed': selected === e.presetId,
-      title: `${e.name}${e.title ? ` · ${e.title}` : ''}`, disabled: !editable, onClick: () => void pick(e.presetId),
-      style: { display: 'inline-flex', alignItems: 'center', gap: 5, borderRadius: 16, padding: '2px 7px 2px 3px', cursor: editable ? 'pointer' : 'default',
-        opacity: editable ? 1 : 0.68, color: 'inherit', background: 'var(--dsw-alias-bg-layer-1)',
-        border: `1px solid var(${selected === e.presetId ? '--dsw-alias-brand-primary' : '--dsw-alias-border-l1'})`,
-        boxShadow: selected === e.presetId ? 'inset 0 0 0 1px var(--dsw-alias-brand-primary)' : 'none' },
-    }, e.avatar
-      ? h('img', { src: e.avatar, alt: '', width: 24, height: 24, style: { borderRadius: '50%', objectFit: 'cover' } })
-      : h('span', { 'aria-hidden': true, style: { width: 24, lineHeight: '24px', textAlign: 'center', borderRadius: '50%', background: 'var(--dsw-alias-bg-layer-2)' } }, Array.from(e.name || '?')[0]), e.name)),
-    chosen ? h('span', { style: { fontSize: 12 } }, `已选：${chosen.name}`) : null,
+    h('div', { className: 'crew-employee-picker-list', style: { display: 'flex', alignItems: 'center', gap: 4, minWidth: 0, maxWidth: 'min(56vw, 480px)', overflowX: 'auto', overflowY: 'hidden', padding: '2px' } },
+      ...roster.map(e => {
+        const active = selected === e.presetId;
+        return h('button', {
+          type: 'button', key: e.presetId, 'aria-label': `与${e.name}对话`, 'aria-pressed': active,
+          title: `${e.name}${e.title ? ` · ${e.title}` : ''}${active ? ' · 已选择' : ''}`, disabled: !editable, onClick: () => void pick(e.presetId),
+          style: { display: 'inline-flex', alignItems: 'center', gap: 5, borderRadius: 16, padding: '1px 6px 1px 1px', cursor: editable ? 'pointer' : 'default',
+            flex: 'none', opacity: editable ? 1 : 0.68, color: 'inherit', background: 'var(--dsw-alias-bg-layer-1)',
+            border: `1px solid ${active ? 'var(--dsw-alias-state-success-primary)' : 'var(--dsw-alias-border-l1)'}` },
+        }, e.avatar
+          ? h('img', { src: e.avatar, alt: '', width: 24, height: 24, style: { borderRadius: '50%', objectFit: 'cover', boxShadow: active ? `0 0 0 2px var(--dsw-alias-state-success-primary)` : 'none' } })
+          : h('span', { 'aria-hidden': true, style: { width: 24, height: 24, lineHeight: '24px', textAlign: 'center', borderRadius: '50%', background: 'var(--dsw-alias-bg-layer-2)', boxShadow: active ? `0 0 0 2px var(--dsw-alias-state-success-primary)` : 'none' } }, Array.from(e.name || '?')[0]), e.name);
+      }),
+    ),
     employeeSelected ? h('button', {
       type: 'button', disabled: !editable, onClick: () => void pick(null),
       title: '清除员工选择，继续使用普通 DSH 对话', 'aria-label': '清除员工选择，切换到普通对话',

@@ -8,7 +8,7 @@ import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { ProjectKnowledge } from '../src/host/project.js'
 import { CrewError } from '../src/host/domain.js'
-import { parseYaml, splitFrontmatter, replaceFrontmatterFields, renderSummary, parseYamlScalar, SUMMARY_BEGIN, SUMMARY_END, DEFAULT_PROJECT_README } from '../src/host/project-format.js'
+import { parseYaml, splitFrontmatter, replaceFrontmatterFields, renderSummary, parseYamlScalar, SUMMARY_BEGIN, SUMMARY_END, DEFAULT_PROJECT_README, parseIssueProblems } from '../src/host/project-format.js'
 import { ensureDemoWorkspaces } from '../src/host/demo-workspaces.js'
 import { resolveWorkspaceRoot } from '../src/host/workspaces.js'
 import { CrewStore } from '../src/host/store.js'
@@ -504,6 +504,40 @@ test('createIssue and createPlan reject explicit invalid enums and only default 
   ov = await pk.overview(dir)
   assert.equal(ov.counts.issues, 1)
   assert.equal(ov.counts.plans, 1)
+})
+
+test('issue sub-problem status table is parsed into per-problem states for the UI progress bar', async () => {
+  const body = [
+    '## 问题状态',
+    '',
+    '| 问题 | 状态 |',
+    '| --- | --- |',
+    '| P1 普通会话选择器不显示 | 已修复 |',
+    '| P2 版本元数据不一致 | 送测 |',
+    '| P3 非法枚举静默回退 | 待修复 |',
+  ].join('\n')
+  assert.deepEqual(parseIssueProblems(body), [
+    { title: 'P1 普通会话选择器不显示', status: 'fixed' },
+    { title: 'P2 版本元数据不一致', status: 'testing' },
+    { title: 'P3 非法枚举静默回退', status: 'open' },
+  ])
+  assert.deepEqual(parseIssueProblems('没有状态表'), [])
+  assert.match(DEFAULT_PROJECT_README, /## 问题状态/)
+  assert.match(DEFAULT_PROJECT_README, /修改对应行的状态单元格/)
+  const pk = new ProjectKnowledge()
+  const dir = tempWorkspace(null)
+  await pk.ensureInit(dir)
+  await pk.writeFile(dir, 'issues/I-001-multi.md', [
+    '---', 'id: I-001', 'title: 多问题审核文档', 'status: testing', 'type: bug', 'severity: high', '---', '',
+    '# 多问题审核文档', '', body, '',
+  ].join('\n'))
+  const ov = await pk.overview(dir)
+  const issue = ov.items.issues.find(i => i.id === 'I-001')
+  assert.deepEqual(issue.problems, [
+    { title: 'P1 普通会话选择器不显示', status: 'fixed' },
+    { title: 'P2 版本元数据不一致', status: 'testing' },
+    { title: 'P3 非法枚举静默回退', status: 'open' },
+  ])
 })
 
 test('ProjectKnowledge: fix summaries keep multi-line content across reloads and plan reassignment clears old links', async () => {

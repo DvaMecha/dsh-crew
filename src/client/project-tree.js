@@ -110,6 +110,24 @@ function projectSeverityTone(severity) {
   if (severity === 'medium') return 'warn';
   return '';
 }
+function projectIssueProblems(issue) {
+  const list = Array.isArray(issue && issue.problems) ? issue.problems.filter(p => p && p.title) : [];
+  if (list.length) return list.map((p, index) => ({
+    key: `${index}:${p.title}`,
+    title: String(p.title),
+    status: p.status || (issue && issue.status) || 'open',
+  }));
+  return [{
+    key: 'overall',
+    title: (issue && (issue.title || issue.id)) || '问题',
+    status: (issue && issue.status) || 'open',
+  }];
+}
+function projectIssueProblemSummary(issue) {
+  const list = projectIssueProblems(issue);
+  const fixed = list.filter(p => p.status === 'fixed').length;
+  return { list, total: list.length, fixed, label: `${fixed}/${list.length} 已修复` };
+}
 function projectTaskCompletion(task) {
   if (!task) return 0;
   if (Number.isFinite(Number(task.completion))) return Math.max(0, Math.min(100, Math.round(Number(task.completion))));
