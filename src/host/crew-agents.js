@@ -1040,7 +1040,7 @@ export class CrewOrchestrator {
       `项目工作区：${room.workspacePath}。项目知识只位于该工作区的 .project/ 目录，不能读取或修改其他项目的知识。`,
       `群规：\n${room.rules || '（无）'}`,
       `当前小组成员：\n${members || '- 无'}`,
-      '你可以使用工具：crew_list_project / crew_read_project 按需读取项目知识；crew_update_project_status / crew_create_issue / crew_append_decision / crew_upsert_project_task / crew_init_project 维护 .project/；crew_task_list / crew_task_create / crew_task_update 维护本群任务卡；crew_skill 加载分配给你的技能；crew_memory_read / crew_memory_write 读取和维护你的个人长期记忆文件；crew_ask_user 在确实需要用户拍板、澄清方向或缺少关键信息时向用户提问（等待时间受群设置“人工响应等待”限制，超时会返回未回答错误；不要假设用户已同意）。对项目文件与任务卡的修改会自动同步到房间记录，并遵守 .project/README.md 的编辑规则（决策只追加、摘要由工具生成）；写入类 Crew 工具会按 DSH 审批策略向你请求一次人工授权，被拒绝时不要绕过，向用户说明即可。',
+      '你可以使用工具：crew_list_project / crew_read_project 按需读取项目知识；crew_update_project_status / crew_create_issue / crew_update_issue / crew_record_issue_fix / crew_resolve_issue_test / crew_append_decision / crew_create_plan / crew_update_plan / crew_upsert_project_task / crew_delete_project_item / crew_init_project 维护 .project/；crew_task_list / crew_task_create / crew_task_update 维护本群任务卡；crew_skill 加载分配给你的技能；crew_memory_read / crew_memory_write 读取和维护你的个人长期记忆文件；crew_ask_user 在确实需要用户拍板、澄清方向或缺少关键信息时向用户提问（等待时间受群设置“人工响应等待”限制，超时会返回未回答错误；不要假设用户已同意）。对项目文件与任务卡的修改会自动同步到房间记录，并遵守 .project/README.md 的编辑规则（issue 修复必须逐轮记录摘要，送测未通过退回待修复；代码审核先看 issue 状态，未开始本轮修改的不要重复审核；方案用 tasks/dependsOn 关联任务；决策只追加、摘要由工具生成）；写入类 Crew 工具会按 DSH 审批策略向你请求一次人工授权，被拒绝时不要绕过，向用户说明即可。',
       `项目知识摘要（由工具根据 .project 生成，细节请按需读取）：\n${summary}`,
       handoffLine,
       `${deltaTitle}\n${deltaText || '（暂无）'}`,
@@ -1500,7 +1500,7 @@ export class CrewOrchestrator {
       }),
       stringTool({
         name: 'crew_update_project_status',
-        description: '更新 .project/ 下某条目的 frontmatter status（issues: fixed 等；plans: dropped 等；decisions 只允许改状态，正文不变；tasks: todo/doing/blocked/done）。',
+        description: '更新 .project/ 下某条目的 frontmatter status。issues 状态：open 待修复 / scheduled 已排期 / on_hold 挂起 / fixing 修复中 / testing 送测 / fixed 已修复（送测未通过用 crew_resolve_issue_test 或改回 open）；tasks：todo / doing / testing / done；plans：draft / active / done / dropped / superseded；decisions 只允许改状态、正文不变。',
         properties: {
           kind: { type: 'string', enum: ['features', 'issues', 'plans', 'decisions', 'tasks'], description: '条目类型' },
           id: { type: 'string', description: '条目前端 id，例如 I-001 / D-001 / T-001 / task-sample-1' },
@@ -1515,22 +1515,134 @@ export class CrewOrchestrator {
       }),
       stringTool({
         name: 'crew_create_issue',
-        description: '在当前项目 .project/issues/ 下新建一个 issue 文件（status: open），并自动刷新 SUMMARY.md。',
+        description: '在当前项目 .project/issues/ 下新建一个 issue 文件（默认 status: open 待修复），可写类型、严重程度、涉及文件与关联任务，并自动刷新 SUMMARY.md。',
         properties: {
           title: { type: 'string', description: '问题标题' },
+          type: { type: 'string', enum: ['bug', 'optimization', 'security', 'performance', 'other'], description: '问题类型：bug 缺陷 / optimization 优化 / security 安全 / performance 性能 / other 其他' },
           severity: { type: 'string', enum: ['low', 'medium', 'high', 'critical'], description: '严重程度' },
+          status: { type: 'string', description: '初始修复状态（可选，默认 open 待修复）' },
           module: { type: 'string', description: '所属模块（可选）' },
           description: { type: 'string', description: '现象或问题描述' },
           workaround: { type: 'string', description: '临时方案（可选）' },
+          files: { type: 'array', items: { type: 'string' }, description: '涉及的文件路径列表（可选）' },
+          tasks: { type: 'array', items: { type: 'string' }, description: '关联任务 id 列表，例如 [T-001]（测试中发现的问题要关联当前任务）' },
+          taskId: { type: 'string', description: '可选：单个关联任务 id（便于从任务创建 issue）' },
         },
         required: ['title'],
         execute: async (args, exec) => {
           await self.#requireCrewApproval(exec, 'crew_create_issue', `在 .project/issues/ 新建 Issue：${String(args.title || '')}`)
           const r = await self.pk.createIssue(path, {
-            title: String(args.title || ''), severity: args.severity || 'medium', module: args.module || '',
+            title: String(args.title || ''), type: args.type || 'bug', severity: args.severity || 'medium',
+            status: args.status || 'open', module: args.module || '',
             description: args.description || '', workaround: args.workaround || '',
+            files: args.files || [], tasks: args.tasks || [], taskId: args.taskId || '',
           })
-          return `已创建 Issue ${r.id}：.project/${r.file}`
+          return `已创建 Issue ${r.id}（${r.type} / ${r.severity} / ${r.status}）${r.tasks.length ? `，关联任务 ${r.tasks.join('、')}` : ''}：.project/${r.file}`
+        },
+      }),
+      stringTool({
+        name: 'crew_update_issue',
+        description: '更新已有 issue 的类型、严重程度、状态、涉及文件、关联任务或标题；修复摘要请改用 crew_record_issue_fix。',
+        properties: {
+          id: { type: 'string', description: 'issue id，例如 I-001' },
+          title: { type: 'string', description: '新标题（可选）' },
+          type: { type: 'string', enum: ['bug', 'optimization', 'security', 'performance', 'other'], description: '问题类型' },
+          severity: { type: 'string', enum: ['low', 'medium', 'high', 'critical'], description: '严重程度' },
+          status: { type: 'string', description: '修复状态：open / scheduled / on_hold / fixing / testing / fixed（也接受中文）' },
+          module: { type: 'string', description: '所属模块' },
+          files: { type: 'array', items: { type: 'string' }, description: '涉及文件列表（整体替换）' },
+          tasks: { type: 'array', items: { type: 'string' }, description: '关联任务 id 列表（整体替换）' },
+        },
+        required: ['id'],
+        execute: async (args, exec) => {
+          await self.#requireCrewApproval(exec, 'crew_update_issue', `更新 Issue ${String(args.id)}：${String(args.title || args.status || '')}`)
+          const r = await self.pk.updateIssue(path, {
+            id: String(args.id), title: args.title, type: args.type, severity: args.severity,
+            status: args.status, module: args.module, files: args.files, tasks: args.tasks,
+          })
+          return `已更新 Issue ${r.id}：状态 ${r.status}，类型 ${r.type}，严重程度 ${r.severity}（${r.file}）`
+        },
+      }),
+      stringTool({
+        name: 'crew_record_issue_fix',
+        description: '为 issue 追加一轮修复记录（摘要、涉及文件、结果、备注），默认把状态设为 testing（送测）；result 可为 pending 待验证 / passed 已通过 / failed 未通过（未通过时状态回到 open 待修复，成功后自动设为 fixed）。反复修改必须每轮都记录，不要覆盖旧轮次。',
+        properties: {
+          id: { type: 'string', description: 'issue id，例如 I-001' },
+          summary: { type: 'string', description: '本轮修复摘要（必填）' },
+          files: { type: 'array', items: { type: 'string' }, description: '本轮涉及的文件' },
+          result: { type: 'string', enum: ['pending', 'passed', 'failed'], description: '本轮测试/验证结果（默认 pending 待验证）' },
+          note: { type: 'string', description: '本轮备注（可选，例如测试失败原因）' },
+          status: { type: 'string', description: '可选：显式指定更新后的修复状态；不填则按 result 自动设为 testing/open/fixed' },
+        },
+        required: ['id', 'summary'],
+        execute: async (args, exec) => {
+          await self.#requireCrewApproval(exec, 'crew_record_issue_fix', `记录 Issue ${String(args.id)} 的修复摘要：${String(args.summary || '').slice(0, 80)}`)
+          const r = await self.pk.recordIssueFix(path, {
+            id: String(args.id), summary: String(args.summary || ''), files: args.files || [],
+            result: args.result || 'pending', note: args.note || '', status: args.status,
+          })
+          return `已记录 Issue ${r.id} 第 ${r.round} 轮修复，结果 ${r.result}，当前状态 ${r.status}（${r.file}）`
+        },
+      }),
+      stringTool({
+        name: 'crew_resolve_issue_test',
+        description: '登记处于 testing（送测）状态的 issue 测试结果：passed=true 通过 → fixed 已修复；passed=false 未通过 → open 待修复，并把最近一轮结果记为未通过。未开始本轮修改的 issue 不要重复审核。',
+        properties: {
+          id: { type: 'string', description: 'issue id，例如 I-001' },
+          passed: { type: 'boolean', description: '送测是否通过' },
+          result: { type: 'string', enum: ['passed', 'failed'], description: '可选：直接给 passed / failed，与 passed 二选一' },
+          note: { type: 'string', description: '测试结论或未通过原因（可选）' },
+        },
+        required: ['id'],
+        execute: async (args, exec) => {
+          await self.#requireCrewApproval(exec, 'crew_resolve_issue_test', `登记 Issue ${String(args.id)} 送测结果：${args.passed === false || args.result === 'failed' ? '未通过' : '通过'}`)
+          const r = await self.pk.resolveIssueTest(path, {
+            id: String(args.id), passed: args.passed, result: args.result, note: args.note,
+          })
+          return `Issue ${r.id} 送测${r.result === 'passed' ? '通过' : '未通过'}，当前状态 ${r.status}${r.round ? `（第 ${r.round} 轮）` : ''}（${r.file}）`
+        },
+      }),
+      stringTool({
+        name: 'crew_create_plan',
+        description: '新建方案（.project/plans/P-xxx-*.md）：可关联任务 tasks 与前置方案 dependsOn，拓扑图会展示方案—任务关系及完成情况。',
+        properties: {
+          title: { type: 'string', description: '方案标题' },
+          description: { type: 'string', description: '方案正文说明' },
+          status: { type: 'string', enum: ['draft', 'active', 'done', 'dropped', 'superseded'], description: '方案状态（默认 draft）' },
+          tasks: { type: 'array', items: { type: 'string' }, description: '关联任务 id 列表' },
+          dependsOn: { type: 'array', items: { type: 'string' }, description: '前置方案 id 列表' },
+          module: { type: 'string', description: '所属模块（可选）' },
+        },
+        required: ['title'],
+        execute: async (args, exec) => {
+          await self.#requireCrewApproval(exec, 'crew_create_plan', `新建方案：${String(args.title || '')}`)
+          const r = await self.pk.createPlan(path, {
+            title: String(args.title || ''), description: args.description || '', status: args.status || 'draft',
+            tasks: args.tasks || [], dependsOn: args.dependsOn || [], module: args.module || '',
+          })
+          return `已创建方案 ${r.id}：.project/${r.file}${r.tasks.length ? `，关联任务 ${r.tasks.join('、')}` : ''}`
+        },
+      }),
+      stringTool({
+        name: 'crew_update_plan',
+        description: '更新方案的状态、说明、关联任务、前置依赖或标题。',
+        properties: {
+          id: { type: 'string', description: '方案 id，例如 P-001' },
+          title: { type: 'string', description: '新标题（可选）' },
+          status: { type: 'string', enum: ['draft', 'active', 'done', 'dropped', 'superseded'], description: '方案状态' },
+          description: { type: 'string', description: '方案说明正文（整体替换）' },
+          tasks: { type: 'array', items: { type: 'string' }, description: '关联任务 id 列表（整体替换）' },
+          dependsOn: { type: 'array', items: { type: 'string' }, description: '前置方案 id 列表（整体替换）' },
+          module: { type: 'string', description: '所属模块' },
+        },
+        required: ['id'],
+        execute: async (args, exec) => {
+          await self.#requireCrewApproval(exec, 'crew_update_plan', `更新方案 ${String(args.id)}`)
+          const r = await self.pk.updatePlan(path, {
+            id: String(args.id), title: args.title, status: args.status, description: args.description,
+            tasks: args.tasks, dependsOn: args.dependsOn, module: args.module,
+          })
+          return `已更新方案 ${r.id}：状态 ${r.status}，关联任务 ${r.tasks.join('、') || '无'}（${r.file}）`
         },
       }),
       stringTool({
@@ -1550,19 +1662,36 @@ export class CrewOrchestrator {
       }),
       stringTool({
         name: 'crew_upsert_project_task',
-        description: '在 .project/tasks/ 写入或更新一个项目任务文件（与群聊任务板分开的项目知识文件）。',
+        description: '在 .project/tasks/ 写入或更新一个项目任务文件（看板泳道：todo 未开始 / doing 开发中 / testing 测试中 / done 已完成），可关联方案、前置任务与进度。',
         properties: {
           id: { type: 'string', description: '可选：已有任务 id；省略则生成 T-xxx' },
           title: { type: 'string', description: '任务标题（新建必填）' },
           description: { type: 'string', description: '说明与验收标准' },
           assignee: { type: 'string', description: '负责人名字或 id（可选）' },
-          status: { type: 'string', enum: ['todo', 'doing', 'blocked', 'done'], description: '状态' },
+          status: { type: 'string', enum: ['todo', 'doing', 'testing', 'done'], description: '状态：未开始 / 开发中 / 测试中 / 已完成' },
           priority: { type: 'string', enum: ['low', 'medium', 'high'], description: '优先级' },
+          planId: { type: 'string', description: '所属方案 id（可选，例如 P-001）' },
+          dependsOn: { type: 'array', items: { type: 'string' }, description: '前置任务 id 列表（可选）' },
+          progress: { type: 'number', description: '完成进度 0–100（可选；不填时由清单或状态估算）' },
         },
         execute: async (args, exec) => {
           await self.#requireCrewApproval(exec, 'crew_upsert_project_task', `写入 .project/tasks/ 任务文件：${String(args.title || args.id || '')}`)
           const r = await self.pk.upsertTask(path, { ...args })
           return `${r.created ? '已创建' : '已更新'}项目任务文件 ${r.id}：.project/${r.file}`
+        },
+      }),
+      stringTool({
+        name: 'crew_delete_project_item',
+        description: '删除当前项目 .project/ 下的一个 issue、方案或任务文件（手动删除也可在界面操作；决策不允许删除）。',
+        properties: {
+          kind: { type: 'string', enum: ['issues', 'plans', 'tasks'], description: '条目类型' },
+          id: { type: 'string', description: '条目 id，例如 I-001 / P-001 / T-001' },
+        },
+        required: ['kind', 'id'],
+        execute: async (args, exec) => {
+          await self.#requireCrewApproval(exec, 'crew_delete_project_item', `删除 .project/${String(args.kind)}/${String(args.id)}`)
+          const r = await self.pk.deleteItem(path, { kind: String(args.kind), id: String(args.id) })
+          return `已删除 ${r.kind}/${r.id}：.project/${r.file}`
         },
       }),
       stringTool({

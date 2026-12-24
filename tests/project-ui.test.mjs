@@ -9,7 +9,7 @@ const source = readFileSync(join(root, 'src', 'client', 'projects-host.js'), 'ut
 const treeSource = readFileSync(join(root, 'src', 'client', 'project-tree.js'), 'utf8')
 
 function loadTree() {
-  const fn = new Function(`${treeSource}\nreturn { buildProjectFileTree, projectTreeEntries, countProjectTreeFiles }`)
+  const fn = new Function(`${treeSource}\nreturn { buildProjectFileTree, projectTreeEntries, countProjectTreeFiles, buildPlanTopology, projectPlanProgress, projectTaskCompletion, projectIssueStatusLabel, projectTaskStatusLabel, PROJECT_TASK_LANES, PROJECT_ISSUE_STATUS_ORDER, PROJECT_ISSUE_TYPE_LABELS }`)
   return fn()
 }
 
@@ -86,4 +86,66 @@ test('tree source uses the selected category and safe relative overview paths on
   assert.equal(source.includes('hostReadProjectFile(selectedPath, folder'), false)
   assert.match(source, /SUMMARY\.md.*工具生成.*只读|工具生成 · 只读/)
   assert.match(source, /aria-expanded.*open/)
+})
+
+test('issues are rendered as information blocks, plans as topology and tasks as four-lane kanban', () => {
+  assert.match(source, /crew-issue-list/)
+  assert.match(source, /crew-issue-card/)
+  assert.match(source, /类型：\$\{projectIssueTypeLabel\(issue\.type\)\}/)
+  assert.match(source, /严重程度：\$\{projectSeverityLabel\(issue\.severity\)\}/)
+  assert.match(source, /修复记录（\$\{issue\.fixRounds/)
+  assert.match(source, /送测未通过 → 待修复/)
+  assert.match(source, /buildPlanTopology\(plans, tasks\)/)
+  assert.match(source, /crew-topology/)
+  assert.match(source, /crew-task-lanes/)
+  assert.match(source, /crew-task-lane/)
+  assert.match(source, /projectPlanProgress\(plan, tasks\)/)
+  assert.match(source, /projectTaskCompletion\(task\)/)
+  assert.match(source, /structuredView/)
+  assert.match(source, /project\.deleteItem/)
+  assert.match(source, /openModal\(activeKind\)/)
+  const styles = readFileSync(join(root, 'src', 'client', 'styles.js'), 'utf8')
+  for (const token of ['.crew-issue-list', '.crew-issue-card', '.crew-topology', '.crew-task-lanes', '.crew-task-lane', '.crew-fix-round', '.crew-progress-bar']) {
+    assert.ok(styles.includes(token), `missing structured view style ${token}`)
+  }
+})
+
+test('structured status/type labels cover the requested issue and task states', () => {
+  const { PROJECT_ISSUE_STATUS_ORDER, PROJECT_ISSUE_TYPE_LABELS, PROJECT_TASK_LANES, projectIssueStatusLabel, projectTaskStatusLabel } = loadTree()
+  assert.deepEqual(PROJECT_ISSUE_STATUS_ORDER.map(projectIssueStatusLabel), ['待修复', '已排期', '挂起', '修复中', '送测', '已修复'])
+  assert.equal(PROJECT_ISSUE_TYPE_LABELS.bug, 'Bug')
+  assert.equal(PROJECT_ISSUE_TYPE_LABELS.optimization, '优化')
+  assert.deepEqual(PROJECT_TASK_LANES.map(l => l.label), ['未开始', '开发中', '测试中', '已完成'])
+  assert.deepEqual(PROJECT_TASK_LANES.map(l => projectTaskStatusLabel(l.id)), ['未开始', '开发中', '测试中', '已完成'])
+})
+
+test('plan topology lays out dependencies and task associations with completion data', () => {
+  const { buildPlanTopology, projectPlanProgress, projectTaskCompletion } = loadTree()
+  const plans = [
+    { id: 'P-001', title: '基础方案', status: 'active', tasks: [] },
+    { id: 'P-002', title: '上层方案', status: 'active', tasks: ['T-001'], dependsOn: ['P-001'] },
+  ]
+  const tasks = [
+    { id: 'T-001', title: '任务一', status: 'done', completion: 100 },
+    { id: 'T-002', title: '任务二', status: 'doing', completion: 50, planId: 'P-002', dependsOn: ['T-001'] },
+    { id: 'T-003', title: '孤立任务', status: 'todo', completion: 0 },
+  ]
+  assert.equal(projectTaskCompletion(tasks[1]), 50)
+  const topology = buildPlanTopology(plans, tasks)
+  assert.equal(topology.nodes.length, 5)
+  assert.ok(topology.width > 400 && topology.height > 100)
+  const byKey = Object.fromEntries(topology.nodes.map(n => [n.key, n]))
+  assert.ok(byKey['plan:P-002'].layer > byKey['plan:P-001'].layer)
+  assert.ok(byKey['task:T-001'].layer > byKey['plan:P-002'].layer, 'plan → associated task edge advances the layer')
+  assert.ok(byKey['task:T-002'].layer > byKey['task:T-001'].layer, 'task dependency advances the layer')
+  assert.ok(byKey['plan:P-002'].x > byKey['plan:P-001'].x)
+  assert.ok(byKey['task:T-001'].x > byKey['plan:P-002'].x)
+  assert.ok(topology.edges.some(e => e.type === 'depends' && e.from === 'plan:P-001' && e.to === 'plan:P-002'))
+  assert.ok(topology.edges.some(e => e.type === 'task' && e.from === 'plan:P-002' && e.to === 'task:T-001'))
+  assert.ok(topology.edges.some(e => e.type === 'task' && e.from === 'plan:P-002' && e.to === 'task:T-002'))
+  assert.ok(topology.edges.some(e => e.type === 'depends' && e.from === 'task:T-001' && e.to === 'task:T-002'))
+  const progress = projectPlanProgress(plans[1], tasks)
+  assert.equal(progress.total, 2)
+  assert.equal(progress.completed, 1)
+  assert.equal(progress.progress, 75)
 })

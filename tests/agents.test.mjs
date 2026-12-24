@@ -264,7 +264,7 @@ test('per-employee persona, skill scope and crew tools are composed into the age
   assert.equal(rec.options.model, 'deepseek-flash')
   assert.deepEqual(rec.restricted, [], 'DSH native skill tool is available to crew agents')
   const names = rec.registered.map(t => t.name)
-  for (const tool of ['crew_skill_search', 'crew_skill_load', 'crew_memory_read', 'crew_memory_write', 'crew_list_project', 'crew_read_project', 'crew_create_issue', 'crew_append_decision', 'crew_update_project_status', 'crew_upsert_project_task', 'crew_task_create', 'crew_task_update', 'crew_task_list', 'crew_init_project']) {
+  for (const tool of ['crew_skill_search', 'crew_skill_load', 'crew_memory_read', 'crew_memory_write', 'crew_list_project', 'crew_read_project', 'crew_create_issue', 'crew_update_issue', 'crew_record_issue_fix', 'crew_resolve_issue_test', 'crew_create_plan', 'crew_update_plan', 'crew_delete_project_item', 'crew_append_decision', 'crew_update_project_status', 'crew_upsert_project_task', 'crew_task_create', 'crew_task_update', 'crew_task_list', 'crew_init_project']) {
     assert.ok(names.includes(tool), `missing crew tool ${tool}`)
   }
   const identity = rec.sections.find(s => s.name === 'dsh-crew:identity')
@@ -597,6 +597,70 @@ test('E6.5 Crew write tools go through DSH approval and deny without mutating', 
   assert.equal(h.fake.userQuestionRequests.length, 1)
   assert.equal(h.fake.userQuestionRequests[0].agent, agent)
   assert.equal(h.fake.userQuestionRequests[0].questions[0].id, 'q1')
+})
+
+test('structured project Crew tools require approval and maintain issue rounds, plans and task lanes', async () => {
+  const h = makeHarness()
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-crew-project-tools-'))
+  await h.pk.ensureInit(dir, { name: '项目工具验证' })
+  await h.store.command('room.update', { roomId: 'room-general', patch: { workspacePath: dir, projectId: 'proj-tools' } })
+  const orch = h.makeOrchestrator()
+  orch.enqueueTurn({ roomId: 'room-general', employeeId: 'emp-eula', userText: '准备结构化项目工具' })
+  await waitIdle(orch)
+  const rec = h.fake.lastAgentCtx
+  const agent = rec.agent
+  const exec = { agent, callId: 'call-project-tools' }
+  const tools = new Map(rec.registered.map(t => [t.name, t]))
+
+  // Writes stay fail-closed behind DSH approval; a refusal leaves .project/ untouched.
+  h.fake.approvalOutcome = 'rejected'
+  await assert.rejects(() => tools.get('crew_upsert_project_task').execute({ title: '不应创建的任务' }, exec), /权限请求未通过/)
+  assert.equal((await h.pk.overview(dir)).items.tasks.length, 0)
+  h.fake.approvalRequests.length = 0
+  h.fake.approvalOutcome = 'allowed-once'
+
+  assert.match(await tools.get('crew_upsert_project_task').execute({
+    id: 'T-001', title: '结构化任务视图', description: '- [x] 拓扑\n- [ ] 看板',
+    status: 'testing', priority: 'high', assignee: '优菈', planId: 'P-001', progress: 60,
+  }, exec), /已创建项目任务文件 T-001/)
+  assert.match(await tools.get('crew_create_issue').execute({
+    title: '拓扑连线缺失', type: 'bug', severity: 'high', files: ['src/client/project-tree.js'],
+    tasks: ['T-001'], taskId: 'T-001',
+  }, exec), /已创建 Issue I-001/)
+  assert.match(await tools.get('crew_record_issue_fix').execute({
+    id: 'I-001', summary: '补充依赖边', files: ['src/client/project-tree.js'], result: 'pending',
+  }, exec), /第 1 轮修复/)
+  let ov = await h.pk.overview(dir)
+  let issue = ov.items.issues.find(i => i.id === 'I-001')
+  assert.equal(issue.status, 'testing')
+  assert.equal(issue.fixRounds.length, 1)
+  assert.deepEqual(issue.files, ['src/client/project-tree.js'], 'planned files are recorded without duplicate taskId entries')
+  assert.deepEqual(issue.tasks, ['T-001'])
+  assert.match(await tools.get('crew_resolve_issue_test').execute({ id: 'I-001', passed: true, note: '复测通过' }, exec), /送测通过/)
+  assert.match(await tools.get('crew_update_issue').execute({ id: 'I-001', severity: 'critical', type: 'security' }, exec), /严重程度 critical/)
+  assert.match(await tools.get('crew_create_plan').execute({ title: '项目知识结构化视图', status: 'active', tasks: ['T-001'], description: '方案说明' }, exec), /已创建方案 P-001/)
+  assert.match(await tools.get('crew_update_plan').execute({ id: 'P-001', tasks: ['T-001'], dependsOn: [] }, exec), /已更新方案 P-001/)
+
+  ov = await h.pk.overview(dir)
+  issue = ov.items.issues.find(i => i.id === 'I-001')
+  assert.equal(issue.status, 'fixed')
+  assert.equal(issue.fixRounds[0].result, 'passed')
+  assert.equal(issue.fixRounds[0].note, '复测通过')
+  assert.equal(issue.severity, 'critical')
+  assert.equal(issue.type, 'security')
+  assert.equal(ov.items.tasks[0].status, 'testing')
+  assert.equal(ov.items.tasks[0].completion, 60)
+  assert.deepEqual(ov.items.tasks[0].planIds, ['P-001'])
+  assert.deepEqual(ov.items.plans.find(p => p.id === 'P-001').linkedTaskIds, ['T-001'])
+  for (const toolName of ['crew_upsert_project_task', 'crew_create_issue', 'crew_record_issue_fix', 'crew_resolve_issue_test', 'crew_create_plan']) {
+    assert.ok(h.fake.approvalRequests.some(r => r.agent === agent && r.toolName === toolName && /Crew 工具权限/.test(r.reason)), `missing approval request for ${toolName}`)
+  }
+
+  assert.match(await tools.get('crew_delete_project_item').execute({ kind: 'tasks', id: 'T-001' }, exec), /已删除 tasks\/T-001/)
+  ov = await h.pk.overview(dir)
+  assert.equal(ov.items.tasks.length, 0)
+  assert.deepEqual(ov.items.plans.find(p => p.id === 'P-001').tasks, [], 'deleting a task clears plan links')
+  assert.deepEqual(ov.items.issues.find(i => i.id === 'I-001').tasks, [], 'deleting a task clears issue links')
 })
 
 test('E6.5 approval/question answerers allow once, reject, skip, filter answers, timeout and cancel', async () => {
