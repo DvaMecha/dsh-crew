@@ -119,6 +119,12 @@ export function createProjectCoordinator(store, pk = new ProjectKnowledge(), rea
     const path = await boundWorkspace(workspacePath)
     return store.command('project.rename', { path, name })
   }
+  async function removeProject(workspacePath) {
+    await waitReady
+    // Unregister only; the directory on disk (and its .project/) is never
+    // touched. Domain rejects workspaces still bound to a room.
+    return store.command('project.remove', { path: String(workspacePath || '') })
+  }
   async function revealProject(workspacePath) {
     await waitReady
     const path = await boundWorkspace(workspacePath)
@@ -148,7 +154,7 @@ export function createProjectCoordinator(store, pk = new ProjectKnowledge(), rea
       project: out.overview || await pk.overview(path),
     }
   }
-  return { listProjects, getOverview, readFile, registerProject, renameProject, revealProject, execute }
+  return { listProjects, getOverview, readFile, registerProject, renameProject, removeProject, revealProject, execute }
 }
 
 function sendJson(res, status, body) {
@@ -469,6 +475,19 @@ export function createApiHandler(store, { logger, projects, orchestrator, memory
             pendingRequests: orchestrator ? orchestrator.pendingRequests() : [],
           })
         }
+        if (command === 'project.remove') {
+          if (!projects || typeof projects.removeProject !== 'function') {
+            return sendJson(res, 503, { ok: false, error: { code: 'projects_unavailable', message: '项目知识服务不可用' } })
+          }
+          const out = await projects.removeProject(payload && payload.path)
+          return sendJson(res, 200, {
+            ok: true, mode: 'host', command, rev: out.rev, state: out.state,
+            result: out.result, project: out.result && out.result.project,
+            execution: executionInfo(),
+            activeTurns: orchestrator ? orchestrator.activeTurns() : [],
+            pendingRequests: orchestrator ? orchestrator.pendingRequests() : [],
+          })
+        }
         if (command === 'project.reveal') {
           if (!projects || typeof projects.revealProject !== 'function') {
             return sendJson(res, 503, { ok: false, error: { code: 'projects_unavailable', message: '项目知识服务不可用' } })
@@ -644,6 +663,23 @@ export function apply(ctx) {
   try {
     if (store && pk && dataDirResolved) {
       orchestrator = new CrewOrchestrator({ ctx, store, pk, memory: memoryStore, dataDir: dataDirResolved, logger: ctx.logger })
+      // Clean up employee sessions attached to the native workspace sidebar by
+      // older versions once the workspace registry is ready. Best effort only.
+      try {
+        let cleanupRuns = 0
+        const cleanupLegacySidebar = () => {
+          Promise.resolve(orchestrator && orchestrator.cleanupNativeSidebar && orchestrator.cleanupNativeSidebar())
+            .catch(() => {}).finally(() => {
+              cleanupRuns += 1
+              if (cleanupRuns < 3) {
+                const timer = setTimeout(cleanupLegacySidebar, 1200 * cleanupRuns)
+                timer.unref?.()
+              }
+            })
+        }
+        const firstCleanup = setTimeout(cleanupLegacySidebar, 400)
+        firstCleanup.unref?.()
+      } catch { /* best effort */ }
       if (memoryStore) {
         store.snapshot().then(snap => { try { memoryStore.syncFromState(snap.state, { prune: !(store && store.recovery && store.recovery.preserveUnknownMemories) }) } catch { /* ignore */ } }).catch(() => {})
       }
@@ -661,8 +697,12 @@ export function apply(ctx) {
         // E6.5: answer DSH user-questions + approval watermarks only for
         // Crew-owned employee agents; everything else delegates to native
         // DSH answerers unchanged.
-        const offApproval = ctx.on('approval/request', (request, next) => orchestrator.approvalAnswerer(request, next))
-        const offQuestions = ctx.on('user-questions/request', (request, next) => orchestrator.questionAnswerer(request, next))
+        // prepend: the native client UI also registers approval/question
+        // answerers on these waterfalls. Crew employee requests must hit the
+        // in-room HITL card first, otherwise DSH opens a native conversation
+        // per employee with its own approval/question panel.
+        const offApproval = ctx.on('approval/request', (request, next) => orchestrator.approvalAnswerer(request, next), { prepend: true })
+        const offQuestions = ctx.on('user-questions/request', (request, next) => orchestrator.questionAnswerer(request, next), { prepend: true })
         if (typeof ctx.effect === 'function') {
           ctx.effect(() => () => {
             try { offApproval?.() } catch { /* ignore */ }

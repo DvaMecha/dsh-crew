@@ -110,7 +110,7 @@ lib/                      构建产物（必须与 src 同步；npm test 会检�
     - `tools.register`：Crew 工具（见 §3.4）。
     - resume 时 `agent.model.select(agentOptions)` 覆盖模型选择（仅当 reasoningEffort 在当前模型 catalog 中声明时才传）。
   - 应用房间级权限预设：`permissionPresets.set(agent.session, room.permissionPreset)`（空则跳过；每次 ensure 都尝试，兼容房间设置变化）。
-  - 调用 `workspaceRegistry.create(workspacePath, title)` + `workspace.attachSession(sessionId)` 把会话挂进 DSH 侧栏工作区（失败只记日志，不阻断回合）。
+  - 群聊员工会话**不**调用 `workspaceRegistry.attachSession`，不会出现在原生工作区侧栏；`cleanupNativeSidebar()` 会在启动/模型刷新/回合时解除旧版本挂进侧栏的 Crew 会话归属（保留会话日志与用户其他会话）。普通用户工作区只 detach 当前 bindings/handles/runs 中可确认的 Crew 会话；标题为 `… · Crew 员工会话` 的 Crew 专属遗留工作区则对其中的**所有**会话执行 `detachSession`（包括员工/绑定已清除、不在运行时集合里的孤立会话），确认全部 detach 成功后删除该空工作区，恢复失败时保留工作区并记录告警。排查看轨迹走回复上的「DSH 会话」弹窗（`/session-trace`）。
 - 轮次执行 `#runTurn`：读快照 → 校验模型在实时目录中 → 为员工加临时 status → 计算 delta（绑定 `cursorMessageId` 之后的新公开消息，过滤掉自己的 assistant 回复）→ `#buildPrompt` → ensure agent → `followup()` → `whenIdle()` → 读取 Session 新增事件 → 提取最终 assistant 文本/工具调用/token usage/结束原因 → `message.reply`（`demo:false, sessionId, trace`）→ 清 fault → `#scheduleHandoff` → finally 释放 chain/status。
 - 失败路径：模型错误/异常 → 移除 status、写 `message.system.add` 错误事件、`agent.fault.set`（UI 置灰，但再次 @ 仍允许重试，成功清除）；取消 → 写「已停止 X 的本轮工作」，不算故障。
 - 运行中事件 `onSessionEvent`：`tool/call` 写临时 status patch（名称+参数摘要 + `minRank:1`）；`assistant/message` 记录最后文本。客户端轮询 `/state` 得到实时状态。
@@ -200,10 +200,11 @@ lib/                      构建产物（必须与 src 同步；npm test 会检�
 - `ctx.agents.create({sessionId, agentOptions, meta:{cwd}, setup})` 与 `agents.resume({resumeSessionId, agentOptions, setup})`；**setup 只做作用域注册/模型选择，不能调用 `followup`**；创建后由编排器 `agent.followup(userMessage)` + `whenIdle()`。
 - DSH `UserMessage` 需要 `{id, role:'user', content:[{type:'text',text}], source:{kind:'user'}}`；本插件用 `randomUUID()` 生成 id。
 - `session.readEvents(fromSeq)` 只取本轮 seq 之后的事件；`turn/end.reason.kind` 取值如 `'completed'/'error'/'aborted'/'blocked'`；`assistant/message.data.usage` 字段见 `TokenUsage`；`tool/call.data` 有 `callId,name,arguments`。
-- `approval/request` 与 `user-questions/request` 是 Cordis waterfall；listener `(request,next)=>Promise`，非 Crew 请求必须 `return next()`。`approval.request()` 只能在 open turn 内调用；outcome 只有 `allowed-once|rejected|cancelled|unavailable`，没有 always allow。
-- `ask_user_question` 内置工具不在程序化创建的 Crew Agent 工具集中；用 `crew_ask_user` → `ctx.userQuestions.ask` 接入同一 DSH 询问通道。
+- `approval/request` 与 `user-questions/request` 是 Cordis waterfall；listener `(request,next)=>Promise`，非 Crew 请求必须 `return next()`。Host 以 `{ prepend:true }` 注册 Crew 的 answerer，使其排在原生客户端 UI 的转发 listener 之前：Crew 员工的询问/权限请求只落到群聊 HITL 卡片，不会被转发到原生对话（否则每个员工都会弹出一个带问话卡片的原生会话，且用户在原生会话里的回复会被编排器当成本轮结果回流到群聊）。`approval.request()` 只能在 open turn 内调用；outcome 只有 `allowed-once|rejected|cancelled|unavailable`，没有 always allow。
+- `crew_ask_user` 直接调用 `#requestHitlQuestion` 生成群聊询问卡片（不再经过 `ctx.userQuestions.ask`，避免 DSH 原生客户端把请求渲染到原生会话）；内置 `ask_user_question` 若被模型调用，其 `user-questions/request` 会被上面的 prepend answerer 截到同一张群聊卡片。
+- 轮次结果只取本轮 `followup` 之后、第一个 `turn/end` 之前的 assistant 文本与 usage：即使用户在同一个 DSH 会话里继续发消息产生后续回合，也不会把后续回复或 token 计入群聊本轮结果。
 - DSH 权限预设：`ctx.get('permissionPresets').catalog()` 是同步的（本机返回 `read-only/workspace-write/danger-full-access`）；`set(session,preset)` 同步写 Session；`ctx.get('approval').config` 策略不做本地第二套实现。
-- 会话可见性：`workspaceRegistry.create(workspacePath,title)` + `ws.attachSession(sessionId)` 才会出现在 DSH 侧栏；只设置 cwd 不够。attach 后 session 头落盘可能有延迟，按 0/150/400ms 重试并仅记日志。
+- 会话可见性：只有 `ws.attachSession(sessionId)` 才会把会话加入原生 DSH 工作区侧栏（只设置 cwd 不够）；群聊员工会话刻意不 attach，避免左侧出现每员工一条对话。原生普通会话的「AI员工」选择器是独立功能，不经过 Crew 群聊编排。
 - 隔离 HITL 测试 profile 的 `digital-employees` 等数据都必须留在 `.dev/<home>`；不要把真实 RS 凭据/原始个人数据放进 tracked fixtures。
 
 ## 4. 数据文件与隔离
@@ -362,12 +363,13 @@ lib/                      构建产物（必须与 src 同步；npm test 会检�
 
 - 「项目群聊」更名为「团队项目」。使用 DSH 原生图标 sprite：项目行 `#dsw-icon-folder-open-regular` / 折叠时 `#dsw-icon-folder-close-regular`（颜色 `--dsw-alias-state-business-primary` 蓝色，与原生工作区文件夹一致）；群聊行 `#dsw-icon-users-outline-regular`（颜色 `--dsw-alias-state-success-primary` 绿色）；悬停/聚焦项目行时 folder 隐藏、`#dsw-icon-triangle-right-fill-regular` 箭头出现并随展开旋转 90°，与原生 ProjectRow hover swap 一致；行高 32px、字体 14px、圆角 12px、悬停/选中背景 `--dsw-alias-interactive-bg-hover` 均对齐原生。项目文本 x=42（与原生一致），群聊行 padding-left=21px（9+12）→ 群聊文本 x=54，相对项目缩进 12px（与原生 workspace tree `--dsh-workspace-indent: depth * 12px` 一致）。
 - 展开/收起：点击项目行切换 expanded；折叠时显示 folder-close 图标并隐藏其群聊行；折叠集合保存在浏览器 `localStorage['dsh-crew-sidebar-collapsed-projects']`（默认全部展开）。正在重命名时暂停侧栏重绘，避免输入框失焦/丢字。
-- 操作按钮：项目行悬停/聚焦或菜单打开时显示原生风格图标按钮——`ellipsis-outline-regular`（菜单）与 `new-chat-outline-regular`（在该项目新建群聊），按钮 aria-label 形如 `团队项目“X”的操作` / `在“X”中新建群聊`。菜单（role=menu）三项：
+- 操作按钮：项目行悬停/聚焦或菜单打开时显示原生风格图标按钮——`ellipsis-outline-regular`（菜单）与 `new-chat-outline-regular`（在该项目新建群聊），按钮 aria-label 形如 `团队项目“X”的操作` / `在“X”中新建群聊`。菜单（role=menu）四项：
   - **重命名**：行内输入框，Enter 提交 / Esc 取消；调 Host `project.rename`（`domain.projectRename` → `state.projects` 注册表；若项目此前只由房间隐式派生，则按房间 projectId 建档后改名；空名 `project_name_required`，未登记/未绑定路径 403 `workspace_not_bound`）；成功后刷新并向 Crew 发 toast。`HostProjectsView`/`/projects` 同步显示新名字。
   - **在文件夹显示**：Host `project.reveal` → coordinator `revealProject` 先经 `boundWorkspace` 校验已登记/绑定路径，再 `revealFolder` 以单参数调用系统文件管理器（Win `explorer.exe`、mac `open`、Linux `xdg-open`，detached/ignore、不经 shell）；前端 toast「已在文件夹中显示」。单元测试用 fake spawn 校验命令/参数/单参数无注入；未登记路径 403 且不启动任何进程；浏览器测试用路由拦截避免实际弹窗，仅断言 Host 收到的 path。
   - **项目资料库**：`selectCrewPanelFromSidebar` 打开 Crew 主面板并派发 `crew-open-project`（含 workspacePath）；App 切换到 `projects` 视图（Host `view.set`），将 `projectFocus{path,seq}` 传给 `HostProjectsView`，effect 调 `selectProject(focusPath)` 选中该项目的 .project 资料库/初始化页。
+  - **删除项目工作区**（2026-12-24）：侧栏项目菜单与「项目」页左侧项目工作区列表每行的垃圾桶按钮（aria-label `删除项目工作区「X」`）均可删除。Host 命令 `project.remove` → `domain.projectRemove` 只从 `state.projects` 移除登记，**绝不删除/修改磁盘目录与 `.project` 文件**；仍被群聊绑定的工作区返回 409 `project_in_use`（消息列出绑定群聊），未知路径 404 `project_not_found`。侧栏/项目页在有绑定群聊时会先行提示且不发请求；无绑定群聊时二次确认后删除，并刷新项目列表与选中项（删除当前选中项目时选中下一个，否则清空）。项目页列表项改为 `div.crew-project-item` 包裹选择按钮与删除图标按钮，避免 button 嵌套。
 - 「+」新建群聊：派发 `crew-new-room` → App 切到 rooms 视图并设置 `composeRequest{path,seq}` → `RoomsView` 打开 `NewRoomModal` 并传入 `initialProjectPath`，项目下拉预选该团队项目（可继续选成员/填写名称创建）。`crew-notify` 事件让侧栏操作在 Crew 打开时复用既有 toast。
-- 回归：当时 `npm test` 94/94（现行 102/102；新增 E8 测试覆盖 project.rename/reveal helper/未登记拒绝）；浏览器脚本 `.dev/test-tools/review-team-projects.mjs` 通过：结构/样式（图标 sprite、颜色区分、缩进 12px、x=42→54、无 badge）、悬停 folder→chevron 与按钮出现、折叠/展开、重命名落库、项目资料库定位、在文件夹显示命令 path、新建群聊预选项目、原生会话切换、搜索隐藏恢复、新建房间自动出现、rail 隐藏恢复；pageerror 0。截图 `.dev/screenshots/team-projects-1-expanded.png` / `-2-collapsed.png` / `-3-renamed.png` / `-4-library.png`。
+- 回归：当时 `npm test` 94/94（本轮新增 project.remove 域/接口测试与项目页删除按钮渲染测试，全量 183+ 通过）；浏览器脚本 `.dev/test-tools/review-team-projects.mjs` 通过：结构/样式（图标 sprite、颜色区分、缩进 12px、x=42→54、无 badge）、悬停 folder→chevron 与按钮出现、折叠/展开、重命名落库、项目资料库定位、在文件夹显示命令 path、新建群聊预选项目、原生会话切换、搜索隐藏恢复、新建房间自动出现、rail 隐藏恢复；pageerror 0。截图 `.dev/screenshots/team-projects-1-expanded.png` / `-2-collapsed.png` / `-3-renamed.png` / `-4-library.png`。
 - 限制：图标 sprite 与菜单挂载仍依赖 DSH 侧栏稳定 data 属性/图标 id，DSH 升级若改名需同步；重命名项目只改 Crew 项目显示名（`state.projects.name`），不重命名磁盘目录也不改 DSH 原生 workspace 名；「在文件夹显示」在无图形文件管理器的环境可能失败并返回 `reveal_failed`；新建群聊「+」创建仍走原 NewRoomModal 校验。
 
 ### 11.2 群聊 UI 升级（参考 Ravendell Studio，2026-12-20）
