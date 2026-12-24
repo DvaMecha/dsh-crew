@@ -947,11 +947,11 @@ function App({ mode = 'demo', initialState = null, initialRev = 0, capabilities 
   h('div', { className: 'crew-root', 'data-crew-version': APP_VERSION, 'data-crew-mode': mode },
       h('header', { className: 'crew-topbar' },
         h('div', { className: 'crew-brand' },
-          h('div', { className: 'crew-brand-mark' }, h(Icon, { name: 'crew', size: 17, strokeWidth: 2 })),
-          h('div', { className: 'crew-brand-text' },
-            h('span', { className: 'crew-brand-title' }, 'Crew'),
-            h('span', { className: 'crew-brand-sub' }, '一人公司 · 数字员工工作台'),
-          ),
+      h('div', { className: 'crew-brand-mark' }, h(AITeamIcon, { size: 17, strokeWidth: 2 })),
+      h('div', { className: 'crew-brand-text' },
+        h('span', { className: 'crew-brand-title' }, 'AI团队'),
+        h('span', { className: 'crew-brand-sub' }, '一人公司 · 数字员工工作台'),
+      ),
         ),
         h('nav', { className: 'crew-tabs', 'aria-label': 'Crew 视图' },
           tabs.map(t => h('button', {
@@ -1190,14 +1190,14 @@ function CrewPanel() {
 }
 
 function CrewSidebarIcon({ size = 16 } = {}) {
-  return h(Icon, { name: 'crew', size: size || 16, strokeWidth: 1.9 });
+  return h(AITeamIcon, { size: size || 16, strokeWidth: 1.9 });
 }
 
 module.exports = {
   inject: ['slots', 'layout', 'uiWorkspace', 'accountUi'],
   apply(ctx) {
     ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: 'crew' }, CrewPanel));
-    ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({ name: 'sidebar.panellist', id: 'crew', order: 15, label: 'Crew' }, CrewSidebarIcon));
+    ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({ name: 'sidebar.panellist', id: 'crew', order: 15, label: 'AI团队' }, CrewSidebarIcon));
     try {
       setCrewUiContext(ctx);
       const disposeSidebar = initCrewSidebar(ctx);

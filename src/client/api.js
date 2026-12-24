@@ -79,6 +79,82 @@ async function hostCommand(command, payload) {
   return data
 }
 
+// AI persona drafting: only explicit user clicks call these helpers. Status is
+// a cheap GET that reports availability and the live default model; draft
+// returns structured suggestions and never saves an employee.
+async function hostGetPersonaAiStatus(signal) {
+  const controller = new AbortController()
+  let timedOut = false
+  const onAbort = () => { try { controller.abort() } catch (e) { /* ignore */ } }
+  if (signal) {
+    if (signal.aborted) controller.abort()
+    else signal.addEventListener('abort', onAbort, { once: true })
+  }
+  const timer = window.setTimeout(() => { timedOut = true; try { controller.abort() } catch (e) { /* ignore */ } }, 6000)
+  try {
+    const res = await window.fetch(`${CREW_API_BASE}/ai/persona-draft`, {
+      method: 'GET', credentials: 'same-origin', cache: 'no-store', signal: controller.signal,
+    })
+    let data = null
+    try { data = await res.json() } catch (e) { /* non-JSON */ }
+    if (!res.ok || !data || data.ok !== true) {
+      const info = (data && data.error) || {}
+      return { available: false, reason: info.message || `AI 服务返回异常（HTTP ${res.status}）`, model: null }
+    }
+    return { available: Boolean(data.available), reason: String(data.reason || ''), model: data.model || null }
+  } catch (e) {
+    if (signal && signal.aborted) return { available: false, reason: '已取消', model: null, aborted: true }
+    return { available: false, reason: timedOut ? 'AI 服务响应超时' : '无法连接 AI 服务，请确认 Crew Host 正在运行', model: null }
+  } finally {
+    window.clearTimeout(timer)
+    if (signal) { try { signal.removeEventListener('abort', onAbort) } catch (e) { /* ignore */ } }
+  }
+}
+
+async function hostDraftEmployeePersona(context, signal) {
+  const controller = new AbortController()
+  let timedOut = false
+  const onAbort = () => { try { controller.abort() } catch (e) { /* ignore */ } }
+  if (signal) {
+    if (signal.aborted) controller.abort()
+    else signal.addEventListener('abort', onAbort, { once: true })
+  }
+  const timer = window.setTimeout(() => { timedOut = true; try { controller.abort() } catch (e) { /* ignore */ } }, 50000)
+  try {
+    let res
+    try {
+      res = await window.fetch(`${CREW_API_BASE}/ai/persona-draft`, {
+        method: 'POST', credentials: 'same-origin',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ context }),
+        signal: controller.signal,
+      })
+    } catch (e) {
+      const err = new Error(signal && signal.aborted ? '已取消 AI 生成' : (timedOut ? 'AI 生成超时，请稍后重试' : '无法连接 AI 服务，请确认 Crew Host 正在运行'))
+      err.code = signal && signal.aborted ? 'aborted' : (timedOut ? 'ai_timeout' : 'network_error')
+      throw err
+    }
+    let data = null
+    try { data = await res.json() } catch (e) { /* non-JSON */ }
+    if (!res.ok || !data || data.ok !== true) {
+      const info = (data && data.error) || {}
+      const err = new Error(info.message || `AI 生成失败（HTTP ${res.status}）`)
+      err.code = info.code || 'ai_failed'
+      err.status = res.status
+      throw err
+    }
+    return { draft: data.draft, model: data.model || null }
+  } catch (e) {
+    if (e && e.code === 'aborted') throw e
+    if (signal && signal.aborted) { const err = new Error('已取消 AI 生成'); err.code = 'aborted'; throw err }
+    if (timedOut) { const err = new Error('AI 生成超时，请稍后重试'); err.code = 'ai_timeout'; throw err }
+    throw e
+  } finally {
+    window.clearTimeout(timer)
+    if (signal) { try { signal.removeEventListener('abort', onAbort) } catch (e) { /* ignore */ } }
+  }
+}
+
 // ── E2 project knowledge API ────────────────────────────────────────────────
 async function hostGetProjects() {
   try {

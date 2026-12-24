@@ -217,6 +217,9 @@ test('live catalog, model availability and runtime fault gray/retry recovery', a
   assert.equal(payload.catalog.groups.length, 2)
   assert.equal(payload.availability['emp-eula'].ok, true)
   assert.equal(payload.availability['emp-test-writer'].ok, true, 'writer must be valid against the live catalog')
+  const flash = payload.catalog.groups.find(g => g.id === 'deepseek-account').models.find(m => m.id === 'deepseek-flash')
+  assert.deepEqual(flash.reasoning, { efforts: [{ id: 'off', name: 'off' }, { id: 'medium', name: 'medium' }, { id: 'high', name: 'high' }], defaultEffort: undefined })
+  assert.deepEqual(payload.catalog.groups.find(g => g.id === 'yitian').models.find(m => m.id === 'gpt-6.1-sol').reasoning.efforts.map(e => e.id), ['low', 'high'])
   assert.equal(payload.availability['emp-test-ops'].ok, false)
   assert.match(payload.availability['emp-test-ops'].reason, /不在当前 DSH 模型目录中/)
 

@@ -12,8 +12,8 @@ const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
 const libDir = process.env.CREW_LIB_DIR ? resolve(process.env.CREW_LIB_DIR) : join(root, 'lib')
 const client = readFileSync(join(libDir, 'client.js'), 'utf8')
 
-const CLIENT_FILES = ['avatars.generated.js', 'styles.js', 'api.js', 'core.js', 'sidebar.js', 'rooms.js', 'skills.js', 'people.js', 'projects.js', 'projects-host.js', 'usage.js', 'index.js']
-const HOST_FILES = ['index.js', 'domain.js', 'store.js', 'seed.js', 'catalog.js', 'project-format.js', 'project.js', 'workspaces.js', 'demo-workspaces.js', 'skills.js', 'memory.js', 'handoff.js', 'context.js', 'hitl.js', 'employee-format.js', 'crew-agents.js']
+const CLIENT_FILES = ['avatars.generated.js', 'styles.js', 'api.js', 'core.js', 'sidebar.js', 'rooms.js', 'skills.js', 'persona-assist.js', 'employee-templates.js', 'project-tree.js', 'people.js', 'projects.js', 'projects-host.js', 'usage.js', 'index.js']
+const HOST_FILES = ['index.js', 'domain.js', 'store.js', 'seed.js', 'catalog.js', 'project-format.js', 'project.js', 'workspaces.js', 'demo-workspaces.js', 'skills.js', 'memory.js', 'handoff.js', 'context.js', 'hitl.js', 'employee-format.js', 'crew-agents.js', 'persona-ai.js']
 
 test('manifest describes an installable DSH web bundle', () => {
   assert.equal(pkg.name, '@dvapy/dsh-crew')
@@ -58,6 +58,7 @@ test('Host apply is optional-dependency, non-throwing and exposes /dsh-crew/api 
   assert.match(host, /sameOrigin/)
   assert.match(host, /content-type/i)
   assert.match(host, /createApiHandler/)
+  assert.match(host, /\/ai\/persona-draft/, 'AI persona drafting route is registered')
 })
 
 test('client artifact is a module-loader registration and parses as JavaScript', () => {
@@ -84,7 +85,11 @@ test('client registers exactly one sidebar entry and matching main panel', () =>
   assert.equal((client.match(/ctx\.slots\.inject\('main'/g) || []).length, 1)
   assert.equal((client.match(/ctx\.slots\.inject\('sidebar\.panellist'/g) || []).length, 1)
   assert.match(client, /name: 'main', key: 'crew' \}/)
-  assert.match(client, /name: 'sidebar\.panellist', id: 'crew', order: 15, label: 'Crew' \}/)
+  assert.match(client, /name: 'sidebar\.panellist', id: 'crew', order: 15, label: 'AI团队' \}/)
+  assert.doesNotMatch(client, /label: 'Crew'/, 'the sidebar display name is AI团队')
+  assert.match(client, /function AITeamIcon\(/, 'new AI team brand icon exists')
+  assert.match(client, /h\(AITeamIcon, \{ size: 17, strokeWidth: 2 \}\)/, 'topbar uses the new brand icon')
+  assert.match(client, /function CrewSidebarIcon[\s\S]{0,160}AITeamIcon/, 'sidebar entry uses the new brand icon')
   assert.match(client, /module\.exports = \{\s*inject: \['slots', 'layout', 'uiWorkspace', 'accountUi'\]/)
 })
 
@@ -122,8 +127,13 @@ test('display metadata, locales, icon and demo avatars are present and valid', (
     assert.ok(locale.meta.description.length > 10)
     assert.equal(locale.meta.detail, 'docs/DETAIL.md')
   }
+  assert.equal(JSON.parse(readFileSync(join(root, 'locale', 'zh.json'), 'utf8')).meta.title, 'AI团队 · 一人公司')
+  assert.equal(JSON.parse(readFileSync(join(root, 'locale', 'en.json'), 'utf8')).meta.title, 'AI Team')
   const logo = readFileSync(join(root, 'assets', 'logo.png'))
   assert.equal(logo.subarray(0, 8).toString('hex'), '89504e470d0a1a0a')
+  const logoBuf = readFileSync(join(root, 'assets', 'logo.png'))
+  assert.equal(logoBuf.readUInt32BE(16), 512, 'brand logo width')
+  assert.equal(logoBuf.readUInt32BE(20), 512, 'brand logo height')
   assert.ok(statSync(join(root, 'assets', 'logo.png')).size < 256 * 1024)
   const avatars = readdirSync(join(root, 'fixtures', 'avatars'))
   for (const id of ['eula', 'yoimiya']) {

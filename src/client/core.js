@@ -32,28 +32,35 @@ const MODEL_CATALOG = [
     id: 'deepseek-account',
     name: 'DeepSeek',
     models: [
-      { id: 'deepseek-flash', name: 'DeepSeek Flash' },
-      { id: 'deepseek-v4', name: 'DeepSeek V4 Pro' },
+      { id: 'deepseek-flash', name: 'DeepSeek Flash', reasoning: { defaultEffort: 'high', efforts: [{ id: 'off', name: '关闭' }, { id: 'low', name: '低' }, { id: 'medium', name: '中' }, { id: 'high', name: '高' }, { id: 'max', name: '最大' }] } },
+      { id: 'deepseek-v4', name: 'DeepSeek V4 Pro', reasoning: { defaultEffort: 'high', efforts: [{ id: 'off', name: '关闭' }, { id: 'low', name: '低' }, { id: 'high', name: '高' }, { id: 'max', name: '最大' }] } },
     ],
   },
   {
     id: 'yitian',
     name: 'Yitian',
     models: [
-      { id: 'gpt-6.1-sol', name: 'GPT-6.1 Sol' },
-      { id: 'glm-5.2', name: 'GLM-5.2' },
-      { id: 'deepseek-v4.1-flash', name: 'DeepSeek V4.1 Flash' },
-      { id: 'qwen3.8-max', name: 'Qwen3.8 Max' },
+      { id: 'gpt-6.1-sol', name: 'GPT-6.1 Sol', reasoning: { efforts: [{ id: 'low', name: '低' }, { id: 'high', name: '高' }] } },
+      { id: 'glm-5.2', name: 'GLM-5.2', reasoning: { efforts: [{ id: 'low', name: '低' }, { id: 'medium', name: '中' }, { id: 'high', name: '高' }] } },
+      { id: 'deepseek-v4.1-flash', name: 'DeepSeek V4.1 Flash', reasoning: { efforts: [{ id: 'off', name: '关闭' }, { id: 'medium', name: '中' }] } },
+      { id: 'qwen3.8-max', name: 'Qwen3.8 Max', reasoning: { efforts: [{ id: 'low', name: '低' }, { id: 'medium', name: '中' }, { id: 'high', name: '高' }] } },
     ],
   },
 ];
 
-const REASONING_OPTIONS = [
-  { id: '', name: '默认（跟随模型）' },
-  { id: 'low', name: '低' },
-  { id: 'medium', name: '中' },
-  { id: 'high', name: '高' },
-];
+function reasoningOptionsForModel(model) {
+  const reasoning = model && model.reasoning;
+  const efforts = reasoning && Array.isArray(reasoning.efforts) ? reasoning.efforts : [];
+  if (!efforts.length) return [];
+  const valid = efforts
+    .filter(e => e && typeof e.id === 'string' && e.id.trim())
+    .map(e => ({ id: e.id, name: e.name || e.id }));
+  const defaultEffort = reasoning && typeof reasoning.defaultEffort === 'string' ? reasoning.defaultEffort : '';
+  return [
+    { id: '', name: defaultEffort ? `默认（${valid.find(e => e.id === defaultEffort)?.name || defaultEffort}）` : '默认（跟随模型）' },
+    ...valid,
+  ];
+}
 
 const SKILL_CATALOG = [
   { id: 'software-development', name: 'software-development', desc: '工程实现、代码评审与调试' },
@@ -138,7 +145,18 @@ function applyLiveCatalog(models) {
     MODEL_CATALOG.push({
       id: String(g.id),
       name: String(g.name || g.id),
-      models: (Array.isArray(g.models) ? g.models : []).map(m => ({ id: String(m.id), name: String(m.name || m.id) })),
+      models: (Array.isArray(g.models) ? g.models : []).map(m => ({
+        id: String(m.id), name: String(m.name || m.id),
+        ...(m.reasoning && typeof m.reasoning === 'object' ? {
+          reasoning: {
+            efforts: Array.isArray(m.reasoning.efforts) ? m.reasoning.efforts
+              .filter(e => e && typeof e.id === 'string' && e.id.trim())
+              .map(e => ({ id: String(e.id), name: String(e.name || e.id) })) : [],
+            ...(typeof m.reasoning.defaultEffort === 'string' && m.reasoning.defaultEffort
+              ? { defaultEffort: m.reasoning.defaultEffort } : {}),
+          },
+        } : {}),
+      })),
     })
   }
   if (models && models.permissions && Array.isArray(models.permissions.options)) {
@@ -582,6 +600,9 @@ const ICONS = {
   file: ['M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z', 'M14 2v6h6'],
   sparkle: ['M12 3l1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2z'],
   arrow: ['M5 12h14', 'M13 6l6 6-6 6'],
+  chevronRight: ['m9 18 6-6-6-6'],
+  chevronDown: ['m6 9 6 6 6-6'],
+  folderOpen: ['M2 8h7l2 2h11l-2 9H4L2 8z', 'M2 8l1-3h7l2 2'],
 };
 
 function Icon({ name, size = 16, strokeWidth = 1.8, className = '' }) {
@@ -590,6 +611,21 @@ function Icon({ name, size = 16, strokeWidth = 1.8, className = '' }) {
     width: size, height: size, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
     strokeWidth, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true, className, style: { flex: 'none' },
   }, paths.map((d, i) => h('path', { key: i, d })));
+}
+
+// Brand mark for the "AI团队" panel: two teammates with an AI sparkle. Drawn
+// with currentColor so it matches the sidebar/light/dark theme tokens.
+function AITeamIcon({ size = 16, strokeWidth = 1.9, className = '' } = {}) {
+  return h('svg', {
+    width: size, height: size, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
+    strokeWidth, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true, className, style: { flex: 'none' },
+  },
+    h('circle', { cx: 8.5, cy: 8.2, r: 3 }),
+    h('path', { d: 'M2.8 20v-1.3a4.6 4.6 0 0 1 4.6-4.6h2.2a4.6 4.6 0 0 1 4.6 4.6V20' }),
+    h('circle', { cx: 16.8, cy: 10.2, r: 2.2 }),
+    h('path', { d: 'M16.4 14.7h.5a3.7 3.7 0 0 1 3.7 3.7V20' }),
+    h('path', { d: 'M19 1.8l.65 1.85L21.5 4.3l-1.85.65L19 6.8l-.65-1.85L16.5 4.3l1.85-.65z' }),
+  );
 }
 
 // ── Shared small components ────────────────────────────────────────────────
@@ -626,28 +662,49 @@ function EmptyState({ icon = 'sparkle', title, children }) {
   );
 }
 
+// Open modals in mount order. Only the top-most one reacts to Escape, so a
+// nested dialog (e.g. memory details over the employee drawer) closes alone
+// and leaves the underlying drawer and its unsaved draft intact.
+const CREW_MODAL_STACK = [];
+
 function Modal({ title, subtitle, onClose, children, footer, width = 560, drawer = false }) {
   const panelRef = useRef(null);
+  const modalIdRef = useRef(null);
+  if (!modalIdRef.current) modalIdRef.current = {};
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
   useEffect(() => {
-    const onKey = e => { if (e.key === 'Escape') { e.stopPropagation(); onClose && onClose(); } };
+    const id = modalIdRef.current;
+    CREW_MODAL_STACK.push(id);
+    const onKey = e => {
+      if (e.key !== 'Escape') return;
+      if (CREW_MODAL_STACK[CREW_MODAL_STACK.length - 1] !== id) return;
+      e.stopPropagation();
+      onCloseRef.current && onCloseRef.current();
+    };
     window.addEventListener('keydown', onKey, true);
     const prev = document.activeElement;
     if (panelRef.current) {
       const focusable = panelRef.current.querySelector('input:not([type=file]),textarea,select,button');
       if (focusable) { try { focusable.focus({ preventScroll: true }); } catch (e) { /* ignore */ } }
     }
-    return () => { window.removeEventListener('keydown', onKey, true); if (prev && prev.focus) { try { prev.focus({ preventScroll: true }); } catch (e) { /* ignore */ } } };
+    return () => {
+      window.removeEventListener('keydown', onKey, true);
+      const index = CREW_MODAL_STACK.lastIndexOf(id);
+      if (index >= 0) CREW_MODAL_STACK.splice(index, 1);
+      if (prev && prev.focus) { try { prev.focus({ preventScroll: true }); } catch (e) { /* ignore */ } }
+    };
   }, []);
   return h('div', {
     className: 'crew-overlay' + (drawer ? ' drawer' : ''),
-    onMouseDown: e => { if (e.target === e.currentTarget) onClose && onClose(); },
+    onMouseDown: e => { if (e.target === e.currentTarget) onCloseRef.current && onCloseRef.current(); },
   }, h('div', { ref: panelRef, className: 'crew-modal' + (drawer ? ' drawer' : ''), style: { '--crew-modal-w': width + 'px' }, role: 'dialog', 'aria-modal': 'true', 'aria-label': title }, [
     h('div', { className: 'crew-modal-head', key: 'head' },
       h('div', { style: { minWidth: 0 } },
         h('div', { className: 'crew-modal-title' }, title),
         subtitle ? h('div', { className: 'crew-modal-sub' }, subtitle) : null,
       ),
-      h('button', { className: 'crew-iconbtn', onClick: onClose, title: '关闭', type: 'button' }, h(Icon, { name: 'x', size: 17 })),
+      h('button', { className: 'crew-iconbtn', onClick: () => onCloseRef.current && onCloseRef.current(), title: '关闭', type: 'button' }, h(Icon, { name: 'x', size: 17 })),
     ),
     h('div', { className: 'crew-modal-body', key: 'body' }, children),
     footer ? h('div', { className: 'crew-modal-foot', key: 'foot' }, footer) : null,

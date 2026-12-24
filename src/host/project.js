@@ -443,14 +443,14 @@ export class ProjectKnowledge {
   }
 
   async updateStatus(workspacePath, payload = {}) {
+    const kind = payload.kind
+    if (!ITEM_KINDS.includes(kind)) throw new CrewError('invalid_item_kind', `未知的项目条目类型：${kind}`)
+    const allowed = STATUS_BY_KIND[kind]
+    if (!Array.isArray(allowed)) throw new CrewError('status_not_supported', `${kind} 不支持状态流转`)
+    const status = String(payload.status || '')
+    if (!allowed.includes(status)) throw new CrewError('invalid_status', `${kind} 不支持状态 ${status}（允许：${allowed.join(' / ')}）`)
     const rootReal = await this.resolveWorkspace(workspacePath)
     return withWorkspaceLock(rootReal, async () => {
-      const kind = payload.kind
-      if (!ITEM_KINDS.includes(kind)) throw new CrewError('invalid_item_kind', `未知的项目条目类型：${kind}`)
-      const allowed = STATUS_BY_KIND[kind]
-      if (!allowed) throw new CrewError('status_not_supported', `${kind} 不支持状态流转`)
-      const status = String(payload.status || '')
-      if (!allowed.includes(status)) throw new CrewError('invalid_status', `${kind} 不支持状态 ${status}（允许：${allowed.join(' / ')}）`)
       const item = await this.#findItem(rootReal, kind, { id: payload.id, file: payload.file })
       const oldStatus = String(item.data.status || '')
       const id = String(item.data.id || String(payload.id || '').trim()).trim()

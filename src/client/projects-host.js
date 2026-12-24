@@ -18,7 +18,10 @@ function HostProjectsView({ state, projects, onProjectsChanged, notify, focusPat
   const [overviewLoading, setOverviewLoading] = useState(false);
   const [overviewError, setOverviewError] = useState('');
   const [filePath, setFilePath] = useState('');
-  const [activeKind, setActiveKind] = useState('features');
+  const [activeKind, setActiveKind] = useState('docs');
+  // Expansion is keyed by workspace + category + folder path so switching
+  // categories/projects never leaks a stale tree branch into another view.
+  const [expandedFolders, setExpandedFolders] = useState({});
   const [fileData, setFileData] = useState(null);
   const [fileLoading, setFileLoading] = useState(false);
   const [fileError, setFileError] = useState('');
@@ -77,7 +80,7 @@ function HostProjectsView({ state, projects, onProjectsChanged, notify, focusPat
     if (!path || activeRef.current.workspace !== path) return null;
     const reqId = ++generation.current;
     activeRef.current = { workspace: path, file: '' };
-    setOverviewLoading(true); setOverviewError(''); setOverview(null); setEditing(false); setFileData(null); setFileError(''); setFilePath(''); setDraft('');
+    setOverviewLoading(true); setOverviewError(''); setOverview(null); setEditing(false); setFileData(null); setFileError(''); setFileLoading(false); setFilePath(''); setDraft('');
     try {
       const ov = await hostGetProject(path);
       if (reqId !== generation.current || activeRef.current.workspace !== path) return null;
@@ -86,6 +89,8 @@ function HostProjectsView({ state, projects, onProjectsChanged, notify, focusPat
       const wanted = preferredFile && files.some(f => f.path === preferredFile) ? preferredFile
         : (files.some(f => f.path === 'README.md') ? 'README.md' : (files.some(f => f.path === 'SUMMARY.md') ? 'SUMMARY.md' : (files[0] ? files[0].path : '')));
       if (wanted) {
+        const kind = files.find(f => f.path === wanted)?.kind;
+        if (kind) setActiveKind(kind === 'doc' ? 'docs' : kind);
         activeRef.current = { workspace: path, file: wanted };
         setFilePath(wanted);
         await loadFileContent(path, wanted, reqId);
@@ -121,6 +126,14 @@ function HostProjectsView({ state, projects, onProjectsChanged, notify, focusPat
     if (!path || !selectedPath) return;
     if (path === activeRef.current.file && fileData && fileData.workspace === selectedPath && fileData.path === path) return;
     loadFileContent(selectedPath, path);
+  };
+  const selectKind = kind => {
+    if (!kind || kind === activeKind) return;
+    generation.current += 1;
+    setActiveKind(kind);
+    activeRef.current = { ...activeRef.current, file: '' };
+    setFilePath(''); setFileData(null); setFileError(''); setFileLoading(false); setEditing(false); setDraft('');
+    setOverviewLoading(false);
   };
 
   const initProject = async () => {
@@ -242,15 +255,62 @@ function HostProjectsView({ state, projects, onProjectsChanged, notify, focusPat
   const relatedRooms = state.rooms.filter(r => normalizePathKey(r.workspacePath) === normalizePathKey(selectedPath));
   const files = (overview && overview.files) || [];
   const CATEGORY_TABS = [
-    { id: 'features', label: 'Features' },
-    { id: 'issues', label: 'Issues' },
-    { id: 'plans', label: 'Plans' },
-    { id: 'decisions', label: 'Decisions' },
-    { id: 'docs', label: 'Docs' },
-    { id: 'tasks', label: 'Tasks' },
+    { id: 'features', label: '功能', code: 'feature' },
+    { id: 'issues', label: '问题', code: 'issue' },
+    { id: 'plans', label: '方案', code: 'plan' },
+    { id: 'decisions', label: '决策', code: 'decision' },
+    { id: 'docs', label: '文档', code: 'doc' },
+    { id: 'tasks', label: '任务', code: 'task' },
   ];
   const activeTab = CATEGORY_TABS.find(t => t.id === activeKind) || CATEGORY_TABS[0];
   const categoryFiles = files.filter(f => f.kind === activeKind || (activeKind === 'docs' && f.kind === 'doc'));
+  const categoryCounts = Object.fromEntries(CATEGORY_TABS.map(tab => [
+    tab.id, files.filter(f => f.kind === tab.id || (tab.id === 'docs' && f.kind === 'doc')).length,
+  ]));
+  const treeScope = `${normalizePathKey(selectedPath)}|${activeKind}`;
+  const treeKey = path => `${treeScope}|${path}`;
+  const fileTree = buildProjectFileTree(categoryFiles);
+  const setFolderExpanded = (path, expanded) => {
+    const key = treeKey(path);
+    setExpandedFolders(current => ({ ...current, [key]: expanded }));
+  };
+  const folderExpanded = path => expandedFolders[treeKey(path)] !== false;
+  const renderFileTree = (node, depth = 0) => {
+    const entries = projectTreeEntries(node);
+    return entries.map(entry => {
+      if (entry.type === 'folder') {
+        const folder = entry.value;
+        const open = folderExpanded(folder.path);
+        return h('div', { key: `dir:${folder.path}`, className: 'crew-file-tree-branch' },
+          h('button', {
+            type: 'button', className: 'crew-file-tree-folder', 'aria-expanded': open,
+            'aria-label': `${open ? '折叠' : '展开'}文件夹 ${folder.path}`,
+            title: `${open ? '折叠' : '展开'} ${folder.path}`,
+            style: { '--crew-tree-depth': depth },
+            onClick: () => setFolderExpanded(folder.path, !open),
+          },
+            h('span', { className: 'crew-file-tree-chevron', 'aria-hidden': true }, h(Icon, { name: open ? 'chevronDown' : 'chevronRight', size: 12 })),
+            h(Icon, { name: open ? 'folderOpen' : 'folder', size: 13 }),
+            h('span', { className: 'crew-file-tree-name' }, folder.name),
+            h('small', null, `${countProjectTreeFiles(folder)}`),
+          ),
+          open ? h('div', { className: 'crew-file-tree-children' }, renderFileTree(folder, depth + 1)) : null,
+        );
+      }
+      const file = entry.value;
+      const selected = file.path === filePath;
+      return h('button', {
+        key: `file:${file.path}`, type: 'button', 'aria-current': selected ? 'true' : undefined,
+        className: 'crew-file-tree-file' + (selected ? ' active' : ''),
+        style: { '--crew-tree-depth': depth },
+        onClick: () => selectFile(file.path), title: file.path,
+      },
+        h(Icon, { name: 'file', size: 12 }),
+        h('span', { className: 'crew-file-tree-name' }, file.name),
+        file.generated ? h('span', { className: 'crew-file-tree-generated' }, '生成') : null,
+      );
+    });
+  };
   const currentFileData = fileData && fileData.workspace === selectedPath && fileData.path === filePath ? fileData : null;
   const isSummary = currentFileData && currentFileData.path === 'SUMMARY.md';
   const editable = currentFileData && !isSummary;
@@ -357,61 +417,74 @@ function HostProjectsView({ state, projects, onProjectsChanged, notify, focusPat
                         h(Chip, { tone: 'brand' }, `${MODE_NAME[displayModeOf(r)]}模式`),
                       )),
                   ),
-                  h('div', { className: 'crew-panel' },
-                    h('div', { className: 'crew-row-between', style: { marginBottom: '9px', gap: '10px', flexWrap: 'wrap' } },
-                      h('div', { className: 'crew-panel-title', style: { margin: 0 } }, h(Icon, { name: 'file', size: 15 }), '.project/ 项目知识'),
-                      h('div', { className: 'crew-row', style: { gap: '6px', flexWrap: 'wrap' } },
-                        overview.initialized ? h(React.Fragment, null,
-                           h('button', { type: 'button', className: 'crew-btn crew-btn-sm crew-btn-primary', onClick: () => openModal(activeKind) }, h(Icon, { name: 'plus', size: 12 }), `新建${activeTab.label}`),
-                          h('button', { type: 'button', className: 'crew-btn crew-btn-sm crew-btn-ghost', onClick: syncSummary, title: '按当前 .project 文件重新生成 SUMMARY.md（工具生成，不手改）' }, h(Icon, { name: 'rotate', size: 12 }), '同步摘要'),
-                        ) : null,
-                      ),
-                    ),
-                     overview.initialized
-                       ? h('div', { className: 'crew-file-layout' },
-                         h('div', { className: 'crew-project-kind-tabs', role: 'tablist', 'aria-label': '项目知识分类' },
-                           CATEGORY_TABS.map(tab => h('button', { key: tab.id, type: 'button', role: 'tab', 'aria-selected': activeKind === tab.id, className: 'crew-project-kind-tab' + (activeKind === tab.id ? ' active' : ''), onClick: () => { setActiveKind(tab.id); activeRef.current = { ...activeRef.current, file: '' }; setFilePath(''); setFileData(null); setEditing(false); } },
-                             h('span', null, tab.label), h('small', null, `${overview.counts[tab.id] || 0}`),
-                           )),
+                   h('div', { className: 'crew-panel crew-project-knowledge' },
+                     h('div', { className: 'crew-project-knowledge-head' },
+                       h('div', { className: 'crew-row-between', style: { gap: '10px', flexWrap: 'wrap' } },
+                         h('div', { className: 'crew-project-doc-title' },
+                           h(Icon, { name: 'file', size: 15 }),
+                           h('span', { className: 'crew-project-doc-title-text' }, '项目文档'),
+                           h('small', { className: 'crew-project-doc-subtitle' }, '工作区 .project 目录下'),
                          ),
-                         h('div', { className: 'crew-file-tree' },
-                           categoryFiles.map(f => h('button', {
-                            key: f.path, type: 'button', className: 'crew-file-item' + (f.path === filePath ? ' active' : ''),
-                            onClick: () => selectFile(f.path), title: f.path,
-                          },
-                            h(Icon, { name: 'file', size: 12 }),
-                            h('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, f.path),
-                            f.generated ? h('span', { className: 'crew-chip tone-success', style: { marginLeft: 'auto', padding: '0 4px', fontSize: '9px' } }, '生成') : null,
-                          )),
-                        ),
-                        h('div', { className: 'crew-file-content' },
-                          h('div', { className: 'crew-file-content-head' },
-                            h(Icon, { name: 'file', size: 12 }),
-                            h('span', { style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, filePath ? `.project/${filePath}` : ''),
-                            editable && !editing ? h('button', { type: 'button', className: 'crew-btn crew-btn-sm', onClick: () => { setDraft(currentFileData.content); setEditing(true); setFileError(''); } }, '编辑') : null,
-                            editing ? h(React.Fragment, null,
-                              h('button', { type: 'button', className: 'crew-btn crew-btn-sm crew-btn-ghost', onClick: () => { setEditing(false); setDraft(currentFileData.content); setFileError(''); }, disabled: saving }, '取消'),
-                              h('button', { type: 'button', className: 'crew-btn crew-btn-sm crew-btn-primary', onClick: saveFile, disabled: saving }, saving ? '保存中…' : '保存'),
-                            ) : null,
-                            isSummary ? h(Chip, { tone: 'success' }, '工具生成 · 只读') : null,
-                          ),
-                          fileError ? h('div', { className: 'crew-warnbox error', style: { margin: '10px' } }, h(Icon, { name: 'alert', size: 14 }), h('div', null, fileError)) : null,
-                          fileLoading
-                            ? h('div', { className: 'crew-empty' }, h('span', { className: 'crew-spinner' }), '正在读取文件…')
-                            : editing && currentFileData
-                              ? h('textarea', {
-                                className: 'crew-textarea', value: draft, onChange: e => setDraft(e.target.value),
-                                style: { flex: 1, minHeight: '300px', border: 'none', borderRadius: 0, fontFamily: 'ui-monospace, SFMono-Regular, Consolas, monospace', fontSize: '11.5px', lineHeight: 1.75, resize: 'vertical' },
-                                'aria-label': '编辑项目文件',
-                              })
-                              : currentFileData
-                                ? h('pre', { className: 'crew-file-pre' }, currentFileData.content)
-                                : h('div', { className: 'crew-empty' }, h('div', { className: 'crew-empty-icon' }, h(Icon, { name: 'file', size: 20 })), h('strong', null, '选择一个文件查看内容'),
-                                  filePath === 'SUMMARY.md' ? 'SUMMARY.md 由工具生成，不能手动修改。' : null),
-                        ),
-                      )
-                      : h(EmptyState, { icon: 'folder', title: '.project/ 尚未初始化' }, '点击上方「初始化 .project」创建默认目录、README 编辑规则和摘要。'),
-                  ),
+                         h('div', { className: 'crew-row', style: { gap: '6px', flexWrap: 'wrap' } },
+                           overview.initialized ? h(React.Fragment, null,
+                             h('button', { type: 'button', className: 'crew-btn crew-btn-sm crew-btn-primary', onClick: () => openModal(activeKind) }, h(Icon, { name: 'plus', size: 12 }), `新建${activeTab.label}`),
+                             h('button', { type: 'button', className: 'crew-btn crew-btn-sm crew-btn-ghost', onClick: syncSummary, title: '按当前 .project 文件重新生成 SUMMARY.md（工具生成，不手改）' }, h(Icon, { name: 'rotate', size: 12 }), '同步摘要'),
+                           ) : null,
+                         ),
+                       ),
+                       overview.initialized
+                         ? h('div', { className: 'crew-project-kind-tabs', role: 'tablist', 'aria-label': '项目知识分类' },
+                             CATEGORY_TABS.map(tab => h('button', {
+                               key: tab.id, type: 'button', role: 'tab', 'aria-selected': activeKind === tab.id,
+                               className: 'crew-project-kind-tab' + (activeKind === tab.id ? ' active' : ''),
+                               onClick: () => selectKind(tab.id),
+                              },
+                                h('span', { className: 'crew-project-kind-label' }, tab.label),
+                                h('small', null, `(${tab.code})`),
+                                h('em', { className: 'crew-project-kind-count' }, `${categoryCounts[tab.id] || 0}`),
+                              )),
+                           )
+                         : null,
+                     ),
+                     overview.initialized
+                       ? h('div', { className: 'crew-project-knowledge-body' },
+                           h('div', { className: 'crew-file-tree-pane' },
+                             h('div', { className: 'crew-file-tree-heading' },
+                               h('span', null, activeTab.label),
+                               h('span', null, `${categoryFiles.length} 个文件`),
+                             ),
+                             categoryFiles.length
+                               ? h('div', { className: 'crew-file-tree', role: 'group', 'aria-label': `${activeTab.label} 文件树` }, renderFileTree(fileTree))
+                               : h('div', { className: 'crew-file-tree-empty' }, '此分类暂无文件'),
+                           ),
+                           h('div', { className: 'crew-file-content' },
+                             h('div', { className: 'crew-file-content-head' },
+                               h(Icon, { name: 'file', size: 12 }),
+                               h('span', { className: 'crew-file-content-path', title: filePath }, filePath ? `.project/${filePath}` : '文件预览'),
+                               editable && !editing ? h('button', { type: 'button', className: 'crew-btn crew-btn-sm', onClick: () => { setDraft(currentFileData.content); setEditing(true); setFileError(''); } }, '编辑') : null,
+                               editing ? h(React.Fragment, null,
+                                 h('button', { type: 'button', className: 'crew-btn crew-btn-sm crew-btn-ghost', onClick: () => { setEditing(false); setDraft(currentFileData.content); setFileError(''); }, disabled: saving }, '取消'),
+                                 h('button', { type: 'button', className: 'crew-btn crew-btn-sm crew-btn-primary', onClick: saveFile, disabled: saving }, saving ? '保存中…' : '保存'),
+                               ) : null,
+                               isSummary ? h(Chip, { tone: 'success' }, '工具生成 · 只读') : null,
+                             ),
+                             fileError ? h('div', { className: 'crew-warnbox error', style: { margin: '10px' } }, h(Icon, { name: 'alert', size: 14 }), h('div', null, fileError)) : null,
+                             fileLoading
+                               ? h('div', { className: 'crew-empty' }, h('span', { className: 'crew-spinner' }), '正在读取文件…')
+                               : editing && currentFileData
+                                 ? h('textarea', {
+                                   className: 'crew-textarea', value: draft, onChange: e => setDraft(e.target.value),
+                                   style: { flex: 1, minHeight: '300px', border: 'none', borderRadius: 0, fontFamily: 'ui-monospace, SFMono-Regular, Consolas, monospace', fontSize: '11.5px', lineHeight: 1.75, resize: 'vertical' },
+                                   'aria-label': '编辑项目文件',
+                                 })
+                                 : currentFileData
+                                   ? h('pre', { className: 'crew-file-pre' }, currentFileData.content)
+                                   : h('div', { className: 'crew-empty' }, h('div', { className: 'crew-empty-icon' }, h(Icon, { name: 'file', size: 20 })), h('strong', null, '从上方文件树选择文件'),
+                                     filePath === 'SUMMARY.md' ? 'SUMMARY.md 由工具生成，不能手动修改。' : null),
+                           ),
+                         )
+                       : h(EmptyState, { icon: 'folder', title: '.project/ 尚未初始化' }, '点击上方「初始化 .project」创建默认目录、README 编辑规则和摘要。'),
+                   ),
                 )
                 : null,
       ),
