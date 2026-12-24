@@ -13,7 +13,7 @@ const libDir = process.env.CREW_LIB_DIR ? resolve(process.env.CREW_LIB_DIR) : jo
 const client = readFileSync(join(libDir, 'client.js'), 'utf8')
 
 const CLIENT_FILES = ['avatars.generated.js', 'styles.js', 'api.js', 'core.js', 'sidebar.js', 'rooms.js', 'skills.js', 'persona-assist.js', 'employee-templates.js', 'project-tree.js', 'people.js', 'projects.js', 'projects-host.js', 'usage.js', 'index.js']
-const HOST_FILES = ['index.js', 'domain.js', 'store.js', 'seed.js', 'catalog.js', 'project-format.js', 'project.js', 'workspaces.js', 'demo-workspaces.js', 'skills.js', 'memory.js', 'handoff.js', 'context.js', 'hitl.js', 'employee-format.js', 'crew-agents.js', 'persona-ai.js']
+const HOST_FILES = ['index.js', 'domain.js', 'store.js', 'seed.js', 'catalog.js', 'project-format.js', 'project.js', 'workspaces.js', 'demo-workspaces.js', 'skills.js', 'memory.js', 'handoff.js', 'context.js', 'hitl.js', 'employee-format.js', 'crew-agents.js', 'persona-ai.js', 'employee-session.js']
 
 test('manifest describes an installable DSH web bundle', () => {
   assert.equal(pkg.name, '@dvapy/dsh-crew')
@@ -90,7 +90,8 @@ test('client registers exactly one sidebar entry and matching main panel', () =>
   assert.match(client, /function AITeamIcon\(/, 'new AI team brand icon exists')
   assert.match(client, /h\(AITeamIcon, \{ size: 17, strokeWidth: 2 \}\)/, 'topbar uses the new brand icon')
   assert.match(client, /function CrewSidebarIcon[\s\S]{0,160}AITeamIcon/, 'sidebar entry uses the new brand icon')
-  assert.match(client, /module\.exports = \{\s*inject: \['slots', 'layout', 'uiWorkspace', 'accountUi'\]/)
+  assert.match(client, /module\.exports = \{\s*inject: \['slots', 'layout', 'uiWorkspace', 'accountUi', 'remote', 'remote\.agentPresets'\]/, 'the employee picker declares the native remote preset service it uses')
+  assert.match(client, /ctx\.slots\.inject\('conversation\.hero\.options'/, 'the employee avatar picker is additive in the native New Session options row')
 })
 
 test('client has Host API adapter and localStorage demo fallback (safe against an older Host process)', () => {
