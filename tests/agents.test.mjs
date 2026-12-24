@@ -35,7 +35,7 @@ function makeHarness() {
     behaviors: [], created: 0, resumed: 0, handles: new Map(), createdOptions: [], resumedOptions: [], lastAgentCtx: null,
     logs: new Map(), approvalEnabled: false, approvalOutcome: 'allowed-once', approvalRequests: [], permissionSets: [], userQuestionRequests: [],
     permissionSetError: null, restrictError: null, registerError: null, resumeFail: false, createFail: false,
-    followupFail: false, readEventsFail: false, attachCalls: [], skillLookups: [],
+    followupFail: false, readEventsFail: false, attachCalls: [], detachCalls: [], deletedWorkspaces: [], workspaces: [], skillLookups: [],
   }
   const fakeDshSkills = [
     { name: 'vue-optimization', description: 'Vue 页面性能分析与优化', whenToUse: 'Vue 首屏卡顿或渲染过慢时', source: 'user-dsh', provider: 'filesystem', invocation: { modelInvocable: true, userInvocable: false }, content: '# vue-optimization\n\n先测量再优化，检查响应式依赖与组件渲染范围。' },
@@ -92,6 +92,23 @@ function makeHarness() {
           return
         }
         queueMicrotask(() => {
+          if (behavior === 'two-turns') {
+            agent._emit('assistant/message', {
+              turn: 1, step: 1, usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+              message: { role: 'assistant', content: [{ type: 'text', text: '第一轮群聊回复' }] },
+            })
+            agent._emit('turn/end', { turn: 1, reason: { kind: 'completed' } })
+            // Simulate a human typing in the same DSH session after the room
+            // turn finished: another turn starts and produces its own reply.
+            agent._emit('user/message', { id: 'late-user', role: 'user', content: [{ type: 'text', text: '用户私聊追问' }], source: { kind: 'user' } })
+            agent._emit('assistant/message', {
+              turn: 2, step: 1, usage: { inputTokens: 99, outputTokens: 99, totalTokens: 198 },
+              message: { role: 'assistant', content: [{ type: 'text', text: '私聊后续回复' }] },
+            })
+            agent._emit('turn/end', { turn: 2, reason: { kind: 'completed' } })
+            agent._finish()
+            return
+          }
           if (behavior === 'fail') {
             agent._emit('turn/end', { turn: 1, reason: { kind: 'error', error: { message: '模拟模型故障' } } })
             agent._finish()
@@ -181,6 +198,12 @@ function makeHarness() {
       if (name === 'workspaceRegistry') return {
         async create(path, title) {
           return { sessionIds: [], async attachSession(id) { fake.attachCalls.push({ path, id }) } }
+        },
+        list() { return fake.workspaces },
+        async delete(id) {
+          fake.deletedWorkspaces.push(id)
+          fake.workspaces = fake.workspaces.filter(ws => ws.id !== id)
+          return true
         },
       }
       return undefined
@@ -591,12 +614,22 @@ test('E6.5 Crew write tools go through DSH approval and deny without mutating', 
   await tools.get('crew_memory_read').execute({}, exec)
   await tools.get('crew_task_list').execute({}, exec)
   assert.equal(h.fake.approvalRequests.length, 0)
-  // Crew's ask-user tool forwards to the DSH userQuestions seam and returns its structured answer.
-  const asked = await tools.get('crew_ask_user').execute({ questions: [{ question: '选哪个？', options: [{ label: 'A' }, { label: 'B' }] }] }, exec)
+  // Crew's ask-user tool asks through an in-room HITL card (never the native
+  // userQuestions dialog) and returns the structured answer.
+  const askPromise = tools.get('crew_ask_user').execute({ questions: [{ question: '选哪个？', options: [{ label: 'A' }, { label: 'B' }] }] }, exec)
+  let pendingQuestion = null
+  for (let i = 0; i < 200 && !pendingQuestion; i++) {
+    pendingQuestion = orch.pendingRequests().find(p => p.kind === 'question')
+    if (!pendingQuestion) await new Promise(r => setTimeout(r, 5))
+  }
+  assert.ok(pendingQuestion, 'question is waiting in the Crew room card')
+  assert.equal(pendingQuestion.roomId, 'room-general')
+  assert.equal(pendingQuestion.employeeId, 'emp-eula')
+  assert.equal(h.fake.userQuestionRequests.length, 0, 'not forwarded to the native DSH question UI')
+  orch.answerHitl(pendingQuestion.id, { answers: [{ id: 'q1', selected: ['A'] }] })
+  const asked = await askPromise
   assert.match(asked, /"selected":\["A"\]/)
-  assert.equal(h.fake.userQuestionRequests.length, 1)
-  assert.equal(h.fake.userQuestionRequests[0].agent, agent)
-  assert.equal(h.fake.userQuestionRequests[0].questions[0].id, 'q1')
+  assert.equal(orch.pendingRequests().length, 0, 'answered card is removed')
 })
 
 test('structured project Crew tools require approval and maintain issue rounds, plans and task lanes', async () => {
@@ -953,7 +986,6 @@ test('R08 workspace rebind starts a fresh DSH session without old project contex
   await h.store.command('room.update', { roomId: 'room-general', patch: { workspacePath: wsB, projectId: 'proj-b', members } })
   h.fake.behaviors.push('text:NEW_B_REPLY')
   const createdBefore = h.fake.created
-  const attachBefore = h.fake.attachCalls.length
   orch2.enqueueTurn({ roomId: 'room-general', employeeId: 'emp-eula', userText: 'B_PROJECT_TASK 新项目任务' })
   await waitIdle(orch2)
   await new Promise(r => setTimeout(r, 30))
@@ -968,7 +1000,7 @@ test('R08 workspace rebind starts a fresh DSH session without old project contex
   assert.ok(newPrompt.includes(wsB))
   assert.ok(!newPrompt.includes(wsA), 'new prompt must not carry workspace A path')
   assert.ok(!newPrompt.includes('OLD_A_PROJECT_MARKER'), 'old A project public context is isolated')
-  assert.ok(h.fake.attachCalls.slice(attachBefore).some(c => c.id === reply.sessionId && c.path === wsB), 'new session attached to workspace B')
+  assert.equal(h.fake.attachCalls.length, 0, 'Crew employee sessions are never attached to the native workspace sidebar')
   binding = JSON.parse(readFileSync(join(h.dataDir, 'agent-bindings.json'), 'utf8')).bindings['room-general:emp-eula']
   assert.equal(binding.sessionId, reply.sessionId)
   assert.ok(binding.workspaceKey.endsWith(wsB.replace(/\\/g, '/').toLowerCase()))
@@ -1314,4 +1346,137 @@ test('R17 cursor commits only after delivery; creation/followup failures can res
   binding = JSON.parse(readFileSync(bindingFile, 'utf8')).bindings['room-general:emp-eula']
   assert.equal(binding.sessionId, newSid)
   assert.ok(binding.cursorMessageId && binding.cursorMessageId !== cursorAfterFirst)
+})
+
+test('Crew questions stay in the room: parallel employees produce in-room HITL cards, not native conversations', async () => {
+  const h = makeHarness()
+  const orch = h.makeOrchestrator()
+  const ids = ['emp-eula', 'emp-test-arch', 'emp-test-writer']
+  for (const id of ids) {
+    h.fake.behaviors.push(`text:${id} 已就绪`)
+    orch.enqueueTurn({ roomId: 'room-general', employeeId: id, userText: '一起开工' })
+  }
+  await waitIdle(orch)
+  assert.equal(h.fake.created, 3)
+  assert.equal(h.fake.attachCalls.length, 0, 'no employee session is attached to the native sidebar')
+  const sessions = new Map()
+  for (const rec of h.fake.handles.values()) {
+    const tool = rec.registered.find(t => t.name === 'crew_ask_user')
+    assert.ok(tool)
+    // The handles map is keyed by session; resolve each employee from its binding.
+    const entry = Object.entries(readBindingsOf(h)).find(([, b]) => b.sessionId === rec.sessionId)
+    sessions.set(entry[0].split(':')[1], { rec, tool })
+  }
+  const asks = ids.map(id => {
+    const { rec, tool } = sessions.get(id)
+    return tool.execute({ questions: [{ question: `${id} 需要确认方案？`, options: [{ label: '确认' }, { label: '再等等' }] }] }, { agent: rec.agent })
+  })
+  let pending = []
+  for (let i = 0; i < 300; i++) {
+    pending = orch.pendingRequests().filter(p => p.kind === 'question')
+    if (pending.length === 3) break
+    await new Promise(r => setTimeout(r, 5))
+  }
+  assert.equal(pending.length, 3, 'three employees asking at once produce three in-room question cards')
+  assert.deepEqual(pending.map(p => p.roomId), ['room-general', 'room-general', 'room-general'])
+  assert.equal(new Set(pending.map(p => p.employeeId)).size, 3)
+  assert.equal(h.fake.userQuestionRequests.length, 0, 'never routed to the native DSH question UI')
+  assert.equal(h.fake.created, 3, 'asking a question does not open a native conversation/session')
+  for (const p of pending) orch.answerHitl(p.id, { answers: [{ id: 'q1', selected: ['确认'] }] })
+  const answers = await Promise.all(asks)
+  for (const text of answers) assert.match(text, /"selected":\["确认"\]/)
+  assert.equal(orch.pendingRequests().length, 0)
+})
+
+test('a later native turn in the same DSH session does not leak into the group chat reply', async () => {
+  const h = makeHarness()
+  const orch = h.makeOrchestrator()
+  h.fake.behaviors.push('two-turns')
+  orch.enqueueTurn({ roomId: 'room-general', employeeId: 'emp-eula', userText: '只回复第一轮' })
+  await waitIdle(orch)
+  const snap = await h.store.snapshot()
+  const replies = snap.state.messages.filter(m => m.type === 'assistant' && !m.demo && m.senderId === 'emp-eula')
+  assert.equal(replies.length, 1)
+  assert.match(replies[0].content, /第一轮群聊回复/)
+  assert.doesNotMatch(replies[0].content, /私聊后续回复/)
+  assert.ok(!snap.state.messages.some(m => /私聊后续回复/.test(m.content || '')), 'second-turn text never appears in the room')
+  assert.equal(replies[0].trace.usage.inputTokens, 10, 'only the Crew turn usage is recorded')
+})
+
+test('legacy attached Crew sessions are detached from native workspaces; user sessions are preserved', async () => {
+  const h = makeHarness()
+  const orch = h.makeOrchestrator()
+  h.fake.behaviors.push('text:ok')
+  orch.enqueueTurn({ roomId: 'room-general', employeeId: 'emp-eula', userText: '准备会话' })
+  await waitIdle(orch)
+  const sid = [...orch.handles.values()][0].sessionId
+  const workspaceLike = (id, title, ids) => ({
+    id, title, sessionIds: ids.slice(),
+    async detachSession(sessionId) {
+      h.fake.detachCalls.push({ workspaceId: id, sessionId })
+      this.sessionIds = this.sessionIds.filter(x => x !== sessionId)
+    },
+  })
+  h.fake.workspaces = [
+    workspaceLike('ws-user', '我的项目', ['user-session', sid]),
+    workspaceLike('ws-crew', '测试群 · Crew 员工会话', [sid]),
+  ]
+  await orch.cleanupNativeSidebar()
+  assert.ok(h.fake.detachCalls.some(c => c.workspaceId === 'ws-user' && c.sessionId === sid))
+  assert.deepEqual(h.fake.workspaces.find(w => w.id === 'ws-user').sessionIds, ['user-session'], 'unrelated user sessions stay')
+  assert.ok(h.fake.deletedWorkspaces.includes('ws-crew'), 'empty legacy Crew-only workspace registration removed')
+  assert.deepEqual(h.fake.attachCalls, [])
+})
+
+test('cleanupNativeSidebar removes orphan Crew-only workspaces and sessions without any binding/handle reference', async () => {
+  const h = makeHarness()
+  const orch = h.makeOrchestrator()
+  // No turns, no bindings and no handles: these are pure legacy orphans.
+  const workspaceLike = (id, title, ids) => ({
+    id, title, sessionIds: ids.slice(),
+    async detachSession(sessionId) {
+      h.fake.detachCalls.push({ workspaceId: id, sessionId })
+      this.sessionIds = this.sessionIds.filter(x => x !== sessionId)
+    },
+  })
+  h.fake.workspaces = [
+    workspaceLike('ws-orphan-crew', '测试群 · Crew 员工会话', ['orphan-a', 'orphan-b']),
+    workspaceLike('ws-empty-crew', '旧群 · Crew 员工会话', []),
+    workspaceLike('ws-user', '我的项目', ['user-session']),
+  ]
+  await orch.cleanupNativeSidebar()
+  assert.deepEqual(
+    h.fake.detachCalls.filter(c => c.workspaceId === 'ws-orphan-crew').map(c => c.sessionId).sort(),
+    ['orphan-a', 'orphan-b'],
+    'every orphan session in a Crew-only workspace is detached',
+  )
+  assert.ok(h.fake.deletedWorkspaces.includes('ws-orphan-crew'), 'emptied orphan Crew workspace is deleted')
+  assert.ok(h.fake.deletedWorkspaces.includes('ws-empty-crew'), 'fully orphaned empty Crew workspace is deleted')
+  assert.deepEqual(h.fake.workspaces.find(w => w.id === 'ws-user').sessionIds, ['user-session'])
+  assert.ok(!h.fake.deletedWorkspaces.includes('ws-user'), 'ordinary user workspace is never deleted')
+  assert.deepEqual(h.fake.detachCalls.filter(c => c.workspaceId === 'ws-user'), [], 'ordinary user workspace session is untouched')
+})
+
+test('cleanupNativeSidebar keeps a Crew-only workspace when detaching one of its sessions fails', async () => {
+  const h = makeHarness()
+  const orch = h.makeOrchestrator()
+  const crewWs = {
+    id: 'ws-partial-crew', title: '测试群 · Crew 员工会话', sessionIds: ['orphan-a', 'orphan-b'],
+    async detachSession(sessionId) {
+      if (sessionId === 'orphan-b') throw new Error('模拟 detach 失败')
+      h.fake.detachCalls.push({ workspaceId: this.id, sessionId })
+      this.sessionIds = this.sessionIds.filter(x => x !== sessionId)
+    },
+  }
+  h.fake.workspaces = [crewWs]
+  await orch.cleanupNativeSidebar()
+  assert.deepEqual(h.fake.detachCalls.map(c => c.sessionId), ['orphan-a'])
+  assert.deepEqual(crewWs.sessionIds, ['orphan-b'], 'failed session stays recorded in the workspace')
+  assert.ok(!h.fake.deletedWorkspaces.includes('ws-partial-crew'), 'workspace is not deleted while a Crew session remains')
+})
+
+test('host routes Crew approval and question waterfalls ahead of native UI answerers', () => {
+  const source = readFileSync(new URL('../src/host/index.js', import.meta.url), 'utf8')
+  assert.match(source, /ctx\.on\('approval\/request',[^\n]*\{ prepend: true \}\)/)
+  assert.match(source, /ctx\.on\('user-questions\/request',[^\n]*\{ prepend: true \}\)/)
 })

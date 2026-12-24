@@ -292,6 +292,11 @@ function App({ mode = 'demo', initialState = null, initialRev = 0, capabilities 
   }, [isHost]);
 
   useEffect(() => { refreshProjects(); }, [refreshProjects]);
+  useEffect(() => {
+    const onProjectsChanged = () => { refreshProjects(); };
+    window.addEventListener('crew-projects-changed', onProjectsChanged);
+    return () => window.removeEventListener('crew-projects-changed', onProjectsChanged);
+  }, [refreshProjects]);
 
   const setView = view => {
     if (isHost) { hostCommand('view.set', { view }).then(applyHostResult).catch(() => {}); return; }

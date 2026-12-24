@@ -778,6 +778,34 @@ function projectRename(state, payload) {
   return { project: { id: entry.id, workspacePath: entry.workspacePath, name: entry.name } }
 }
 
+// Remove a Crew project-workspace registration. This never deletes or writes
+// the user's directory on disk. A workspace still bound to a room must be
+// rebound first so rooms never end up pointing at an unregistered workspace.
+function projectRemove(state, payload) {
+  const rawPath = String(payload && payload.path || '').trim()
+  if (!rawPath) throw new CrewError('workspace_required', '缺少项目工作区路径')
+  if (!Array.isArray(state.projects)) state.projects = []
+  const keyOf = p => cleanProjectWorkspacePath(p).toLowerCase()
+  const key = keyOf(rawPath)
+  const rooms = (Array.isArray(state.rooms) ? state.rooms : [])
+    .filter(r => keyOf(r.workspacePath) === key)
+  if (rooms.length) {
+    const names = rooms.slice(0, 3).map(r => r.name || r.id).join('、')
+    throw new CrewError(
+      'project_in_use',
+      `该项目工作区仍被 ${rooms.length} 个群聊绑定（${names}${rooms.length > 3 ? ' 等' : ''}），请先在群聊设置中改绑其他工作区，再删除项目工作区`,
+      409,
+    )
+  }
+  const index = state.projects.findIndex(p => keyOf(p.workspacePath) === key)
+  if (index < 0) throw new CrewError('project_not_found', '找不到要删除的项目工作区', 404)
+  const [removed] = state.projects.splice(index, 1)
+  return {
+    project: { id: removed.id, workspacePath: removed.workspacePath, name: removed.name || '' },
+    removed: true,
+  }
+}
+
 function skillSave(state, payload) {
   const draft = payload && payload.draft
   if (!draft || typeof draft !== 'object' || Array.isArray(draft)) throw new CrewError('skill_payload_invalid', '技能包内容必须是对象')
@@ -844,6 +872,7 @@ const COMMANDS = {
   'library.import': libraryImport,
   'project.register': projectRegister,
   'project.rename': projectRename,
+  'project.remove': projectRemove,
   'skill.save': skillSave,
   'skill.delete': skillDelete,
 }

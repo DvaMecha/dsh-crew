@@ -173,3 +173,48 @@ test('structured project views render issues list, topology graph, task lanes an
   assert.match(text, /新建问题/)
   assert.match(text, /关联任务/)
 })
+
+test('project workspace list exposes a delete button; bound workspaces are refused before any request', async () => {
+  const writes = []
+  const { renderer, client } = loadClient(async (url, options = {}) => {
+    const u = String(url)
+    if (options.method === 'POST') {
+      writes.push({ url: u, body: JSON.parse(options.body || '{}') })
+      return jsonResponse({ ok: true, result: { removed: true }, project: overview })
+    }
+    if (u.includes('/project/file?')) return jsonResponse({ ok: true, file: { content: '# .project\n\nREADME', size: 16, modTime: 1 }, overview })
+    if (u.includes('/project?')) return jsonResponse({ ok: true, project: overview })
+    return jsonResponse({ ok: true })
+  })
+  const notices = []
+  const freePath = 'C:/work/demo'
+  const boundPath = 'C:/work/in-use'
+  renderer.mount(renderer.React.createElement(client.HostProjectsView, {
+    state: { rooms: [] },
+    projects: [
+      { workspacePath: freePath, name: '空闲项目', initialized: true, rooms: [] },
+      { workspacePath: boundPath, name: '占用项目', initialized: true, rooms: [{ id: 'room-1', name: '绑定群' }] },
+    ],
+    notify: (msg, tone) => notices.push({ msg, tone }),
+  }))
+  await tick(); await tick()
+  const deleteButtons = renderer.allHosts(n => n.type === 'button' && String((n.props && n.props['aria-label']) || '').startsWith('删除项目工作区'))
+  assert.equal(deleteButtons.length, 2, 'every project workspace row has a delete button')
+  const boundButton = deleteButtons.find(n => n.props['aria-label'].includes('占用项目'))
+  assert.ok(boundButton, 'bound workspace still shows its delete button with an explanatory click')
+  await renderer.click(boundButton)
+  await tick()
+  assert.match(notices[notices.length - 1].msg, /仍被 1 个群聊绑定/)
+  assert.equal(notices[notices.length - 1].tone, 'error')
+  assert.equal(writes.length, 0, 'bound workspace delete is refused before any request')
+  // The delete button is not a nested submit/button inside the selection button.
+  const itemWrapper = renderer.find(n => n.props && String(n.props.className || '').includes('crew-project-item') && String(n.props.className || '').includes('active'))
+  assert.ok(itemWrapper, 'active project item wrapper exists')
+  assert.equal(itemWrapper.type, 'div', 'project item wrapper is no longer a button, so the delete button is valid nested-free markup')
+
+  const freeButton = deleteButtons.find(n => n.props['aria-label'].includes('空闲项目'))
+  await renderer.click(freeButton)
+  await tick(); await tick(); await tick()
+  assert.ok(writes.some(w => w.body && w.body.command === 'project.remove' && w.body.payload && w.body.payload.path === freePath), 'delete sends project.remove for the chosen workspace')
+  assert.ok(notices.some(n => n.tone === 'success' && /已删除项目工作区/.test(n.msg)), 'success notice mentions the workspace was removed from Crew only')
+})

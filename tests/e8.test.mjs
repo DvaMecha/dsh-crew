@@ -276,3 +276,51 @@ test('E8 data-backup: --out pointing at the source dir itself, a descendant, or 
   const good = await backupData({ home, label: 'sibling' })
   assert.equal((await verifyBackup(good.backupDir)).ok, true)
 })
+
+test('project.remove unregisters an unused workspace without touching disk; room-bound workspaces are refused', async () => {
+  const work = temp('project-remove')
+  const dir = join(work, 'unused-project'); mkdirSync(join(dir, '.project'), { recursive: true })
+  const pk = new ProjectKnowledge()
+  await pk.ensureInit(dir, { name: '待删除项目' })
+  const readmeBefore = readFileSync(join(dir, '.project', 'README.md'), 'utf8')
+
+  // Pure domain: registration is removed, rooms are untouched.
+  const seed = createSeedState()
+  const reg = applyCommand(seed, 'project.register', { path: dir, name: '待删除项目' })
+  assert.equal(reg.result.created, true)
+  const removed = applyCommand(reg.state, 'project.remove', { path: dir.replace(/\\/g, '/') + '/' })
+  assert.equal(removed.result.removed, true)
+  assert.equal(removed.result.project.id, reg.result.project.id)
+  assert.equal(removed.state.projects.some(p => p.id === reg.result.project.id), false)
+  assert.deepEqual(removed.state.rooms, reg.state.rooms)
+
+  // Host handler: register -> remove -> not listed; files on disk survive.
+  const home = join(work, 'home'); mkdirSync(home)
+  const store = new CrewStore({ file: join(home, 'state.json'), createSeed: createSeedState })
+  const coordinator = createProjectCoordinator(store, pk)
+  const handler = createApiHandler(store, { logger: { warn() {} }, projects: coordinator })
+  const added = await callHandler(handler, { body: { command: 'project.register', payload: { path: dir, name: '待删除项目' } } })
+  assert.equal(added.status, 200, JSON.stringify(added.json))
+  const del = await callHandler(handler, { body: { command: 'project.remove', payload: { path: added.json.project.workspacePath } } })
+  assert.equal(del.status, 200, JSON.stringify(del.json)); assert.equal(del.json.ok, true); assert.equal(del.json.result.removed, true)
+  const listed = await callHandler(handler, { method: 'GET', url: '/dsh-crew/api/projects', body: null })
+  assert.equal(listed.status, 200)
+  assert.equal(listed.json.projects.some(p => String(p.workspacePath).toLowerCase() === added.json.project.workspacePath.toLowerCase()), false)
+  assert.equal(readFileSync(join(dir, '.project', 'README.md'), 'utf8'), readmeBefore, 'disk files are not modified or deleted')
+
+  // Unknown path -> 404.
+  const unknown = await callHandler(handler, { body: { command: 'project.remove', payload: { path: join(work, 'not-registered') } } })
+  assert.equal(unknown.status, 404); assert.equal(unknown.json.error.code, 'project_not_found')
+
+  // Re-register and bind a room: removal must fail with project_in_use and keep state/files.
+  const added2 = await callHandler(handler, { body: { command: 'project.register', payload: { path: dir, name: '待删除项目' } } })
+  assert.equal(added2.status, 200, JSON.stringify(added2.json))
+  const created = await callHandler(handler, { body: { command: 'room.create', payload: { draft: { name: '绑定待删除项目的群', workspacePath: added2.json.project.workspacePath, projectId: added2.json.project.id, members: [{ employeeId: 'emp-eula', role: '成员' }] } } } })
+  assert.equal(created.status, 200, JSON.stringify(created.json))
+  const blocked = await callHandler(handler, { body: { command: 'project.remove', payload: { path: added2.json.project.workspacePath } } })
+  assert.equal(blocked.status, 409); assert.equal(blocked.json.error.code, 'project_in_use'); assert.match(blocked.json.error.message, /群聊/)
+  const snap = await store.snapshot()
+  assert.ok(snap.state.projects.some(p => p.id === added2.json.project.id), 'bound registration stays')
+  assert.ok(snap.state.rooms.some(r => r.name === '绑定待删除项目的群' && r.workspacePath.toLowerCase() === added2.json.project.workspacePath.toLowerCase()), 'bound room stays')
+  assert.equal(readFileSync(join(dir, '.project', 'README.md'), 'utf8'), readmeBefore)
+})

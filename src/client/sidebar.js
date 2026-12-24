@@ -92,6 +92,8 @@ function crewSidebarStyle() {
 .crew-ws-menu { position: absolute; top: 31px; right: 8px; z-index: 60; min-width: 158px; padding: 4px; border: 1px solid var(--dsw-alias-border-l1); border-radius: 10px; background: var(--dsw-alias-bg-layer-1); box-shadow: 0 8px 24px rgba(0, 0, 0, .14); }
 .crew-ws-menu-item { display: flex; align-items: center; gap: 8px; width: 100%; height: 30px; padding: 0 9px; border: 0; border-radius: 7px; background: transparent; color: var(--dsw-alias-label-primary); font: inherit; font-size: 13px; font-weight: 400; line-height: 20px; text-align: left; white-space: nowrap; cursor: pointer; }
 .crew-ws-menu-item:hover, .crew-ws-menu-item:focus-visible { background: var(--dsw-alias-bg-layer-2); outline: none; }
+.crew-ws-menu-item.danger { color: var(--dsw-alias-state-error-primary); }
+.crew-ws-menu-item.danger:hover, .crew-ws-menu-item.danger:focus-visible { background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 10%, transparent); }
 .crew-ws-room { display: flex; align-items: center; gap: 0; width: 100%; height: 32px; padding: 0 8px 0 21px; margin: 0; border: 0; border-radius: 12px; background: transparent; color: var(--dsw-alias-label-primary); font: inherit; font-size: 14px; font-weight: 400; line-height: 20px; text-align: left; cursor: pointer; }
 .crew-ws-room:hover { background: var(--dsw-alias-interactive-bg-hover); }
 .crew-ws-room.active { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary); font-weight: 400; }
@@ -261,14 +263,16 @@ function renderCrewSidebarPanel(panelEl, groups, opts) {
       menu.setAttribute('role', 'menu');
       menu.setAttribute('aria-label', `团队项目“${group.name}”菜单`);
       menu.addEventListener('click', event => event.stopPropagation());
-      for (const item of [
+      const menuItems = [
         { id: 'rename', label: '重命名' },
         { id: 'reveal', label: '在文件夹显示' },
         { id: 'library', label: '项目资料库' },
-      ]) {
+      ];
+      if (group.path) menuItems.push({ id: 'delete', label: '删除项目工作区', danger: true });
+      for (const item of menuItems) {
         const b = document.createElement('button');
         b.type = 'button';
-        b.className = 'crew-ws-menu-item';
+        b.className = 'crew-ws-menu-item' + (item.danger ? ' danger' : '');
         b.setAttribute('role', 'menuitem');
         b.setAttribute('data-crew-menu-item', item.id);
         b.textContent = item.label;
@@ -411,6 +415,7 @@ function initCrewSidebar(ctx) {
           const created = res && res.result && res.result.created === true;
           const label = project && project.name || String(picked).replace(/[\\/]+$/, '').split(/[\\/]/).pop() || '团队项目';
           requestCrewNotify(created ? `已新建团队项目「${label}」` : `已打开已有团队项目「${label}」`, 'success');
+          try { window.dispatchEvent(new CustomEvent('crew-projects-changed')); } catch (e) { /* ignore */ }
           await refresh();
           if (project && project.workspacePath) {
             selectCrewPanelFromSidebar(ctx);
@@ -444,6 +449,7 @@ function initCrewSidebar(ctx) {
           renameSaving = false;
           cancelRename();
           requestCrewNotify(`已重命名为「${nextName}」`, 'success');
+          try { window.dispatchEvent(new CustomEvent('crew-projects-changed')); } catch (e) { /* ignore */ }
           await refresh();
           render(true);
         } catch (e) {
@@ -469,6 +475,24 @@ function initCrewSidebar(ctx) {
           render(true);
           selectCrewPanelFromSidebar(ctx);
           requestCrewOpenProject(group.path);
+        } else if (action === 'delete') {
+          render(true);
+          if (!group.path) return;
+          const bound = Array.isArray(group.rooms) ? group.rooms.length : 0;
+          if (bound > 0) {
+            requestCrewNotify(`「${group.name}」仍被 ${bound} 个群聊绑定，请先在群聊设置中改绑其他工作区，再删除项目工作区`, 'error');
+            return;
+          }
+          if (typeof window.confirm === 'function' && !window.confirm(`确定从 Crew 项目列表删除工作区「${group.name}」？\n只会移除登记，不会删除磁盘上的文件或 .project 数据。`)) return;
+          try {
+            await hostCommand('project.remove', { path: group.path });
+            requestCrewNotify(`已删除项目工作区「${group.name}」（磁盘文件保留）`, 'success');
+            try { window.dispatchEvent(new CustomEvent('crew-projects-changed')); } catch (e) { /* ignore */ }
+            await refresh();
+            render(true);
+          } catch (e) {
+            requestCrewNotify((e && e.message) || '删除项目工作区失败', 'error');
+          }
         }
       },
     });
@@ -561,6 +585,8 @@ function initCrewSidebar(ctx) {
     }
   } catch (e) { layoutUnsubscribe = null; }
   window.addEventListener('focus', onFocus);
+  const onProjectsChanged = () => { if (!disposed) refresh(); };
+  window.addEventListener('crew-projects-changed', onProjectsChanged);
   document.addEventListener('click', onDocClick);
   try { syncMount(); } catch (e) { /* sidebar may not be mounted yet */ }
   refresh();
@@ -573,6 +599,7 @@ function initCrewSidebar(ctx) {
     if (refreshTimer) { try { window.clearInterval(refreshTimer); } catch (e) { /* ignore */ } refreshTimer = null; }
     if (syncTimer) { try { window.clearInterval(syncTimer); } catch (e) { /* ignore */ } syncTimer = null; }
     window.removeEventListener('focus', onFocus);
+    window.removeEventListener('crew-projects-changed', onProjectsChanged);
     document.removeEventListener('click', onDocClick);
     if (resizeObserver) { try { resizeObserver.disconnect(); } catch (e) { /* ignore */ } resizeObserver = null; }
     if (typeof layoutUnsubscribe === 'function') { try { layoutUnsubscribe(); } catch (e) { /* ignore */ } layoutUnsubscribe = null; }

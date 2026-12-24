@@ -12,6 +12,7 @@ function HostProjectsView({ state, projects, onProjectsChanged, notify, focusPat
   // R04: every read/save/modal mutation is bound to the workspace + relative
   // file + a monotonically increasing generation. Late responses are ignored.
   const activeRef = useRef({ workspace: initialWorkspace, file: '' });
+  const deletedPathsRef = useRef(new Set());
   const generation = useRef(0);
   const saveSeq = useRef(0);
   const [overview, setOverview] = useState(null);
@@ -32,16 +33,33 @@ function HostProjectsView({ state, projects, onProjectsChanged, notify, focusPat
   const [modalBusy, setModalBusy] = useState(false);
   const [addProjectError, setAddProjectError] = useState('');
   const [addProjectBusy, setAddProjectBusy] = useState(false);
+  const [deletingProjectPath, setDeletingProjectPath] = useState('');
   const saving = Boolean(savingKey && fileData && savingKey.workspace === selectedPath && savingKey.file === fileData.path);
   const structuredView = activeKind === 'issues' || activeKind === 'plans' || activeKind === 'tasks';
 
   useEffect(() => {
-    if (!selectedPath && list.length > 0) {
-      const next = list[0].workspacePath;
-      generation.current += 1;
-      activeRef.current = { workspace: next, file: '' };
-      setSelectedPath(next);
+    for (const gone of [...deletedPathsRef.current]) {
+      if (!list.some(p => p && p.workspacePath === gone)) deletedPathsRef.current.delete(gone);
     }
+    if (focusPendingRef.current && list.some(p => p && p.workspacePath === focusPendingRef.current)) focusPendingRef.current = '';
+    if (!selectedPath) {
+      if (list.length === 0) return;
+      // Never auto-select a workspace that was just deleted while the parent
+      // list is still serving the pre-delete snapshot.
+      const next = (list.find(p => p && !deletedPathsRef.current.has(p.workspacePath)) || {}).workspacePath;
+      if (!next) return;
+      resetSelection(next);
+      return;
+    }
+    if (list.some(p => p && p.workspacePath === selectedPath)) return;
+    // A freshly requested focus may precede the refreshed project list; keep
+    // showing it until the list catches up.
+    if (focusPendingRef.current && focusPendingRef.current === selectedPath) return;
+    // The selected workspace disappeared from the authoritative list (for
+    // example it was deleted from the sidebar menu). Move to the next project
+    // or clear the detail pane.
+    const next = (list.find(p => p && !deletedPathsRef.current.has(p.workspacePath)) || {}).workspacePath || '';
+    resetSelection(next);
   }, [list, selectedPath]);
 
   const refreshList = () => { if (onProjectsChanged) onProjectsChanged(); };
@@ -118,8 +136,20 @@ function HostProjectsView({ state, projects, onProjectsChanged, notify, focusPat
     setFileData(null); setFilePath(''); setDraft(''); setFileError(''); setFileLoading(false);
     setEditing(false); setSavingKey(null); setModal(null); setModalBusy(false); setModalError('');
   };
+  const resetSelection = next => {
+    generation.current += 1;
+    activeRef.current = { workspace: next, file: '' };
+    setSelectedPath(next);
+    setOverview(null); setOverviewError(''); setOverviewLoading(false);
+    setFileData(null); setFilePath(''); setDraft(''); setFileError(''); setFileLoading(false);
+    setEditing(false); setSavingKey(null); setModal(null); setModalBusy(false); setModalError('');
+  };
+  const focusPendingRef = useRef('');
   useEffect(() => {
-    if (focusPath && focusSeq) selectProject(focusPath);
+    if (focusPath && focusSeq) {
+      focusPendingRef.current = focusPath;
+      selectProject(focusPath);
+    }
   }, [focusSeq]);
   const selectFile = path => {
     if (!path || !selectedPath) return;
@@ -459,11 +489,40 @@ function HostProjectsView({ state, projects, onProjectsChanged, notify, focusPat
       const added = res.result && res.result.project;
       if (!added || !added.workspacePath) throw new Error('Host 未返回已添加的项目工作区');
       notify(res.result && res.result.created === false ? `已打开已有项目工作区「${added.name || added.workspacePath}」` : `已添加项目工作区「${added.name || added.workspacePath}」`, 'success');
+      try { window.dispatchEvent(new CustomEvent('crew-projects-changed')); } catch (e) { /* ignore */ }
       selectProject(added.workspacePath);
       refreshList();
     } catch (e) {
       setAddProjectError((e && e.message) || '添加项目工作区失败');
     } finally { setAddProjectBusy(false); }
+  };
+
+  const deleteProjectWorkspace = async project => {
+    if (!project || deletingProjectPath) return;
+    const targetPath = project.workspacePath;
+    const name = project.name || targetPath;
+    const boundRooms = Array.isArray(project.rooms) ? project.rooms : [];
+    if (boundRooms.length) {
+      notify(`「${name}」仍被 ${boundRooms.length} 个群聊绑定，请先在群聊设置中改绑其他工作区，再删除项目工作区`, 'error');
+      return;
+    }
+    if (typeof window.confirm === 'function' && !window.confirm(`确定从 Crew 项目列表删除工作区「${name}」？\n只会移除登记，不会删除磁盘上的文件或 .project 数据。`)) return;
+    setDeletingProjectPath(targetPath);
+    try {
+      await hostProjectCommand('project.remove', { path: targetPath });
+      deletedPathsRef.current.add(targetPath);
+      notify(`已删除项目工作区「${name}」（磁盘文件保留）`, 'success');
+      try { window.dispatchEvent(new CustomEvent('crew-projects-changed')); } catch (e) { /* ignore */ }
+      if (selectedPath === targetPath) {
+        const next = (list.find(p => p && p.workspacePath !== targetPath && !deletedPathsRef.current.has(p.workspacePath)) || {}).workspacePath || '';
+        resetSelection(next);
+      }
+      refreshList();
+    } catch (e) {
+      notify((e && e.message) || '删除项目工作区失败', 'error');
+    } finally {
+      setDeletingProjectPath('');
+    }
   };
 
   // ── Structured views ─────────────────────────────────────────────────────
@@ -1003,17 +1062,31 @@ function HostProjectsView({ state, projects, onProjectsChanged, notify, focusPat
         addProjectError ? h('div', { className: 'crew-helper', style: { color: 'var(--dsw-alias-state-error-primary)', margin: '0 8px 6px' } }, addProjectError) : null,
         list.length === 0
           ? h(EmptyState, { icon: 'folder', title: '还没有项目工作区' }, '点击「添加工作区」通过目录选择器选取本机已有项目目录，或在新建群聊时绑定工作区；这里会出现它的 .project/ 知识。')
-          : list.map(p => h('button', {
-            key: p.workspacePath, type: 'button', className: 'crew-project-item' + (p.workspacePath === selectedPath ? ' active' : ''),
-            onClick: () => selectProject(p.workspacePath),
+          : list.map(p => h('div', {
+            key: p.workspacePath, className: 'crew-project-item' + (p.workspacePath === selectedPath ? ' active' : ''),
           },
-            h('div', { className: 'crew-project-item-name' }, p.name || p.workspacePath),
-            h('div', { className: 'crew-project-item-path', title: p.workspacePath }, p.workspacePath),
-            h('div', { className: 'crew-row', style: { gap: '4px', flexWrap: 'wrap', marginTop: '2px' } },
-              p.initialized ? h(Chip, { tone: 'success' }, '.project/ 已初始化') : h(Chip, { tone: 'warn' }, '.project/ 未初始化'),
-              h(Chip, { outline: true }, `${(p.rooms || []).length} 个群聊`),
-              p.error ? h(Chip, { tone: 'danger', title: p.error.message }, p.error.code === 'workspace_not_found' ? '工作区不存在' : '读取失败') : null,
+            h('button', {
+              type: 'button', className: 'crew-project-item-main',
+              'aria-current': p.workspacePath === selectedPath ? 'true' : undefined,
+              onClick: () => selectProject(p.workspacePath),
+            },
+              h('div', { className: 'crew-project-item-name' }, p.name || p.workspacePath),
+              h('div', { className: 'crew-project-item-path', title: p.workspacePath }, p.workspacePath),
+              h('div', { className: 'crew-row', style: { gap: '4px', flexWrap: 'wrap', marginTop: '2px' } },
+                p.initialized ? h(Chip, { tone: 'success' }, '.project/ 已初始化') : h(Chip, { tone: 'warn' }, '.project/ 未初始化'),
+                h(Chip, { outline: true }, `${(p.rooms || []).length} 个群聊`),
+                p.error ? h(Chip, { tone: 'danger', title: p.error.message }, p.error.code === 'workspace_not_found' ? '工作区不存在' : '读取失败') : null,
+              ),
             ),
+            h('button', {
+              type: 'button', className: 'crew-iconbtn danger crew-project-item-delete',
+              title: Array.isArray(p.rooms) && p.rooms.length
+                ? `仍被 ${p.rooms.length} 个群聊绑定，先在群聊设置中改绑其他工作区`
+                : '删除项目工作区（仅移除登记，不删除磁盘文件）',
+              'aria-label': `删除项目工作区「${p.name || p.workspacePath}」`,
+              disabled: Boolean(deletingProjectPath),
+              onClick: () => deleteProjectWorkspace(p),
+            }, h(Icon, { name: 'trash', size: 12 })),
           )),
         h('div', { className: 'crew-side-note', style: { margin: '10px 4px 0' } },
           '项目知识是项目自己的，只留在工作区的 .project/ 里；员工换项目时只带人设、记忆与技能包。'),
