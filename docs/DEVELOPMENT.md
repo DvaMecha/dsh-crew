@@ -475,3 +475,14 @@ lib/                      构建产物（必须与 src 同步；npm test 会检�
 - **同模块 Tag 同色**：`project-tree.js` 新增 `projectModuleTagTone(moduleName)`：模块名 trim+lower 后 FNV-1a 32 位哈希取模 5，返回 0–4；卡片模块标签带 `tone-0..4`，`styles.js` 分别绑定 `--crew-module-tone`：0 蓝（brand）、1 绿（success）、2 橙（warn）、3 红（error）、4 灰（idle），标签文字/边框/背景都基于该变量，因此同一模块在不同功能、归档/放弃卡片与重渲染中颜色一致，不同模块按稳定哈希分配。仅使用现有已授权主题 token。
 - **回归**：`tests/project-view-render.test.mjs` 功能卡片测试更新为只展示四类字段（断言版本/旧版本位置/实现分节/文件路径均不出现在卡片），共享模块 `#布局` 的两张卡片标签 class 一致、归档+放弃展开后 `#项目` 仍同色，点击活动卡片打开预填编辑弹窗；静态断言网格/350px/200px/五档 tone CSS 存在。`tests/bundle.test.mjs` 版本一致性随重新构建通过。
 - **验证**：`node scripts/build.mjs` 成功（client bundle 550432 chars），`npm test` **206/206 通过**。
+
+## 20. 对话顶部「项目」页签改为内嵌完整项目知识功能块（2026-12-25）
+
+- **需求纠正**：原生对话「项目」页签之前只读取并渲染 README/SUMMARY/docs 说明文件，不是完整项目知识功能块。现在直接复用项目页同一个 `.crew-panel.crew-project-knowledge` 功能块（含功能/问题/方案/决策/文档/任务分类页签、结构化视图、文件树、新建/编辑/详情/README/同步摘要等全部交互），仍不渲染项目工作区列表、项目信息头和绑定群聊面板。
+- **`HostProjectsView` 嵌入模式**：新增 `embeddedPath` prop（`embedded = Boolean(embeddedPath)`）：
+  - `initialWorkspace` 使用 `embeddedPath`；跳过项目列表自动选择/删除同步 effect 与 focusPath effect，避免空 `projects` 把选中工作区清空或切走。
+  - 原生会话的工作区若尚未登记（首次读取 `/project` 返回 `workspace_not_bound`），嵌入模式读取流程自动调用 `project.register` 后重试 `/project`；不影响普通项目页。
+  - 从原普通页面 JSX 抽取 `renderProjectKnowledgePanel(includeEmbeddedInit)` 共享同一个知识块；普通页面保持原位置与行为，嵌入模式返回 `.crew-project-detail > 知识块` + `renderCreateModal()` + `renderReadmeModal()`，不显示项目列表/项目头/绑定群聊；未初始化时知识块头部提供「初始化 .project」按钮，读取中/错误/无工作区有空态与重试。`state` 默认 `{}` 且 `state.rooms` 读取做数组兜底。
+- **`CrewConversationProjectView` 重写**：通过 `useSessions(selector)` 取当前会话 `cwd`，以 `key: cwd` 渲染 `<HostProjectsView embeddedPath={cwd} projects={[]} notify={toast} />`，不再调用 `hostGetProject`/`hostReadProjectFile` 自拼文档视图；组件包裹 `.crew-root.crew-conversation-project-root` 并注入同一份 `CSS`（Crew 主面板未挂载时主题变量/知识块样式仍生效），通知用局部 toast 代替 Crew App notify。`styles.js` 增加嵌入根容器高度/滚动覆盖规则与 toast 样式，移除旧的 `CREW_CONVERSATION_PROJECT_CSS` 文档专用样式。
+- **回归**：`tests/project-view-render.test.mjs` 的原生对话项目测试改为断言嵌入 `.crew-panel.crew-project-knowledge`、没有 `.crew-project-list`/项目头/绑定群聊、未登记工作区自动 `project.register`、未初始化点击 `project.init`、初始化后展示分类 tabs（feature/issue/plan/decision/task）、README 文档内容与文件树、点击功能 tab 渲染功能卡片（确认不是 docs-only reader）。`tests/bundle.test.mjs` 同步断言 `HostProjectsView` 复用、`embeddedPath: cwd` 与嵌入注册逻辑；删除旧 `CREW_CONVERSATION_PROJECT_CSS` 断言。
+- **验证**：`node scripts/build.mjs` 成功（client bundle 542092 chars，版本仍为 1.1.7）；`npm test` **206/206 通过**。
