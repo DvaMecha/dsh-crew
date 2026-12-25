@@ -1,6 +1,6 @@
 {
   "name": "@dvapy/dsh-crew",
-  "version": "1.1.6",
+  "version": "1.1.7",
   "description": "AI团队 — 一人公司数字员工工作台：员工库、临时群聊小组与项目知识。",
   "type": "module",
   "main": "lib/index.js",

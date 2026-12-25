@@ -340,7 +340,12 @@ test('feature blocks render as structured cards, filter by module, hide archived
   assert.ok(!String(listHost().props.className).includes('collapsed'), 'project list expands again')
   assert.ok(renderer.find(n => n.props && String(n.props.className || '').split(/\s+/).includes('crew-project-item')), 'project rows are visible again')
 
-  // Feature tab: structured blocks with module tags, version, predecessor marker and sections.
+  const stylesSource = readFileSync(join(rootDir, 'src', 'client', 'styles.js'), 'utf8')
+  assert.match(stylesSource, /\.crew-feature-list \{[^}]*display: grid;[^}]*grid-template-columns: repeat\(auto-fill, minmax\(min\(100%, 320px\), 350px\)\)/)
+  assert.match(stylesSource, /\.crew-feature-card \{[^}]*min-height: 200px/)
+  for (const tone of [0, 1, 2, 3, 4]) assert.match(stylesSource, new RegExp(`\\.crew-feature-module-tag\\.tone-${tone} \\{ --crew-module-tone:`))
+
+  // Feature tab: compact cards show only title, summary, status and module tags.
   const featureTab = renderer.allHosts(n => n.type === 'button' && renderer.textOf(n).includes('(feature)'))[0]
   assert.ok(featureTab, 'feature tab exists')
   await renderer.click(featureTab)
@@ -353,12 +358,20 @@ test('feature blocks render as structured cards, filter by module, hide archived
   assert.doesNotMatch(text, /已放弃实验能力/, 'dropped features are hidden from the active feature list')
   const cards = renderer.allHosts(n => n.props && String(n.props.className || '').split(/\s+/).includes('crew-feature-card'))
   assert.equal(cards.length, 2, 'only current feature versions render by default')
-  assert.ok(renderer.allHosts(n => n.props && String(n.props.className || '').includes('crew-feature-module-tag')).some(n => renderer.textOf(n) === '#布局'))
-  assert.ok(renderer.allHosts(n => n.props && String(n.props.className || '').includes('crew-feature-version')).some(n => renderer.textOf(n) === 'v2.0'))
-  assert.match(text, /取代旧版本：F-001/)
-  assert.match(text, /HostProjectsView 保存 listCollapsed/)
-  assert.match(text, /收起后仍保留展开与添加工作区入口/)
-  assert.match(text, /src\/client\/projects-host\.js/)
+  assert.match(text, /左侧项目工作区列表支持收起与展开。/)
+  assert.match(text, /按接口模块筛选功能。/)
+  assert.match(text, /已实现/)
+  assert.match(text, /实现中/)
+  const layoutTags = (label) => renderer.allHosts(n => n.props && String(n.props.className || '').split(/\s+/).includes('crew-feature-module-tag') && renderer.textOf(n) === label)
+  assert.equal(layoutTags('#布局').length, 2, 'shared module tag renders on both matching cards')
+  const layoutTagClasses = new Set(layoutTags('#布局').map(n => String(n.props.className)))
+  assert.equal(layoutTagClasses.size, 1, 'the same module tag uses one consistent tone/class')
+  assert.match([...layoutTagClasses][0], /\btone-[0-4]\b/)
+  assert.doesNotMatch(text, /v2\.0/, 'card hides version')
+  assert.doesNotMatch(text, /取代旧版本：F-001/, 'card hides supersedes reference')
+  assert.doesNotMatch(text, /HostProjectsView 保存 listCollapsed/, 'card hides implementation sections')
+  assert.doesNotMatch(text, /收起后仍保留展开与添加工作区入口/, 'card hides notes sections')
+  assert.doesNotMatch(text, /src\/client\/projects-host\.js/, 'card hides file paths')
 
   // Module filter narrows the feature list.
   const filterChip = (label) => renderer.find(n => n.type === 'button' && String(n.props.className || '').includes('crew-feature-filter-chip') && renderer.textOf(n).startsWith(label))
@@ -384,18 +397,22 @@ test('feature blocks render as structured cards, filter by module, hide archived
   await tick()
   text = renderer.textOf(renderer.root())
   assert.match(text, /旧版工作区删除/)
-  assert.match(text, /已归档/)
-  assert.match(text, /已被 F-002 取代（归档）/)
   assert.match(text, /已放弃实验能力/)
   assert.match(text, /已放弃/)
+  const allCards = renderer.allHosts(n => n.props && String(n.props.className || '').split(/\s+/).includes('crew-feature-card'))
+  assert.equal(allCards.length, 4)
+  assert.equal(allCards.filter(n => String(n.props.className).includes('archived')).length, 1, 'old version card keeps the archived style')
+  const projectTagClasses = new Set(renderer.allHosts(n => n.props && String(n.props.className || '').split(/\s+/).includes('crew-feature-module-tag') && renderer.textOf(n) === '#项目').map(n => String(n.props.className)))
+  assert.equal(projectTagClasses.size, 1, 'the same module tag keeps one color across active, archived and dropped cards')
   await renderer.click(archiveToggle())
   await tick()
   assert.doesNotMatch(renderer.textOf(renderer.root()), /旧版工作区删除/)
   assert.doesNotMatch(renderer.textOf(renderer.root()), /已放弃实验能力/)
 
-  // Structured feature editing opens the prefilled feature modal (not the generic doc modal).
-  const editBtn = renderer.allHosts(n => n.type === 'button' && renderer.textOf(n).trim() === '编辑')[0]
-  await renderer.click(editBtn)
+  // Clicking an active card opens the prefilled feature modal (archived cards are not editable).
+  const activeCard = renderer.allHosts(n => n.props && String(n.props.className || '').split(/\s+/).includes('crew-feature-card') && n.props['data-feature-id'] === 'F-002')[0]
+  assert.ok(activeCard, 'active feature card exists')
+  await renderer.click(activeCard)
   await tick()
   text = renderer.textOf(renderer.root())
   assert.match(text, /编辑功能块/)
@@ -534,8 +551,13 @@ test('decision rules render as a long info-block list with level/scope badges; u
   await tick()
 })
 
-test('native conversation project view: auto-registers the session workspace, shows init when .project is missing, initializes on click, and renders README/SUMMARY/user docs', async () => {
+test('native conversation project tab embeds the full project knowledge block from HostProjectsView (auto-register, init flow, tabs and feature cards)', async () => {
   const ws = 'C:/work/manual-project'
+  const feature = {
+    id: 'F-001', title: '功能块页面嵌入', status: 'done', version: '1', modules: ['项目'], summary: '对话项目页签复用完整项目知识块。',
+    files: ['src/client/projects-host.js'], related: [], supersedes: [], archived: false, supersededBy: [],
+    file: 'features/F-001-embed.md', body: '# 功能块页面嵌入', sections: [], description: '复用完整项目知识块。', implementation: '', relatedContent: '', notes: '',
+  }
   const overviewUninitialized = {
     initialized: false, workspacePath: ws, manifest: { name: 'manual-project', description: '', stack: [], modules: {} },
     files: [], counts: { files: 0, features: 0, issues: 0, plans: 0, decisions: 0, tasks: 0, docs: 0 },
@@ -547,24 +569,24 @@ test('native conversation project view: auto-registers the session workspace, sh
       { path: 'README.md', kind: 'doc', size: 20, modTime: 1 },
       { path: 'SUMMARY.md', kind: 'doc', size: 20, modTime: 1 },
       { path: 'docs/guide.md', kind: 'docs', size: 20, modTime: 1 },
+      { path: 'features/F-001-embed.md', kind: 'features', size: 20, modTime: 1 },
     ],
-    counts: { files: 3, features: 0, issues: 0, plans: 0, decisions: 0, tasks: 0, docs: 1 },
-    items: { features: [], issues: [], plans: [], decisions: [], tasks: [], docs: [] },
+    counts: { files: 4, features: 1, issues: 0, plans: 0, decisions: 0, tasks: 0, docs: 1 },
+    items: { features: [feature], issues: [], plans: [], decisions: [], tasks: [], docs: [] },
     summary: '项目摘要正文',
   }
   let projectGets = 0
   let initialized = false
-  let registered = 0
   const commands = []
   const { renderer, client } = loadClient(async (url, options = {}) => {
     const u = String(url)
     if (u.includes('/project/file?')) {
       const q = new URLSearchParams(u.split('?')[1] || '')
       const file = q.get('file')
-      if (file === 'README.md') return jsonResponse({ ok: true, file: { path: file, content: '# 项目规则\n\n必须遵守项目规则。' } })
-      if (file === 'SUMMARY.md') return jsonResponse({ ok: true, file: { path: file, content: '<!-- CREW:SUMMARY:BEGIN -->\n# 项目摘要\n\n当前有 1 个任务。\n<!-- CREW:SUMMARY:END -->' } })
-      if (file === 'docs/guide.md') return jsonResponse({ ok: true, file: { path: file, content: '# 用户手册\n\n这是人写的项目文档。' } })
-      throw new Error(`unexpected project file ${file}`)
+      if (file === 'README.md') return jsonResponse({ ok: true, file: { path: file, content: '# 项目规则\n\n必须遵守项目规则。' }, overview: initialized ? overviewInitialized : overviewUninitialized })
+      if (file === 'SUMMARY.md') return jsonResponse({ ok: true, file: { path: file, content: '# 项目摘要\n\n当前有 1 个功能。' }, overview: initialized ? overviewInitialized : overviewUninitialized })
+      if (file === 'docs/guide.md') return jsonResponse({ ok: true, file: { path: file, content: '# 用户手册\n\n这是人写的项目文档。' }, overview: initialized ? overviewInitialized : overviewUninitialized })
+      throw new Error('unexpected project file ' + file)
     }
     if (u.includes('/project?')) {
       projectGets++
@@ -579,45 +601,51 @@ test('native conversation project view: auto-registers the session workspace, sh
     if (u.includes('/command')) {
       const body = JSON.parse(options.body || '{}')
       commands.push(body)
-      if (body.command === 'project.register') {
-        registered++
-        return jsonResponse({ ok: true, mode: 'host', command: body.command, result: { created: true, project: { workspacePath: ws, name: 'manual-project' } } })
-      }
+      if (body.command === 'project.register') return jsonResponse({ ok: true, mode: 'host', command: body.command, result: { created: true, project: { workspacePath: ws, name: 'manual-project' } } })
       if (body.command === 'project.init') {
         initialized = true
         return jsonResponse({ ok: true, mode: 'host', command: body.command, result: { initialized: true }, project: overviewInitialized })
       }
-      return jsonResponse({ ok: true, result: {} })
+      return jsonResponse({ ok: true, result: {}, project: initialized ? overviewInitialized : overviewUninitialized })
     }
     return jsonResponse({ ok: true })
   })
   const useSessions = selector => selector({ byId: { 'sess-1': { cwd: ws }, 'sess-2': { cwd: 'C:/work/other' } } })
   renderer.mount(renderer.React.createElement(client.CrewConversationProjectView, { sessionId: 'sess-1', useSessions }))
-  for (let i = 0; i < 6; i++) await tick()
+  for (let i = 0; i < 8; i++) await tick()
   let text = renderer.textOf(renderer.root())
   assert.match(text, /项目文档/)
-  assert.match(text, /manual-project/)
-  assert.match(text, /当前工作区还没有 \.project 项目文档/)
+  assert.match(text, /\.project\/ 尚未初始化/)
   assert.equal(commands[0].command, 'project.register', 'an unregistered native workspace is registered before reading/initializing .project')
   assert.equal(commands[0].payload.path, ws)
-  assert.equal(registered, 1)
+  assert.ok(renderer.allHosts(n => n.props && String(n.props.className || '').split(/\s+/).includes('crew-project-knowledge')).length > 0, 'the conversation tab embeds the crew-project-knowledge panel')
+  assert.equal(renderer.find(n => n.props && String(n.props.className || '').split(/\s+/).includes('crew-project-list')), null, 'it does not render the project workspace sidebar')
   const initButton = renderer.find(n => n.type === 'button' && renderer.textOf(n).includes('初始化 .project'))
-  assert.ok(initButton, 'the missing-.project state shows an initialize button')
+  assert.ok(initButton, 'missing .project still shows an initialize button')
   await renderer.click(initButton)
-  for (let i = 0; i < 8; i++) await tick()
+  for (let i = 0; i < 12; i++) await tick()
   text = renderer.textOf(renderer.root())
   const initCall = commands.find(c => c.command === 'project.init')
   assert.ok(initCall, 'clicking initialize sends project.init')
   assert.equal(initCall.payload.path, ws)
-  assert.match(text, /规则说明/)
-  assert.match(text, /必须遵守项目规则/)
-  assert.match(text, /项目摘要/)
-  assert.match(text, /当前有 1 个任务/)
-  assert.doesNotMatch(text, /CREW:SUMMARY/, 'generated summary markers are hidden')
-  assert.match(text, /用户文档 · guide\.md/)
-  assert.match(text, /这是人写的项目文档/)
-  assert.doesNotMatch(text, /当前工作区还没有 \.project 项目文档/, 'init button disappears after initialization')
-  assert.ok(!text.includes('项目工作区列表'), 'the view is only the project-docs block, not the plugin projects management page')
+  assert.match(text, /项目知识|项目文档/)
+  assert.match(text, /\(feature\)/)
+  assert.match(text, /\(issue\)/)
+  assert.match(text, /\(plan\)/)
+  assert.match(text, /\(decision\)/)
+  assert.match(text, /\(task\)/)
+  assert.match(text, /同步摘要/)
+  assert.match(text, /必须遵守项目规则。/)
+  assert.match(text, /guide\.md/)
+  assert.doesNotMatch(text, /项目工作区 ·/, 'only the knowledge block is shown, not the project workspace list')
+  assert.doesNotMatch(text, /绑定这个工作区的群聊/, 'project header/related-rooms panels are hidden in the conversation tab')
+  const featureTab = renderer.allHosts(n => n.type === 'button' && String(n.props.className || '').includes('crew-project-kind-tab') && renderer.textOf(n).includes('(feature)'))[0]
+  assert.ok(featureTab, 'feature category tab exists inside the embedded knowledge block')
+  await renderer.click(featureTab)
+  await tick()
+  text = renderer.textOf(renderer.root())
+  assert.match(text, /功能块页面嵌入/)
+  assert.ok(renderer.allHosts(n => n.props && String(n.props.className || '').split(/\s+/).includes('crew-feature-card')).length >= 1, 'the embedded block renders the feature cards, not a docs-only reader')
   renderer.mount(renderer.React.createElement('div'))
 })
 

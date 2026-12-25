@@ -5,9 +5,10 @@ function normalizePathKey(p) {
   return String(p || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
 }
 
-function HostProjectsView({ state, projects, onProjectsChanged, notify, focusPath = '', focusSeq = 0 }) {
+function HostProjectsView({ state = {}, projects, onProjectsChanged, notify, focusPath = '', focusSeq = 0, embeddedPath = '' }) {
+  const embedded = Boolean(embeddedPath);
   const list = Array.isArray(projects) ? projects : [];
-  const initialWorkspace = list[0] ? list[0].workspacePath : '';
+  const initialWorkspace = embeddedPath || (list[0] ? list[0].workspacePath : '');
   const [selectedPath, setSelectedPath] = useState(initialWorkspace);
   // R04: every read/save/modal mutation is bound to the workspace + relative
   // file + a monotonically increasing generation. Late responses are ignored.
@@ -50,6 +51,7 @@ function HostProjectsView({ state, projects, onProjectsChanged, notify, focusPat
   const structuredView = activeKind === 'issues' || activeKind === 'plans' || activeKind === 'tasks' || activeKind === 'features' || activeKind === 'decisions';
 
   useEffect(() => {
+    if (embedded) return;
     for (const gone of [...deletedPathsRef.current]) {
       if (!list.some(p => p && p.workspacePath === gone)) deletedPathsRef.current.delete(gone);
     }
@@ -72,7 +74,7 @@ function HostProjectsView({ state, projects, onProjectsChanged, notify, focusPat
     // or clear the detail pane.
     const next = (list.find(p => p && !deletedPathsRef.current.has(p.workspacePath)) || {}).workspacePath || '';
     resetSelection(next);
-  }, [list, selectedPath]);
+  }, [list, selectedPath, embedded]);
 
   const refreshList = () => { if (onProjectsChanged) onProjectsChanged(); };
   const isCurrent = (workspace, file) => {
@@ -111,7 +113,18 @@ function HostProjectsView({ state, projects, onProjectsChanged, notify, focusPat
     activeRef.current = { workspace: path, file: '' };
     setOverviewLoading(true); setOverviewError(''); setOverview(null); setEditing(false); setFileData(null); setFileError(''); setFileLoading(false); setFilePath(''); setDraft('');
     try {
-      const ov = await hostGetProject(path);
+      let ov
+      try {
+        ov = await hostGetProject(path)
+      } catch (firstErr) {
+        if (embedded && firstErr && firstErr.code === 'workspace_not_bound') {
+          const name = String(path).replace(/[\\/]+$/, '').split(/[\\/]/).pop() || 'project'
+          await hostProjectCommand('project.register', { path, name })
+          ov = await hostGetProject(path)
+        } else {
+          throw firstErr
+        }
+      }
       if (reqId !== generation.current || activeRef.current.workspace !== path) return null;
       setOverview(ov);
       const files = (ov && ov.files) || [];
@@ -182,11 +195,11 @@ function HostProjectsView({ state, projects, onProjectsChanged, notify, focusPat
   };
   const focusPendingRef = useRef('');
   useEffect(() => {
-    if (focusPath && focusSeq) {
+    if (!embedded && focusPath && focusSeq) {
       focusPendingRef.current = focusPath;
       selectProject(focusPath);
     }
-  }, [focusSeq]);
+  }, [focusSeq, embedded]);
   const selectFile = path => {
     if (!path || !selectedPath) return;
     if (path === activeRef.current.file && fileData && fileData.workspace === selectedPath && fileData.path === path) return;
@@ -496,7 +509,8 @@ function HostProjectsView({ state, projects, onProjectsChanged, notify, focusPat
   };
 
   const project = list.find(p => p.workspacePath === selectedPath) || null;
-  const relatedRooms = state.rooms.filter(r => normalizePathKey(r.workspacePath) === normalizePathKey(selectedPath));
+  const relatedRooms = (Array.isArray(state.rooms) ? state.rooms : [])
+    .filter(r => normalizePathKey(r.workspacePath) === normalizePathKey(selectedPath));
   const files = (overview && overview.files) || [];
   const items = (overview && overview.items) || { features: [], issues: [], plans: [], decisions: [], tasks: [], docs: [] };
   const issues = items.issues || [];
@@ -799,73 +813,37 @@ function HostProjectsView({ state, projects, onProjectsChanged, notify, focusPat
 
   const renderFeatureCard = feature => {
     const modules = projectFeatureModules(feature);
-    const supersedes = projectSplitList(feature.supersedes);
-    const supersededBy = projectSplitList(feature.supersededBy);
-    const resolveVersionRef = ref => {
-      const key = String(ref || '').trim();
-      if (!key) return '';
-      const hit = features.find(f => {
-        const file = String(f && f.file || '');
-        return String(f && f.id || '') === key || file === key || (file && (file.endsWith(`/${key}`) || file.split('/').pop() === key));
-      });
-      return hit && hit.file ? `${key}（.project/${hit.file}）` : key;
-    };
-    const files = projectSplitList(feature.files);
-    const related = projectSplitList(feature.related);
-    const sections = projectFeatureSections(feature);
     const archived = projectFeatureArchived(feature);
     const status = feature.status || 'planned';
+    const open = () => { if (!archived) openFeatureEdit(feature); };
     return h('article', {
       key: feature.file || feature.id,
       className: 'crew-feature-card' + (archived ? ' archived' : ''),
-      role: 'listitem',
+      role: archived ? 'listitem' : 'button',
+      tabIndex: archived ? undefined : 0,
+      title: archived ? undefined : '点击查看或编辑功能块完整内容',
+      'data-feature-id': feature.id || '',
+      onClick: archived ? undefined : open,
+      onKeyDown: archived ? undefined : event => {
+        if (event && (event.key === 'Enter' || event.key === ' ')) {
+          if (typeof event.preventDefault === 'function') event.preventDefault();
+          open();
+        }
+      },
     },
       h('div', { className: 'crew-feature-head' },
-        h('div', { className: 'crew-feature-title-wrap' },
-          h('span', { className: 'crew-feature-id' }, feature.id || 'F-?'),
-          h('h3', { className: 'crew-feature-title' }, feature.title || feature.file || '未命名功能'),
-        ),
-        h('div', { className: 'crew-feature-badges' },
-          h('span', { className: 'crew-feature-status tone-' + projectFeatureStatusTone(status) }, projectFeatureStatusLabel(status)),
-          h('span', { className: 'crew-feature-version' }, `v${String(feature.version || '1')}`),
-          archived ? h(Chip, { tone: 'warn' }, '已归档') : null,
-        ),
+        h('h3', { className: 'crew-feature-title' }, feature.title || feature.file || '未命名功能'),
+        h('span', { className: 'crew-feature-status tone-' + projectFeatureStatusTone(status) }, projectFeatureStatusLabel(status)),
       ),
       h('div', { className: 'crew-feature-modules', 'aria-label': '模块标签' },
         modules.length
-          ? modules.map(m => h('span', { key: m, className: 'crew-feature-module-tag' }, `#${m}`))
-          : h('span', { className: 'crew-helper' }, '未标记模块'),
+          ? modules.map(m => h('span', {
+            key: m,
+            className: 'crew-feature-module-tag tone-' + projectModuleTagTone(m),
+          }, `#${m}`))
+          : h('span', { className: 'crew-feature-module-empty' }, '未标记模块'),
       ),
-      feature.summary ? h('p', { className: 'crew-feature-summary' }, feature.summary) : null,
-      (supersedes.length || supersededBy.length) ? h('div', { className: 'crew-feature-version-note' },
-        supersedes.length ? h('span', null, h(Icon, { name: 'archive', size: 12 }), ` 取代旧版本：${supersedes.map(resolveVersionRef).join('、')}`) : null,
-        supersededBy.length ? h('span', null, `已被 ${supersededBy.join('、')} 取代（归档）`) : null,
-      ) : null,
-      files.length ? h('div', { className: 'crew-feature-files' },
-        h('span', { className: 'crew-detail-label' }, '涉及文件'),
-        h('div', { className: 'crew-feature-file-list' }, files.map(f => h('code', { key: f, className: 'crew-feature-file', title: f }, f))),
-      ) : null,
-      related.length ? h('div', { className: 'crew-feature-related' },
-        h('span', { className: 'crew-detail-label' }, '关联条目'),
-        related.map(r => h('span', { key: r, className: 'crew-feature-related-chip' }, r)),
-      ) : null,
-      sections.length
-        ? h('div', { className: 'crew-feature-sections' },
-          sections.map((section, index) => h('div', { key: `${index}:${section.title}`, className: 'crew-feature-section' },
-            section.title ? h('h4', { className: 'crew-feature-section-title' }, section.title) : null,
-            section.content ? h('div', { className: 'crew-feature-section-body' }, section.content) : null,
-          )),
-        )
-        : (feature.description ? h('div', { className: 'crew-feature-sections' },
-          h('div', { className: 'crew-feature-section' },
-            h('h4', { className: 'crew-feature-section-title' }, '功能详情'),
-            h('div', { className: 'crew-feature-section-body' }, feature.description),
-          ),
-        ) : null),
-      h('div', { className: 'crew-feature-foot' },
-        h('span', { className: 'crew-helper' }, `.project/${feature.file || ''}`),
-        archived ? null : h('button', { type: 'button', className: 'crew-btn crew-btn-sm crew-btn-ghost', onClick: () => openFeatureEdit(feature) }, '编辑'),
-      ),
+      h('p', { className: 'crew-feature-summary' }, feature.summary || '（暂无摘要）'),
     );
   };
 
@@ -921,7 +899,7 @@ function HostProjectsView({ state, projects, onProjectsChanged, notify, focusPat
       const activeCount = features.filter(f => projectFeatureCurrent(f)).length;
       const inactiveCount = features.length - activeCount;
       return withReadme(
-        `功能块 · ${activeCount} 个功能${inactiveCount ? ` / ${inactiveCount} 个归档或已放弃` : ''}。每个功能块包含版本、模块 tag、摘要、涉及文件与功能实现说明；旧版本归档，由新版本标记取代位置。`,
+        `功能块 · ${activeCount} 个功能${inactiveCount ? ` / ${inactiveCount} 个归档或已放弃` : ''}。卡片显示标题、状态、模块 tag 与摘要；同一模块的 tag 颜色保持一致；点击卡片查看或编辑完整内容。`,
         renderFeatureBlocks(),
       );
     }
@@ -1440,6 +1418,110 @@ function HostProjectsView({ state, projects, onProjectsChanged, notify, focusPat
     );
   };
 
+  const renderProjectKnowledgePanel = (includeEmbeddedInit = false) => {
+    if (!overview) return null;
+    return h('div', { className: 'crew-panel crew-project-knowledge' },
+      h('div', { className: 'crew-project-knowledge-head' },
+        h('div', { className: 'crew-row-between', style: { gap: '10px', flexWrap: 'wrap' } },
+          h('div', { className: 'crew-project-doc-title' },
+            h(Icon, { name: 'file', size: 15 }),
+            h('span', { className: 'crew-project-doc-title-text' }, '项目文档'),
+            h('small', { className: 'crew-project-doc-subtitle' }, '工作区 .project 目录下'),
+          ),
+          h('div', { className: 'crew-row', style: { gap: '6px', flexWrap: 'wrap' } },
+            overview.initialized
+              ? h(React.Fragment, null,
+                h('button', { type: 'button', className: 'crew-btn crew-btn-sm crew-btn-primary', onClick: () => openModal(activeKind) }, h(Icon, { name: 'plus', size: 12 }), `新建${activeTab.label}`),
+                h('button', { type: 'button', className: 'crew-btn crew-btn-sm crew-btn-ghost', onClick: syncSummary, title: '按当前 .project 文件重新生成 SUMMARY.md（工具生成，不手改）' }, h(Icon, { name: 'rotate', size: 12 }), '同步摘要'),
+              )
+              : (includeEmbeddedInit
+                ? h('button', { type: 'button', className: 'crew-btn crew-btn-sm crew-btn-primary', disabled: overviewLoading, onClick: initProject }, h(Icon, { name: 'plus', size: 12 }), overviewLoading ? '正在初始化…' : '初始化 .project')
+                : null),
+          ),
+        ),
+        overview.initialized
+          ? h('div', { className: 'crew-project-kind-tabs', role: 'tablist', 'aria-label': '项目知识分类' },
+              CATEGORY_TABS.map(tab => h('button', {
+                key: tab.id, type: 'button', role: 'tab', 'aria-selected': activeKind === tab.id,
+                className: 'crew-project-kind-tab' + (activeKind === tab.id ? ' active' : ''),
+                onClick: () => selectKind(tab.id),
+              },
+                h('span', { className: 'crew-project-kind-label' }, tab.label),
+                h('small', null, `(${tab.code})`),
+                h('em', { className: 'crew-project-kind-count' }, `${categoryCounts[tab.id] || 0}`),
+              )),
+            )
+          : null,
+      ),
+      overview.initialized
+        ? h('div', { className: 'crew-project-knowledge-body' },
+            structuredView
+              ? renderStructuredView()
+              : h(React.Fragment, null,
+                  h('div', { className: 'crew-file-tree-pane' },
+                    h('div', { className: 'crew-file-tree-heading' },
+                      h('span', null, activeTab.label),
+                      h('span', null, `${categoryFiles.length} 个文件`),
+                    ),
+                    categoryFiles.length
+                      ? h('div', { className: 'crew-file-tree', role: 'group', 'aria-label': `${activeTab.label} 文件树` }, renderFileTree(fileTree))
+                      : h('div', { className: 'crew-file-tree-empty' }, '此分类暂无文件'),
+                  ),
+                  h('div', { className: 'crew-file-content' },
+                    h('div', { className: 'crew-file-content-head' },
+                      h(Icon, { name: 'file', size: 12 }),
+                      h('span', { className: 'crew-file-content-path', title: filePath }, filePath ? `.project/${filePath}` : '文件预览'),
+                      editable && !editing ? h('button', { type: 'button', className: 'crew-btn crew-btn-sm', onClick: () => { setDraft(currentFileData.content); setEditing(true); setFileError(''); } }, '编辑') : null,
+                      editing ? h(React.Fragment, null,
+                        h('button', { type: 'button', className: 'crew-btn crew-btn-sm crew-btn-ghost', onClick: () => { setEditing(false); setDraft(currentFileData.content); setFileError(''); }, disabled: saving }, '取消'),
+                        h('button', { type: 'button', className: 'crew-btn crew-btn-sm crew-btn-primary', onClick: saveFile, disabled: saving }, saving ? '保存中…' : '保存'),
+                      ) : null,
+                      isSummary ? h(Chip, { tone: 'success' }, '工具生成 · 只读')
+                        : isReadme ? h(Chip, { tone: 'success' }, '规则说明 · 只读') : null,
+                    ),
+                    fileError ? h('div', { className: 'crew-warnbox error', style: { margin: '10px' } }, h(Icon, { name: 'alert', size: 14 }), h('div', null, fileError)) : null,
+                    fileLoading
+                      ? h('div', { className: 'crew-empty' }, h('span', { className: 'crew-spinner' }), '正在读取文件…')
+                      : editing && currentFileData
+                        ? h('textarea', {
+                          className: 'crew-textarea', value: draft, onChange: e => setDraft(e.target.value),
+                          style: { flex: 1, minHeight: '300px', border: 'none', borderRadius: 0, fontFamily: 'ui-monospace, SFMono-Regular, Consolas, monospace', fontSize: '11.5px', lineHeight: 1.75, resize: 'vertical' },
+                          'aria-label': '编辑项目文件',
+                        })
+                        : currentFileData
+                          ? h('pre', { className: 'crew-file-pre' }, currentFileData.content)
+                          : h('div', { className: 'crew-empty' }, h('div', { className: 'crew-empty-icon' }, h(Icon, { name: 'file', size: 20 })), h('strong', null, '从上方文件树选择文件'),
+                            filePath === 'SUMMARY.md' ? 'SUMMARY.md 由工具生成，不能手动修改。' : null),
+                  ),
+                ),
+              )
+          : h(EmptyState, { icon: 'folder', title: '.project/ 尚未初始化' }, '点击上方「初始化 .project」创建默认目录、README 编辑规则和摘要。'),
+    );
+  };
+
+  if (embedded) {
+    return h(React.Fragment, null,
+      h('div', { className: 'crew-project-detail' },
+        !selectedPath
+          ? h(EmptyState, { icon: 'folder', title: '当前对话没有关联工作区' }, '请先在对话中选择工作区。')
+          : overviewError
+            ? h('div', { className: 'crew-panel' },
+              h('div', { className: 'crew-warnbox error' }, h(Icon, { name: 'alert', size: 14 }), h('div', null, overviewError)),
+              h('div', { className: 'crew-row', style: { marginTop: '10px' } },
+                h('button', { type: 'button', className: 'crew-btn', onClick: () => loadOverview(selectedPath) }, '重试'),
+              ),
+            )
+            : overviewLoading && !overview
+              ? h('div', { className: 'crew-panel' }, h('div', { className: 'crew-boot', style: { padding: '40px 0' } }, h('span', { className: 'crew-spinner' }), h('span', null, '正在读取 .project/ …')))
+              : overview
+                ? renderProjectKnowledgePanel(true)
+                : null,
+      ),
+      renderCreateModal(),
+      renderReadmeModal(),
+    );
+  }
+
   return h('div', { className: 'crew-view' },
     h('div', { className: 'crew-view-head' },
       h('div', null,
@@ -1559,79 +1641,7 @@ function HostProjectsView({ state, projects, onProjectsChanged, notify, focusPat
                         h(Chip, { tone: 'brand' }, `${MODE_NAME[displayModeOf(r)]}模式`),
                       )),
                   ),
-                   h('div', { className: 'crew-panel crew-project-knowledge' },
-                     h('div', { className: 'crew-project-knowledge-head' },
-                       h('div', { className: 'crew-row-between', style: { gap: '10px', flexWrap: 'wrap' } },
-                         h('div', { className: 'crew-project-doc-title' },
-                           h(Icon, { name: 'file', size: 15 }),
-                           h('span', { className: 'crew-project-doc-title-text' }, '项目文档'),
-                           h('small', { className: 'crew-project-doc-subtitle' }, '工作区 .project 目录下'),
-                         ),
-                         h('div', { className: 'crew-row', style: { gap: '6px', flexWrap: 'wrap' } },
-                           overview.initialized ? h(React.Fragment, null,
-                             h('button', { type: 'button', className: 'crew-btn crew-btn-sm crew-btn-primary', onClick: () => openModal(activeKind) }, h(Icon, { name: 'plus', size: 12 }), `新建${activeTab.label}`),
-                             h('button', { type: 'button', className: 'crew-btn crew-btn-sm crew-btn-ghost', onClick: syncSummary, title: '按当前 .project 文件重新生成 SUMMARY.md（工具生成，不手改）' }, h(Icon, { name: 'rotate', size: 12 }), '同步摘要'),
-                           ) : null,
-                         ),
-                       ),
-                       overview.initialized
-                         ? h('div', { className: 'crew-project-kind-tabs', role: 'tablist', 'aria-label': '项目知识分类' },
-                             CATEGORY_TABS.map(tab => h('button', {
-                               key: tab.id, type: 'button', role: 'tab', 'aria-selected': activeKind === tab.id,
-                               className: 'crew-project-kind-tab' + (activeKind === tab.id ? ' active' : ''),
-                               onClick: () => selectKind(tab.id),
-                              },
-                                h('span', { className: 'crew-project-kind-label' }, tab.label),
-                                h('small', null, `(${tab.code})`),
-                                h('em', { className: 'crew-project-kind-count' }, `${categoryCounts[tab.id] || 0}`),
-                              )),
-                           )
-                         : null,
-                     ),
-                     overview.initialized
-                       ? h('div', { className: 'crew-project-knowledge-body' },
-                           structuredView
-                             ? renderStructuredView()
-                             : h(React.Fragment, null,
-                                 h('div', { className: 'crew-file-tree-pane' },
-                                   h('div', { className: 'crew-file-tree-heading' },
-                                     h('span', null, activeTab.label),
-                                     h('span', null, `${categoryFiles.length} 个文件`),
-                                   ),
-                                   categoryFiles.length
-                                     ? h('div', { className: 'crew-file-tree', role: 'group', 'aria-label': `${activeTab.label} 文件树` }, renderFileTree(fileTree))
-                                     : h('div', { className: 'crew-file-tree-empty' }, '此分类暂无文件'),
-                                 ),
-                                 h('div', { className: 'crew-file-content' },
-                                   h('div', { className: 'crew-file-content-head' },
-                                     h(Icon, { name: 'file', size: 12 }),
-                                     h('span', { className: 'crew-file-content-path', title: filePath }, filePath ? `.project/${filePath}` : '文件预览'),
-                                     editable && !editing ? h('button', { type: 'button', className: 'crew-btn crew-btn-sm', onClick: () => { setDraft(currentFileData.content); setEditing(true); setFileError(''); } }, '编辑') : null,
-                                     editing ? h(React.Fragment, null,
-                                       h('button', { type: 'button', className: 'crew-btn crew-btn-sm crew-btn-ghost', onClick: () => { setEditing(false); setDraft(currentFileData.content); setFileError(''); }, disabled: saving }, '取消'),
-                                       h('button', { type: 'button', className: 'crew-btn crew-btn-sm crew-btn-primary', onClick: saveFile, disabled: saving }, saving ? '保存中…' : '保存'),
-                                     ) : null,
-                                     isSummary ? h(Chip, { tone: 'success' }, '工具生成 · 只读')
-                                       : isReadme ? h(Chip, { tone: 'success' }, '规则说明 · 只读') : null,
-                                   ),
-                                   fileError ? h('div', { className: 'crew-warnbox error', style: { margin: '10px' } }, h(Icon, { name: 'alert', size: 14 }), h('div', null, fileError)) : null,
-                                   fileLoading
-                                     ? h('div', { className: 'crew-empty' }, h('span', { className: 'crew-spinner' }), '正在读取文件…')
-                                     : editing && currentFileData
-                                       ? h('textarea', {
-                                         className: 'crew-textarea', value: draft, onChange: e => setDraft(e.target.value),
-                                         style: { flex: 1, minHeight: '300px', border: 'none', borderRadius: 0, fontFamily: 'ui-monospace, SFMono-Regular, Consolas, monospace', fontSize: '11.5px', lineHeight: 1.75, resize: 'vertical' },
-                                         'aria-label': '编辑项目文件',
-                                       })
-                                       : currentFileData
-                                         ? h('pre', { className: 'crew-file-pre' }, currentFileData.content)
-                                         : h('div', { className: 'crew-empty' }, h('div', { className: 'crew-empty-icon' }, h(Icon, { name: 'file', size: 20 })), h('strong', null, '从上方文件树选择文件'),
-                                           filePath === 'SUMMARY.md' ? 'SUMMARY.md 由工具生成，不能手动修改。' : null),
-                                 ),
-                               ),
-                             )
-                         : h(EmptyState, { icon: 'folder', title: '.project/ 尚未初始化' }, '点击上方「初始化 .project」创建默认目录、README 编辑规则和摘要。'),
-                   ),
+                   renderProjectKnowledgePanel(),
                 )
                 : null,
       ),
