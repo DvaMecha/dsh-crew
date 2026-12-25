@@ -58,6 +58,8 @@ const PROJECT_TASK_STATUS_LABELS = { todo: '未开始', doing: '开发中', test
 const PROJECT_PLAN_STATUS_LABELS = {
   draft: '草案', active: '进行中', done: '已完成', dropped: '已放弃', superseded: '已被取代',
 };
+const PROJECT_FEATURE_STATUS_ORDER = ['planned', 'building', 'done', 'dropped'];
+const PROJECT_FEATURE_STATUS_LABELS = { planned: '规划中', building: '实现中', done: '已实现', dropped: '已放弃' };
 const PROJECT_ISSUE_TYPES = [
   { id: 'bug', label: 'Bug' },
   { id: 'optimization', label: '优化' },
@@ -92,6 +94,66 @@ function projectTaskStatusLabel(status) {
 }
 function projectPlanStatusLabel(status) {
   return PROJECT_PLAN_STATUS_LABELS[status] || PROJECT_PLAN_STATUS_LABELS.draft;
+}
+function projectFeatureStatusLabel(status) {
+  return PROJECT_FEATURE_STATUS_LABELS[status] || PROJECT_FEATURE_STATUS_LABELS.planned;
+}
+function projectFeatureStatusTone(status) {
+  if (status === 'done') return 'success';
+  if (status === 'building') return 'brand';
+  if (status === 'dropped') return 'warn';
+  return '';
+}
+function projectFeatureModules(feature) {
+  if (!feature || typeof feature !== 'object') return [];
+  return projectSplitList(feature.modules ?? feature.module ?? feature.tags);
+}
+function projectFeatureArchived(feature) {
+  const v = feature && feature.archived;
+  return v === true || String(v).toLowerCase() === 'true';
+}
+function projectFeatureCurrent(feature) {
+  if (!feature || typeof feature !== 'object') return false;
+  if (projectFeatureArchived(feature)) return false;
+  return String(feature.status || 'planned').toLowerCase() !== 'dropped';
+}
+const PROJECT_DECISION_LEVEL_ORDER = ['strict', 'standard', 'advisory'];
+const PROJECT_DECISION_LEVEL_LABELS = { strict: '严格执行', standard: '规范', advisory: '建议' };
+const PROJECT_DECISION_SCOPE_LABELS = { global: '全局', feature: '功能' };
+const PROJECT_DECISION_STATUS_LABELS = { accepted: '生效中', proposed: '提议中', superseded: '已被取代', rejected: '已拒绝' };
+function projectDecisionLevelLabel(level) {
+  return PROJECT_DECISION_LEVEL_LABELS[String(level || 'standard')] || '规范';
+}
+function projectDecisionLevelTone(level) {
+  const v = String(level || 'standard');
+  return v === 'strict' ? 'danger' : v === 'advisory' ? 'warn' : 'brand';
+}
+function projectDecisionScopeLabel(scope) {
+  return PROJECT_DECISION_SCOPE_LABELS[String(scope || 'global')] || '全局';
+}
+function projectDecisionStatusLabel(status) {
+  return PROJECT_DECISION_STATUS_LABELS[String(status || 'accepted')] || '生效中';
+}
+function projectDecisionStatusTone(status) {
+  const v = String(status || 'accepted');
+  if (v === 'accepted') return 'success';
+  if (v === 'rejected') return 'danger';
+  if (v === 'superseded') return 'warn';
+  return 'brand';
+}
+function projectDecisionContent(item) {
+  if (!item || typeof item !== 'object') return '';
+  if (typeof item.content === 'string' && item.content.trim()) return item.content.trim();
+  return String(item.body || '').replace(/^\s*#\s+.*(?:\r?\n)+/, '').trim();
+}
+function projectFeatureSections(feature) {
+  if (!feature || typeof feature !== 'object') return [];
+  if (Array.isArray(feature.sections)) {
+    return feature.sections
+      .filter(s => s && (s.title || s.content))
+      .map(s => ({ title: String(s.title || ''), content: String(s.content || '') }));
+  }
+  return [];
 }
 function projectIssueTypeLabel(type) {
   return PROJECT_ISSUE_TYPE_LABELS[type] || PROJECT_ISSUE_TYPE_LABELS.bug;

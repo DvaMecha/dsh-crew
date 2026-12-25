@@ -6,6 +6,7 @@ import { existsSync } from 'node:fs'
 import { lstat, readdir, realpath, rm } from 'node:fs/promises'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { isLinkOrJunction, pathKey } from './fs-safety.mjs'
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 export const RESETTABLE_DIRS = ['dsh-crew', 'crew-workspaces', 'sessions', 'storages']
@@ -14,15 +15,13 @@ function inside(parent, child) {
   const rel = relative(parent, child)
   return Boolean(rel) && !rel.startsWith('..') && !isAbsolute(rel)
 }
-function pathKey(p) { let s = resolve(p); if (process.platform === 'win32') s = s.toLowerCase(); return s }
-
 async function assertSafeDevHome(home, repoRoot = REPO_ROOT) {
   if (!home) throw new Error('home_required: 需要 --home <repo>/.dev/<隔离 home>')
   const repoAbs = resolve(repoRoot)
   const devRoot = join(repoAbs, '.dev')
   let devStat
   try { devStat = await lstat(devRoot) } catch { throw new Error('dev_root_missing: 找不到仓库 .dev 目录，拒绝重置') }
-  if (devStat.isSymbolicLink() || !devStat.isDirectory()) throw new Error('dev_root_invalid: .dev 是符号链接/目录联接或不是目录，拒绝重置')
+  if (devStat.isSymbolicLink() || !devStat.isDirectory() || await isLinkOrJunction(devRoot)) throw new Error('dev_root_invalid: .dev 是符号链接/目录联接或不是目录，拒绝重置')
   const realDev = await realpath(devRoot)
   if (pathKey(realDev) !== pathKey(devRoot)) throw new Error('dev_root_invalid: .dev 的物理路径与仓库内 .dev 不一致，拒绝重置')
   const homeAbs = resolve(home)
@@ -30,9 +29,10 @@ async function assertSafeDevHome(home, repoRoot = REPO_ROOT) {
   if (!inside(devRoot, homeAbs)) throw new Error('home_outside_dev: 仅允许重置仓库 .dev/ 下的隔离开发 home（拒绝日常 DSH_HOME）')
   if (existsSync(homeAbs)) {
     const st = await lstat(homeAbs)
-    if (st.isSymbolicLink() || !st.isDirectory()) throw new Error('home_invalid: 隔离 home 是符号链接/目录联接或不是目录')
+    if (st.isSymbolicLink() || !st.isDirectory() || await isLinkOrJunction(homeAbs)) throw new Error('home_invalid: 隔离 home 是符号链接/目录联接或不是目录')
     const realHome = await realpath(homeAbs)
     if (!inside(realDev, realHome)) throw new Error('home_escape: 隔离 home 的真实路径逃出了仓库 .dev/')
+    return { homeAbs, realDev, realHome }
   } else {
     // nearest existing ancestor must still be physically inside .dev
     let parent = dirname(homeAbs)
@@ -44,12 +44,12 @@ async function assertSafeDevHome(home, repoRoot = REPO_ROOT) {
     const realParent = await realpath(parent)
     const candidate = join(realParent, relative(parent, homeAbs))
     if (!inside(realDev, candidate)) throw new Error('home_escape: 隔离 home 的真实路径逃出了仓库 .dev/')
+    return { homeAbs, realDev, realHome: candidate }
   }
-  return { homeAbs, realDev }
 }
 
 export async function resetDevData({ home, dryRun = false, repoRoot = REPO_ROOT } = {}) {
-  const { homeAbs } = await assertSafeDevHome(home, repoRoot)
+  const { homeAbs, realHome } = await assertSafeDevHome(home, repoRoot)
   const removed = []
   const skipped = []
   if (existsSync(homeAbs)) {
@@ -57,7 +57,19 @@ export async function resetDevData({ home, dryRun = false, repoRoot = REPO_ROOT 
       const target = join(homeAbs, name)
       let st
       try { st = await lstat(target) } catch (err) { if (err && err.code === 'ENOENT') continue; throw err }
-      if (st.isSymbolicLink() || (!st.isDirectory() && !st.isFile())) {
+      const linkLike = st.isSymbolicLink() || await isLinkOrJunction(target)
+      let physicalElsewhere = false
+      if (!linkLike && st.isDirectory()) {
+        try {
+          const realTarget = await realpath(target)
+          physicalElsewhere = pathKey(realTarget) !== pathKey(join(realHome, name))
+        } catch (err) {
+          if (!err || err.code !== 'ENOENT') throw err
+          // A directory entry that disappeared during inspection is special/skip.
+          physicalElsewhere = true
+        }
+      }
+      if (linkLike || physicalElsewhere || (!st.isDirectory() && !st.isFile())) {
         skipped.push({ path: target, reason: 'symlink_or_special' })
         continue
       }

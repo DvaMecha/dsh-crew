@@ -13,6 +13,7 @@ import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { isLinkOrJunction, pathKey } from './fs-safety.mjs'
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 export const BACKUP_KIND = 'dsh-crew-backup'
@@ -61,25 +62,33 @@ async function readPackageVersion() {
 async function assertRealDir(path, code, message) {
   let st
   try { st = await lstat(path) } catch (err) { if (err && err.code === 'ENOENT') throw new Error(`${code}: ${message}（${path}）`) ; throw err }
-  if (st.isSymbolicLink() || !st.isDirectory()) throw new Error(`${code}: ${message}（${path}）`)
+  if (st.isSymbolicLink() || !st.isDirectory() || await isLinkOrJunction(path)) throw new Error(`${code}: ${message}（${path}）`)
   return realpath(path)
 }
 
 async function walkRegularFiles(root) {
   const files = []
-  const walk = async (dir) => {
+  const rootReal = await realpath(root)
+  const walk = async (dir, dirReal) => {
     const entries = await readdir(dir, { withFileTypes: true })
     entries.sort((a, b) => a.name.localeCompare(b.name))
     for (const ent of entries) {
       const abs = join(dir, ent.name)
+      // Junction/symlink detection: lstat flag + readlink probe + realpath
+      // comparison for directories (catches reparse points on runtimes where
+      // lstat does not flag junctions as symbolic links).
+      if (await isLinkOrJunction(abs)) throw new Error(`backup_source_symlink: 不备份符号链接/目录联接（${abs}）`)
       const st = await lstat(abs)
       if (st.isSymbolicLink()) throw new Error(`backup_source_symlink: 不备份符号链接/目录联接（${abs}）`)
-      if (st.isDirectory()) await walk(abs)
-      else if (st.isFile()) files.push(abs)
+      if (st.isDirectory()) {
+        const realAbs = await realpath(abs)
+        if (pathKey(realAbs) !== pathKey(join(dirReal, ent.name))) throw new Error(`backup_source_symlink: 不备份符号链接/目录联接（${abs}）`)
+        await walk(abs, realAbs)
+      } else if (st.isFile()) files.push(abs)
       else throw new Error(`backup_source_special_file: 不备份特殊文件（${abs}）`)
     }
   }
-  await walk(root)
+  await walk(root, rootReal)
   return files
 }
 
@@ -186,7 +195,7 @@ export async function verifyBackup(backupDir) {
     if (relCheck !== entry.path) throw new Error(`backup_manifest_invalid: 路径越界 ${entry.path}`)
     let st
     try { st = await lstat(abs) } catch (err) { throw new Error(`backup_file_missing: 备份缺少文件 ${entry.path}`) }
-    if (st.isSymbolicLink() || !st.isFile()) throw new Error(`backup_file_invalid: 备份条目不是普通文件 ${entry.path}`)
+    if (st.isSymbolicLink() || !st.isFile() || await isLinkOrJunction(abs)) throw new Error(`backup_file_invalid: 备份条目不是普通文件 ${entry.path}`)
     if (st.size !== entry.size) throw new Error(`backup_file_corrupt: 备份文件大小不匹配 ${entry.path}`)
     const actual = sha256(await readFile(abs))
     if (actual !== entry.sha256) throw new Error(`backup_file_corrupt: 备份文件校验和不匹配 ${entry.path}`)
@@ -231,7 +240,9 @@ export async function restoreBackup(backupDir, { home, yes = false } = {}) {
   let targetExists = false
   try {
     const st = await lstat(target)
-    if (st.isSymbolicLink() || !st.isDirectory()) throw new Error('restore_target_invalid: 现有 dsh-crew 数据目录不是真实目录，拒绝覆盖')
+    if (st.isSymbolicLink() || !st.isDirectory() || await isLinkOrJunction(target)) throw new Error('restore_target_invalid: 现有 dsh-crew 数据目录不是真实目录，拒绝覆盖')
+    const realTarget = await realpath(target)
+    if (pathKey(realTarget) !== pathKey(join(homeReal, 'dsh-crew'))) throw new Error('restore_target_invalid: 现有 dsh-crew 数据目录实际指向其他位置，拒绝覆盖')
     targetExists = true
   } catch (err) {
     if (!(err && err.code === 'ENOENT')) throw err

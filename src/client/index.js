@@ -63,6 +63,7 @@ function App({ mode = 'demo', initialState = null, initialRev = 0, capabilities 
     }
     if (res.state) setState(res.state);
     if (Array.isArray(res.pendingRequests)) setPendingRequests(res.pendingRequests);
+    try { window.dispatchEvent(new CustomEvent('crew-state-changed')); } catch (e) { /* ignore */ }
     return true;
   }, []);
 
@@ -190,13 +191,25 @@ function App({ mode = 'demo', initialState = null, initialRev = 0, capabilities 
     }
   };
   useEffect(() => {
+    // Sidebar requests are one-shot handoffs. Once the panel is live and
+    // handles any delivered event, every older pending marker is obsolete;
+    // clearing the whole module marker set prevents a stale request from a
+    // different event type replaying on the next mount.
+    const clearPendingSidebarRequests = () => {
+      crewPendingRoomOpen = null;
+      crewPendingProjectOpen = null;
+      crewPendingNewRoom = null;
+    };
     const onOpenRoom = event => {
       const id = event && event.detail && event.detail.roomId;
-      if (id && sidebarRoomOpenerRef.current) sidebarRoomOpenerRef.current(id);
+      if (!id) return;
+      clearPendingSidebarRequests();
+      if (sidebarRoomOpenerRef.current) sidebarRoomOpenerRef.current(id);
     };
     const onOpenProject = event => {
       const path = String(event && event.detail && event.detail.workspacePath || '');
       if (!path) return;
+      clearPendingSidebarRequests();
       setProjectFocus({ path, seq: Date.now() });
       if (isHost) {
         hostCommand('view.set', { view: 'projects' }).then(res => { applyHostResult(res); }).catch(() => { setState(prev => ({ ...prev, activeView: 'projects' })); });
@@ -207,6 +220,7 @@ function App({ mode = 'demo', initialState = null, initialRev = 0, capabilities 
     const onNewRoom = event => {
       const path = String(event && event.detail && event.detail.workspacePath || '');
       if (!path) return;
+      clearPendingSidebarRequests();
       setComposeRequest({ path, seq: Date.now() });
       if (isHost) {
         hostCommand('view.set', { view: 'rooms' }).then(res => { applyHostResult(res); }).catch(() => { setState(prev => ({ ...prev, activeView: 'rooms' })); });
@@ -217,21 +231,15 @@ function App({ mode = 'demo', initialState = null, initialRev = 0, capabilities 
     window.addEventListener('crew-open-room', onOpenRoom);
     window.addEventListener('crew-open-project', onOpenProject);
     window.addEventListener('crew-new-room', onNewRoom);
-    if (crewPendingRoomOpen) {
-      const id = crewPendingRoomOpen;
-      crewPendingRoomOpen = null;
-      onOpenRoom({ detail: { roomId: id } });
-    }
-    if (crewPendingProjectOpen) {
-      const path = crewPendingProjectOpen;
-      crewPendingProjectOpen = null;
-      onOpenProject({ detail: { workspacePath: path } });
-    }
-    if (crewPendingNewRoom) {
-      const path = crewPendingNewRoom;
-      crewPendingNewRoom = null;
-      onNewRoom({ detail: { workspacePath: path } });
-    }
+    // Consume the pre-mount pending markers once, capturing all of them before
+    // the first handler clears the shared handoff set.
+    const pendingRoom = crewPendingRoomOpen;
+    const pendingProject = crewPendingProjectOpen;
+    const pendingNewRoom = crewPendingNewRoom;
+    clearPendingSidebarRequests();
+    if (pendingRoom) onOpenRoom({ detail: { roomId: pendingRoom } });
+    if (pendingProject) onOpenProject({ detail: { workspacePath: pendingProject } });
+    if (pendingNewRoom) onNewRoom({ detail: { workspacePath: pendingNewRoom } });
     return () => {
       window.removeEventListener('crew-open-room', onOpenRoom);
       window.removeEventListener('crew-open-project', onOpenProject);
@@ -994,6 +1002,7 @@ function App({ mode = 'demo', initialState = null, initialRev = 0, capabilities 
           onCancelRoom: cancelRoom, canCancel: realAgents, onOpenTrace: openTrace,
           executionMode: isHost ? executionMode : 'demo', scriptedReplies: isHost ? scriptedReplies : true,
     pendingRequests, onAnswerHitl: answerHitl, composeRequest,
+    onComposeConsumed: () => setComposeRequest(null),
         })
         : view === 'employees'
   ? h(EmployeesView, {
@@ -1292,6 +1301,9 @@ module.exports = {
     ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: 'crew' }, CrewPanel));
     ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({ name: 'sidebar.panellist', id: 'crew', order: 15, label: 'AI团队' }, CrewSidebarIcon));
     ctx.slots.inject('conversation.hero.options', () => ctx.slots.register({ name: 'conversation.hero.options', id: 'dsh-crew.employee-picker', order: 20 }, props => h(CrewEmployeePicker, { ...props, ctx })));
+    ctx.slots.inject('conversation.view', () => ctx.slots.register({
+      name: 'conversation.view', id: 'dsh-crew.project', order: 50, label: () => '项目',
+    }, props => h(CrewConversationProjectView, props)));
     try {
       setCrewUiContext(ctx);
       const disposeSidebar = initCrewSidebar(ctx);

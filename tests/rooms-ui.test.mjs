@@ -30,7 +30,7 @@ function loadClient() {
   vm.createContext(sandbox)
   const code = readFileSync(bundlePath, 'utf8').replace(
     /\nreturn module\.exports;\}\}\);?\s*$/,
-    '\nreturn { applyLiveCatalog, ChatRoom, RoomsView, RoomSettingsPanel, permissionPresetLabel, permissionRiskCopy, mentionTokenAt, buildMentionCandidates };}});',
+    '\nreturn { applyLiveCatalog, ChatRoom, RoomsView, RoomSettingsPanel, permissionPresetLabel, permissionRiskCopy, mentionTokenAt, buildMentionCandidates, App, crewSidebarBusyRoomIds, __crewHandoff: { get() { return { room: crewPendingRoomOpen, project: crewPendingProjectOpen, newRoom: crewPendingNewRoom }; }, set(room, project, newRoom) { crewPendingRoomOpen = room; crewPendingProjectOpen = project; crewPendingNewRoom = newRoom; } } };}});',
   )
   vm.runInContext(code, sandbox, { filename: 'client.rooms.test.bundle.js' })
   assert.ok(definition, 'bundle did not register')
@@ -164,4 +164,97 @@ test('room permission settings use native Chinese labels and full-access risk co
   assert.equal(select().props.value, 'danger-full-access')
   await renderer.click(renderer.button('保存设置'))
   assert.equal(saved.at(-1).patch.permissionPreset, 'danger-full-access')
+})
+
+test('new-room composeRequest is one-shot and does not replay when RoomsView remounts', async () => {
+  const { renderer, client } = loadClient()
+  seedCatalog(client)
+  const R = renderer.React
+  const state = { rooms: [room], employees: [employee], messages: [], tasks: [], activeRoomId: 'room-1' }
+  let latest = { path: 'C:/demo', seq: 1 }
+  let consumed = 0
+  function Harness() {
+    const [req, setReq] = R.useState(latest)
+    latest = req
+    return R.createElement(client.RoomsView, {
+      state,
+      projects: [{ id: 'p', projectId: 'p', name: '演示项目', path: 'C:/demo', workspacePath: 'C:/demo' }],
+      notify() {}, onSelectRoom() {}, onCreateRoom() {}, onSendMessage: async () => true,
+      onSaveTask: async () => true, onDeleteTask() {}, onSaveRoom: async () => true,
+      onCancelRoom() {}, canCancel: false, composeRequest: req,
+      onComposeConsumed: () => { consumed += 1; setReq(null) },
+    })
+  }
+  const hasNewRoomDialog = () => renderer.allHosts(n => n.props && String(n.props.className || '').includes('crew-modal-title') && /新建群聊/.test(renderer.textOf(n))).length > 0
+  renderer.mount(R.createElement(Harness))
+  await new Promise(r => setTimeout(r, 0))
+  assert.equal(hasNewRoomDialog(), true, 'new-room request opens the dialog once')
+  assert.equal(consumed, 1, 'request is consumed immediately after opening')
+  // Simulate leaving the Crew rooms view (e.g. viewing a project) and coming
+  // back via a sidebar room click: the old compose request must not pop again.
+  renderer.mount(R.createElement(Harness))
+  await new Promise(r => setTimeout(r, 0))
+  assert.equal(hasNewRoomDialog(), false, 'remounting RoomsView does not replay a stale new-room request')
+})
+
+test('sidebar handoff markers are cleared on delivery and compose requests are consumed once', () => {
+  const index = readFileSync(join(rootDir, 'src', 'client', 'index.js'), 'utf8')
+  assert.match(index, /const clearPendingSidebarRequests = \(\) => \{[\s\S]*crewPendingRoomOpen = null;[\s\S]*crewPendingProjectOpen = null;[\s\S]*crewPendingNewRoom = null;[\s\S]*\}/)
+  for (const [pending, marker] of [['pendingRoom', 'crewPendingRoomOpen'], ['pendingProject', 'crewPendingProjectOpen'], ['pendingNewRoom', 'crewPendingNewRoom']]) {
+    assert.match(index, new RegExp(`const ${pending} = ${marker};`), `${marker} must be captured before the shared marker set is cleared for mount-time consumption`)
+  }
+  assert.equal((index.match(/clearPendingSidebarRequests\(\);/g) || []).length >= 4, true, 'all three live handlers and mount consumption clear the shared marker set')
+  assert.match(index, /onComposeConsumed: \(\) => setComposeRequest\(null\)/, 'RoomsView receives the one-shot consumer')
+  const rooms = readFileSync(join(rootDir, 'src', 'client', 'rooms.js'), 'utf8')
+  assert.match(rooms, /if \(typeof onComposeConsumed === 'function'\) onComposeConsumed\(\)/)
+})
+
+test('sidebar group-chat rows show a circular loading indicator while any member turn is active', () => {
+  const { client } = loadClient()
+  const ids = client.crewSidebarBusyRoomIds([
+    { roomId: 'room-1', employeeId: 'emp-1', status: 'running' },
+    { roomId: 'room-2', employeeId: 'emp-2', status: 'queued' },
+    { roomId: 'room-1', employeeId: 'emp-3', status: 'running' },
+    { employeeId: 'emp-4' },
+  ])
+  assert.deepEqual([...ids].sort(), ['room-1', 'room-2'], 'only rooms with active turns are marked busy')
+  assert.equal(client.crewSidebarBusyRoomIds([]).size, 0)
+  assert.equal(client.crewSidebarBusyRoomIds(null).size, 0)
+
+  const sidebar = readFileSync(join(rootDir, 'src', 'client', 'sidebar.js'), 'utf8')
+  const index = readFileSync(join(rootDir, 'src', 'client', 'index.js'), 'utf8')
+  assert.match(sidebar, /\.crew-ws-room-loading \{[^}]*border-radius: 50%[^}]*animation: crew-ws-spin/)
+  assert.match(sidebar, /@keyframes crew-ws-spin/)
+  assert.match(sidebar, /loading\.className = 'crew-ws-room-loading'/)
+  assert.match(sidebar, /data-crew-room-loading/)
+  assert.match(sidebar, /aria-label', '成员正在思考和执行'/)
+  assert.match(sidebar, /activeTurns: Array\.isArray\(stateResult\.data && stateResult\.data\.activeTurns\)/)
+  assert.match(sidebar, /window\.addEventListener\('crew-state-changed', onCrewStateChanged\)/)
+  assert.match(sidebar, /busy: \[\.\.\.busyRoomIds\]\.sort\(\)/)
+  assert.match(index, /window\.dispatchEvent\(new CustomEvent\('crew-state-changed'\)\)/, 'host state updates refresh the sidebar loading indicator')
+})
+
+test('a live sidebar event invalidates older pending room/project/new-room markers so a remount cannot replay them', async () => {
+  const { renderer, client } = loadClient()
+  const R = renderer.React
+  assert.ok(client.App && client.__crewHandoff, 'App and handoff state are exposed to this regression test')
+  try {
+    renderer.mount(R.createElement(client.App, { mode: 'demo' }))
+    await new Promise(resolve => setTimeout(resolve, 0))
+    // Old unhandled markers of all three request types are pending...
+    client.__crewHandoff.set('room-old', 'C:/old-project', 'C:/old-new-room')
+    // ...then a new live room-open event is handled by the mounted panel.
+    renderer.fakeWindow.dispatchEvent({ type: 'crew-open-room', detail: { roomId: 'room-new' } })
+    await new Promise(resolve => setTimeout(resolve, 0))
+    // Cross-realm vm objects have a different Object prototype; compare as JSON.
+    assert.equal(JSON.stringify(client.__crewHandoff.get()), JSON.stringify({ room: null, project: null, newRoom: null }), 'handling any live event clears every older marker')
+    // Remounting must not open the old new-room dialog or replay the old project/room.
+    renderer.mount(R.createElement(client.App, { mode: 'demo' }))
+    await new Promise(resolve => setTimeout(resolve, 0))
+    const text = renderer.textOf(renderer.root())
+    assert.doesNotMatch(text, /按任务临时拉起一个小组成员/, 'remount does not replay stale new-room dialog')
+    assert.equal(JSON.stringify(client.__crewHandoff.get()), JSON.stringify({ room: null, project: null, newRoom: null }))
+  } finally {
+    renderer.mount(R.createElement('div'))
+  }
 })

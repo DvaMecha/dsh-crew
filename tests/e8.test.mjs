@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { Readable } from 'node:stream'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -151,6 +151,79 @@ test('E8 reset-dev-data: only inside .dev; preserves profiles/credentials/backup
     await assert.rejects(() => resetDevData({ home: join(externalDev, 'home'), repoRoot: repo2 }), /dev_root_invalid/)
     assert.equal(readFileSync(join(externalDev, 'home', 'dsh-crew', 'state.json'), 'utf8'), 'KEEP')
   }
+})
+
+test('E8 junction safety: real Windows junctions are detected by lstat/readlink/realpath; reset skips them, backup refuses them, and external sentinels survive', async (t) => {
+  const work = temp('junction-safety')
+  const outside = join(work, 'outside-sentinel'); mkdirSync(outside, { recursive: true })
+  writeFileSync(join(outside, 'keep.txt'), 'JUNCTION-SENTINEL', 'utf8')
+  const createJunction = (target, link) => {
+    try {
+      symlinkSync(target, link, 'junction')
+    } catch (err) {
+      if (process.platform === 'win32') assert.fail(`真实 Windows junction 创建失败：${err && err.message || err}`)
+      t.skip(`当前平台不支持 junction 创建：${err && err.code || err}`)
+      return false
+    }
+    // The fixture must really be a reparse point; this prevents a green test
+    // that silently created a normal directory instead of a junction.
+    const st = lstatSync(link)
+    let linkTarget = ''
+    try { linkTarget = readlinkSync(link) } catch { /* some platforms only expose lstat */ }
+    assert.ok(st.isSymbolicLink() || Boolean(linkTarget), 'fixture must be a real junction/reparse point')
+    return true
+  }
+
+  // Reset must SKIP a junction entry inside the isolated home (no traversal,
+  // no deletion); a normal sibling directory is still removed (positive control).
+  const repo = join(work, 'repo'); const dev = join(repo, '.dev'); mkdirSync(dev, { recursive: true })
+  const homeJ = join(dev, 'junction-home'); mkdirSync(homeJ, { recursive: true })
+  if (!createJunction(outside, join(homeJ, 'crew-workspaces'))) return
+  mkdirSync(join(homeJ, 'storages'), { recursive: true })
+  writeFileSync(join(homeJ, 'storages', 'local.txt'), 'LOCAL', 'utf8')
+  const outJ = await resetDevData({ home: homeJ, repoRoot: repo })
+  assert.equal(outJ.skipped.length, 1, 'the junction entry is skipped')
+  assert.equal(outJ.skipped[0].path, join(homeJ, 'crew-workspaces'))
+  assert.equal(outJ.skipped[0].reason, 'symlink_or_special')
+  assert.deepEqual(outJ.removed, [join(homeJ, 'storages')], 'only the real sibling directory is removed')
+  assert.equal(readFileSync(join(outside, 'keep.txt'), 'utf8'), 'JUNCTION-SENTINEL', 'external sentinel survives reset')
+  assert.equal(existsSync(join(outside, 'keep.txt')), true)
+  assert.equal(existsSync(join(homeJ, 'storages')), false, 'normal directory was actually removed (negative/positive control)')
+  // Dry-run also reports the junction as skipped without removing anything.
+  const dryJ = await resetDevData({ home: homeJ, repoRoot: repo, dryRun: true })
+  assert.equal(dryJ.skipped.length, 1)
+  assert.equal(existsSync(join(homeJ, 'crew-workspaces')), true)
+  assert.equal(existsSync(join(outside, 'keep.txt')), true)
+
+  // .dev being a junction is refused before any deletion even when the target
+  // is a real directory with a valid-looking home.
+  const repoJ = join(work, 'repo-dotdev-junction'); mkdirSync(repoJ, { recursive: true })
+  const externalDev = join(work, 'external-dev'); mkdirSync(join(externalDev, 'home', 'dsh-crew'), { recursive: true })
+  writeFileSync(join(externalDev, 'home', 'dsh-crew', 'state.json'), 'OUTSIDE-STATE', 'utf8')
+  if (!createJunction(externalDev, join(repoJ, '.dev'))) return
+  await assert.rejects(() => resetDevData({ home: join(externalDev, 'home'), repoRoot: repoJ }), /dev_root_invalid/)
+  assert.equal(readFileSync(join(externalDev, 'home', 'dsh-crew', 'state.json'), 'utf8'), 'OUTSIDE-STATE')
+
+  // Backup must REFUSE a source tree containing a junction, clean up its own
+  // staging directory, and leave both the external sentinel and unrelated
+  // backup directories untouched.
+  const homeB = join(work, 'backup-home'); mkdirSync(join(homeB, 'dsh-crew', 'nested'), { recursive: true })
+  writeFileSync(join(homeB, 'dsh-crew', 'state.json'), '{"ok":true}', 'utf8')
+  writeFileSync(join(homeB, 'dsh-crew', 'nested', 'real.txt'), 'REAL', 'utf8')
+  mkdirSync(join(homeB, 'dsh-crew-backups'), { recursive: true })
+  const unrelated = join(homeB, 'dsh-crew-backups', 'keep-unrelated'); mkdirSync(unrelated, { recursive: true })
+  if (!createJunction(outside, join(homeB, 'dsh-crew', 'unsafe-junction'))) return
+  await assert.rejects(() => backupData({ home: homeB, label: 'junction-refuse' }), /backup_source_symlink/)
+  assert.equal(readFileSync(join(outside, 'keep.txt'), 'utf8'), 'JUNCTION-SENTINEL', 'external sentinel survives backup refusal')
+  assert.equal(existsSync(unrelated), true, 'unrelated backup directory is untouched')
+  assert.deepEqual(readdirSync(join(homeB, 'dsh-crew-backups')), ['keep-unrelated'], 'failed backup leaves no staging directory')
+
+  // Remove the junction: the same source now backs up and verifies successfully
+  // (positive control); the real nested file is included.
+  rmSync(join(homeB, 'dsh-crew', 'unsafe-junction'), { recursive: false })
+  const good = await backupData({ home: homeB, label: 'positive-control' })
+  assert.equal(good.manifest.files.some(f => f.path === 'nested/real.txt'), true)
+  assert.equal((await verifyBackup(good.backupDir)).ok, true)
 })
 
 test('E8 project.register: adopt a real directory before any room; Host binds/initializes it; old state gets projects[]', async () => {
@@ -323,4 +396,33 @@ test('project.remove unregisters an unused workspace without touching disk; room
   assert.ok(snap.state.projects.some(p => p.id === added2.json.project.id), 'bound registration stays')
   assert.ok(snap.state.rooms.some(r => r.name === '绑定待删除项目的群' && r.workspacePath.toLowerCase() === added2.json.project.workspacePath.toLowerCase()), 'bound room stays')
   assert.equal(readFileSync(join(dir, '.project', 'README.md'), 'utf8'), readmeBefore)
+})
+
+test('project.saveFeature command writes feature blocks and returns fresh overview through the Host coordinator', async () => {
+  const work = temp('feature-api')
+  const dir = join(work, 'project'); mkdirSync(dir)
+  const pk = new ProjectKnowledge()
+  await pk.ensureInit(dir, { name: '功能接口测试' })
+  const home = join(work, 'home'); mkdirSync(home)
+  const store = new CrewStore({ file: join(home, 'state.json'), createSeed: createSeedState })
+  const coordinator = createProjectCoordinator(store, pk)
+  const handler = createApiHandler(store, { logger: { warn() {} }, projects: coordinator })
+  const registered = await callHandler(handler, { body: { command: 'project.register', payload: { path: dir, name: '功能接口测试' } } })
+  assert.equal(registered.status, 200, JSON.stringify(registered.json))
+  const saved = await callHandler(handler, { body: { command: 'project.saveFeature', payload: {
+    path: dir, title: '功能接口写入', version: '1.0', modules: ['项目', '接口'], summary: '经 Host API 写入',
+    files: ['src/host/project.js'], related: ['P-001'], description: '功能描述', implementation: '实现方法',
+    relatedContent: '关联内容', notes: '处理说明',
+  } } })
+  assert.equal(saved.status, 200, JSON.stringify(saved.json))
+  assert.equal(saved.json.ok, true)
+  assert.equal(saved.json.result.id, 'F-001')
+  const feature = saved.json.project.items.features.find(f => f.id === 'F-001')
+  assert.ok(feature, 'fresh overview returned with the new feature')
+  assert.equal(feature.version, '1.0')
+  assert.deepEqual(feature.modules, ['项目', '接口'])
+  assert.ok(saved.json.project.files.some(f => f.path === feature.file))
+  const listed = await callHandler(handler, { method: 'GET', url: '/dsh-crew/api/projects', body: null })
+  assert.equal(listed.status, 200)
+  assert.ok(listed.json.projects.some(p => p.workspacePath.toLowerCase() === dir.toLowerCase()))
 })

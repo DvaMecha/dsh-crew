@@ -12,7 +12,7 @@ const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
 const libDir = process.env.CREW_LIB_DIR ? resolve(process.env.CREW_LIB_DIR) : join(root, 'lib')
 const client = readFileSync(join(libDir, 'client.js'), 'utf8')
 
-const CLIENT_FILES = ['avatars.generated.js', 'styles.js', 'api.js', 'core.js', 'sidebar.js', 'rooms.js', 'skills.js', 'persona-assist.js', 'employee-templates.js', 'project-tree.js', 'people.js', 'projects.js', 'projects-host.js', 'usage.js', 'index.js']
+const CLIENT_FILES = ['avatars.generated.js', 'styles.js', 'api.js', 'core.js', 'sidebar.js', 'rooms.js', 'skills.js', 'persona-assist.js', 'employee-templates.js', 'project-tree.js', 'people.js', 'projects.js', 'projects-host.js', 'usage.js', 'conversation-project.js', 'index.js']
 const HOST_FILES = ['index.js', 'domain.js', 'store.js', 'seed.js', 'catalog.js', 'project-format.js', 'project.js', 'workspaces.js', 'demo-workspaces.js', 'skills.js', 'memory.js', 'handoff.js', 'context.js', 'hitl.js', 'employee-format.js', 'crew-agents.js', 'persona-ai.js', 'employee-session.js']
 
 test('manifest describes an installable DSH web bundle', () => {
@@ -26,6 +26,7 @@ test('manifest describes an installable DSH web bundle', () => {
   assert.equal(pkg.dsh.bundle.patch, './cordis.patch.yml')
   assert.equal(pkg.dsh.client.platform, 'web')
   assert.ok(pkg.dsh.client.inject.includes('@deepseek-ai/dsh-client-ui-renderer'))
+  assert.ok(pkg.dsh.client.inject.includes('@deepseek-ai/dsh-client-ui-conversation'))
   assert.ok(pkg.files.includes('lib'))
   assert.ok(pkg.files.includes('cordis.patch.yml'))
   assert.equal(pkg.scripts.build, 'node scripts/build.mjs')
@@ -104,6 +105,19 @@ test('client registers exactly one sidebar entry and matching main panel', () =>
   assert.match(client, /function CrewSidebarIcon[\s\S]{0,160}AITeamIcon/, 'sidebar entry uses the new brand icon')
   assert.match(client, /module\.exports = \{\s*inject: \['slots', 'layout', 'uiWorkspace', 'accountUi', 'remote', 'remote\.agentPresets'\]/, 'the employee picker declares the native remote preset service it uses')
   assert.match(client, /ctx\.slots\.inject\('conversation\.hero\.options'/, 'the employee avatar picker is additive in the native New Session options row')
+})
+
+test('client registers an additive native conversation.view called 项目 for project documents', () => {
+  assert.equal((client.match(/ctx\.slots\.inject\('conversation\.view'/g) || []).length, 1)
+  assert.match(client, /name: 'conversation\.view', id: 'dsh-crew\.project', order: 50, label: \(\) => '项目'/)
+  assert.match(client, /function CrewConversationProjectView\(/)
+  assert.match(client, /CrewConversationProjectView, props/)
+  const source = readFileSync(join(root, 'src', 'client', 'conversation-project.js'), 'utf8')
+  assert.match(source, /hostGetProject\(cwd\)/)
+  assert.match(source, /hostReadProjectFile\(cwd, path\)/)
+  assert.match(source, /readDoc\('README\.md'\)/)
+  assert.match(source, /project\.init/)
+  assert.match(source, /初始化 \.project/)
 })
 
 test('client has Host API adapter and localStorage demo fallback (safe against an older Host process)', () => {

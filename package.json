@@ -1,6 +1,6 @@
 {
   "name": "@dvapy/dsh-crew",
-  "version": "1.1.5",
+  "version": "1.1.6",
   "description": "AI团队 — 一人公司数字员工工作台：员工库、临时群聊小组与项目知识。",
   "type": "module",
   "main": "lib/index.js",
@@ -57,7 +57,8 @@
       "inject": [
         "@deepseek-ai/dsh-client-ui-renderer",
         "@deepseek-ai/dsh-client-ui-layout",
-        "@deepseek-ai/dsh-client-ui-sidebar"
+        "@deepseek-ai/dsh-client-ui-sidebar",
+        "@deepseek-ai/dsh-client-ui-conversation"
       ]
     }
   },

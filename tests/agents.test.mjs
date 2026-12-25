@@ -287,7 +287,7 @@ test('per-employee persona, skill scope and crew tools are composed into the age
   assert.equal(rec.options.model, 'deepseek-flash')
   assert.deepEqual(rec.restricted, [], 'DSH native skill tool is available to crew agents')
   const names = rec.registered.map(t => t.name)
-  for (const tool of ['crew_skill_search', 'crew_skill_load', 'crew_memory_read', 'crew_memory_write', 'crew_list_project', 'crew_read_project', 'crew_create_issue', 'crew_update_issue', 'crew_record_issue_fix', 'crew_resolve_issue_test', 'crew_create_plan', 'crew_update_plan', 'crew_delete_project_item', 'crew_append_decision', 'crew_update_project_status', 'crew_upsert_project_task', 'crew_task_create', 'crew_task_update', 'crew_task_list', 'crew_init_project']) {
+  for (const tool of ['crew_skill_search', 'crew_skill_load', 'crew_memory_read', 'crew_memory_write', 'crew_list_project', 'crew_read_project', 'crew_create_issue', 'crew_update_issue', 'crew_record_issue_fix', 'crew_resolve_issue_test', 'crew_create_plan', 'crew_update_plan', 'crew_save_feature', 'crew_delete_project_item', 'crew_append_decision', 'crew_update_project_status', 'crew_upsert_project_task', 'crew_task_create', 'crew_task_update', 'crew_task_list', 'crew_init_project']) {
     assert.ok(names.includes(tool), `missing crew tool ${tool}`)
   }
   const identity = rec.sections.find(s => s.name === 'dsh-crew:identity')
@@ -694,6 +694,129 @@ test('structured project Crew tools require approval and maintain issue rounds, 
   assert.equal(ov.items.tasks.length, 0)
   assert.deepEqual(ov.items.plans.find(p => p.id === 'P-001').tasks, [], 'deleting a task clears plan links')
   assert.deepEqual(ov.items.issues.find(i => i.id === 'I-001').tasks, [], 'deleting a task clears issue links')
+})
+
+test('crew_save_feature writes and updates feature blocks, auto-archives superseded versions and requires approval', async () => {
+  const h = makeHarness()
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-crew-feature-tool-'))
+  await h.pk.ensureInit(dir, { name: '功能工具验证' })
+  await h.store.command('room.update', { roomId: 'room-general', patch: { workspacePath: dir, projectId: 'proj-feature' } })
+  const orch = h.makeOrchestrator()
+  orch.enqueueTurn({ roomId: 'room-general', employeeId: 'emp-eula', userText: '准备功能工具' })
+  await waitIdle(orch)
+  const rec = h.fake.lastAgentCtx
+  const agent = rec.agent
+  const exec = { agent, callId: 'call-feature-tool' }
+  const tools = new Map(rec.registered.map(t => [t.name, t]))
+  const tool = tools.get('crew_save_feature')
+  assert.ok(tool, 'crew_save_feature is registered')
+  h.fake.approvalOutcome = 'rejected'
+  await assert.rejects(() => tool.execute({ title: '不应写入的功能' }, exec), /权限请求未通过/)
+  assert.equal((await h.pk.overview(dir)).items.features.length, 0, 'rejected approval writes nothing')
+  h.fake.approvalOutcome = 'allowed-once'
+  h.fake.approvalRequests.length = 0
+  const created = await tool.execute({
+    title: '项目工作区列表可收起', version: '1', modules: ['项目'], summary: 'v1 摘要',
+    files: ['src/client/projects-host.js'], related: ['P-001'], description: 'v1 功能描述',
+    implementation: 'v1 实现方法', notes: 'v1 处理说明',
+  }, exec)
+  assert.match(created, /已创建功能块 F-001 v1（done）/)
+  assert.match(created, /模块 项目/)
+  const upgraded = await tool.execute({
+    title: '项目工作区列表可收起', version: '2', modules: ['项目', '布局'], summary: 'v2 摘要',
+    description: 'v2 功能描述', supersedes: ['F-001'],
+  }, exec)
+  assert.match(upgraded, /已更新|已创建/) // F-002 is a new version, so this is a create
+  assert.match(upgraded, /取代旧版本 F-001/)
+  assert.match(upgraded, /已归档旧版本 F-001/)
+  const ov = await h.pk.overview(dir)
+  const oldFeature = ov.items.features.find(f => f.id === 'F-001')
+  const newFeature = ov.items.features.find(f => f.id === 'F-002')
+  assert.equal(oldFeature.archived, true)
+  assert.deepEqual(oldFeature.supersededBy, ['F-002'])
+  assert.deepEqual(newFeature.supersedes, ['F-001'])
+  assert.deepEqual(newFeature.modules, ['项目', '布局'])
+  assert.ok(h.fake.approvalRequests.some(r => r.agent === agent && r.toolName === 'crew_save_feature' && /Crew 工具权限/.test(r.reason)))
+  const updated = await tool.execute({ id: 'F-002', title: '项目工作区列表可收起', summary: 'v2 更新摘要' }, exec)
+  assert.match(updated, /已更新功能块 F-002/)
+  const after = await h.pk.overview(dir)
+  assert.equal(after.items.features.find(f => f.id === 'F-002').summary, 'v2 更新摘要')
+  assert.match(after.items.features.find(f => f.id === 'F-002').description, /v2 功能描述/)
+})
+
+test('crew_append_decision adds scoped/leveled rules; decisions are injected into the prompt; AI edits only via explicit approval and never deletes', async () => {
+  const h = makeHarness()
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-crew-decision-tool-'))
+  await h.pk.ensureInit(dir, { name: '决策工具验证' })
+  await h.pk.saveFeature(dir, { title: '导出报表', version: '1', modules: ['报表'], summary: '导出报表', description: '导出 CSV' })
+  await h.pk.appendDecision(dir, { title: '先写测试', body: '修复缺陷必须带回归测试。', level: 'strict', scope: 'global' })
+  await h.store.command('room.update', { roomId: 'room-general', patch: { workspacePath: dir, projectId: 'proj-decisions' } })
+  const orch = h.makeOrchestrator()
+  orch.enqueueTurn({ roomId: 'room-general', employeeId: 'emp-eula', userText: '准备决策工具' })
+  await waitIdle(orch)
+  const rec = h.fake.lastAgentCtx
+  const agent = rec.agent
+  const exec = { agent, callId: 'call-decision-tool' }
+  const tools = new Map(rec.registered.map(t => [t.name, t]))
+  const names = rec.registered.map(t => t.name)
+  assert.ok(names.includes('crew_append_decision'), 'append tool is registered')
+  assert.ok(names.includes('crew_update_decision'), 'authorized update tool is registered')
+  assert.ok(!names.some(n => /delete.*decision/i.test(n)), 'no AI tool deletes decisions')
+
+  // Existing active decisions are injected with level, scope and full rule text.
+  const prompt = promptTextOf(agent)
+  assert.match(prompt, /项目生效决策/)
+  assert.match(prompt, /\[严格执行 · 全局\] D-001 先写测试/)
+  assert.match(prompt, /修复缺陷必须带回归测试/)
+
+  // AI cannot change a decision's status or delete it via generic tools.
+  await assert.rejects(() => tools.get('crew_update_project_status').execute({ kind: 'decisions', id: 'D-001', status: 'rejected' }, exec), /不能用状态工具修改决策/)
+  await assert.rejects(() => tools.get('crew_delete_project_item').execute({ kind: 'decisions', id: 'D-001' }, exec), /只能手动删除/)
+  let ov = await h.pk.overview(dir)
+  assert.equal(ov.items.decisions.find(d => d.id === 'D-001').status, 'accepted', 'rejected AI calls leave the decision intact')
+  assert.equal(ov.items.decisions.find(d => d.id === 'D-001').level, 'strict')
+
+  // AI may add a new rule, with enforcement level and feature scope.
+  h.fake.approvalOutcome = 'allowed-once'
+  h.fake.approvalRequests.length = 0
+  const feature = ov.items.features[0]
+  const output = await tools.get('crew_append_decision').execute({
+    title: '报表导出限制', body: '每分钟最多导出 3 次。', level: 'advisory', scope: 'feature', feature: feature.id,
+  }, exec)
+  assert.match(output, /已新增决策 D-002（advisory · 功能 F-001）/)
+  ov = await h.pk.overview(dir)
+  const added = ov.items.decisions.find(d => d.id === 'D-002')
+  assert.ok(added, 'new decision was created')
+  assert.equal(added.title, '报表导出限制')
+  assert.equal(added.level, 'advisory')
+  assert.equal(added.scope, 'feature')
+  assert.equal(added.feature, 'F-001')
+  assert.equal(added.status, 'accepted')
+  assert.match(added.content, /每分钟最多导出 3 次/)
+  assert.ok(h.fake.approvalRequests.some(r => r.agent === agent && r.toolName === 'crew_append_decision' && /Crew 工具权限/.test(r.reason)))
+
+  await assert.rejects(() => tools.get('crew_append_decision').execute({ title: '未知功能规则', body: 'x', scope: 'feature', feature: 'F-999' }, exec), /找不到关联功能/)
+  await assert.rejects(() => tools.get('crew_append_decision').execute({ title: '无效力度', body: 'x', level: 'boss' }, exec), /决策执行力度无效/)
+
+  // Explicitly authorized updates go through crew_update_decision and still
+  // require user approval; a rejected approval leaves the rule unchanged.
+  const updateTool = tools.get('crew_update_decision')
+  assert.ok(updateTool, 'update tool is registered')
+  h.fake.approvalOutcome = 'rejected'
+  await assert.rejects(() => updateTool.execute({ id: 'D-002', reason: '用户要求把执行力度改为严格执行', level: 'strict' }, exec), /权限请求未通过/)
+  ov = await h.pk.overview(dir)
+  assert.equal(ov.items.decisions.find(d => d.id === 'D-002').level, 'advisory', 'rejected approval leaves the decision unchanged')
+  h.fake.approvalOutcome = 'allowed-once'
+  h.fake.approvalRequests.length = 0
+  const updated = await updateTool.execute({ id: 'D-002', reason: '用户明确要求把执行力度改为严格执行', level: 'strict', body: '每分钟最多导出 5 次。' }, exec)
+  assert.match(updated, /已按用户授权修改决策 D-002（strict · 功能 F-001）/)
+  ov = await h.pk.overview(dir)
+  const changed = ov.items.decisions.find(d => d.id === 'D-002')
+  assert.equal(changed.level, 'strict')
+  assert.equal(changed.scope, 'feature')
+  assert.equal(changed.feature, 'F-001')
+  assert.match(changed.content, /每分钟最多导出 5 次/)
+  assert.ok(h.fake.approvalRequests.some(r => r.agent === agent && r.toolName === 'crew_update_decision' && /按用户明确授权修改决策/.test(r.reason)))
 })
 
 test('E6.5 approval/question answerers allow once, reject, skip, filter answers, timeout and cancel', async () => {

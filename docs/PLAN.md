@@ -11,7 +11,7 @@ DSH 原生的「一人公司」插件：全局员工库 + 临时群聊小组 + �
 1. **没有独立的团队对象。** 员工库就是整个公司；群聊是为某个任务临时拉起的小组，有主题、群规、工作区和成员在群里的责任定位。项目是大任务集合，群聊是小任务集合。
 2. **群聊成员必须知道其他成员干了什么。** 房间的公共上下文对所有成员可见；第一版由人点名驱动，第二版实现 AI 员工互相 @ 自动接棒，必须有轮数/深度上限。
 3. **一个群聊绑定一个项目目录。** `.project/` 沿用 Ravendell Studio 的 `project.yaml / features / issues / plans / decisions` 约定；多仓库以后再说。
-4. **`.project/` 由员工维护，人也读写。** 人主要写任务；编辑规则写在 `.project/README.md` 里；决策只追加；摘要类内容由工具生成。常用操作提供结构化工具，但不禁止员工直接编辑文件。
+4. **`.project/` 由员工维护，人也读写。** 人主要写任务；编辑规则写在 `.project/README.md` 里；决策是长期规则（全局 / 特定功能，执行力度：严格执行 / 规范 / 建议），AI 可新增、不能删除、不能主动修改（只有用户明确要求并审批授权后才可以修改），用户可手动修改或删除；摘要类内容由工具生成。常用操作提供结构化工具，但不禁止员工直接编辑文件。
 5. **员工有独立的人设、记忆、技能包、模型绑定。**
    - 技能包独立，可引用/安装 DSH 技能，但只分配给指定员工。
    - 记忆以显式沉淀为主（用户说「记住」或员工提议 → 用户确认后写入）。
@@ -61,7 +61,7 @@ DSH 原生的「一人公司」插件：全局员工库 + 临时群聊小组 + �
 - [x] **E2 项目知识协议**：`.project/` 读取、索引/摘要、结构化操作（状态、issue、决策、任务）；`.project/README.md` 默认编辑规则；真实 Host 读写并在 Projects 视图可用。
   - 实现：`src/host/project-format.js`（无依赖 YAML 子集/frontmatter 解析、默认 README 编辑规则、确定性 SUMMARY 渲染）、`src/host/project.js`（`ProjectKnowledge`：overview/ensureInit/readFile/writeFile/updateStatus/createIssue/appendDecision/upsertTask/syncSummary，路径/扩展名/大小/符号链接防护）、`src/host/workspaces.js`、客户端 `projects-host.js`；不预置演示项目，项目工作区由用户通过目录选择器显式添加。
   - 存储迁移：`state.json` schema 升到 v2；旧 v1 状态只升级版本号，不再创建或迁移任何演示项目/工作区。项目工作区由用户显式添加。
-  - 编辑规则：已有决策正文不可修改（`decision_append_only` 409），新增决策可取代旧决策并把旧条目状态改为 `superseded`；`SUMMARY.md` 为工具生成保留文件（直接写返回 `reserved_file` 403）；默认 README 写明目录、编辑规则与 Agent 约定；已有 README/project.yaml 不被初始化覆盖。
+  - 编辑规则：`SUMMARY.md` 为工具生成保留文件（直接写返回 `reserved_file` 403）；默认 README 写明目录、编辑规则与 Agent 约定；已有 README/project.yaml 不被初始化覆盖。决策规则在 2026-12-25 的 §16.2 中已调整为：用户可在界面手动修改/设置执行力度/删除；AI 可新增、不能删除、不能主动修改，只有用户明确要求并审批授权后才可用 `crew_update_decision` 修改；旧决策的 `supersedes` 兼容仍保留。
   - Client：`src/client/projects-host.js` 在 E2 Host 上显示真实项目列表/文件，支持编辑保存、初始化、新建 Issue、追加决策（可取代）、新建任务文件、同步摘要；`SUMMARY.md` 只读；Host 暂无项目 API（旧 E1 进程）时自动回退静态 `ProjectsView`。新建群聊/群设置的项目下拉改为读取 E2 Host 项目列表（含回退）。
   - 验证：`npm test` 27/27 通过（新增 8 项 E2 测试）；12743 独立实例上 Node fetch API 走查通过（projects/overview/README/createIssue/status/appendDecision+supersedes/upsertTask/全部拒绝码）；Edge headless 全量 E1+E2 UI 回归 0 console errors；E2 Projects 面板真实编辑 README、创建 `I-002`、追加 `D-002` 并取代 `D-001`、写入 `T-001`、切换项目工作区无串数据全部通过并落盘验证；12741/12742 旧实例刷新回退验证无页面异常。
   - 说明：结构化操作已作为 Host 领域 API/界面就绪；E3/E4 已把它们注册为员工可调用工具（见下）。

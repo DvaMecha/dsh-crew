@@ -164,13 +164,13 @@ test('ProjectKnowledge: blank workspace init + existing README/project.yaml are 
   assert.match(readFileSync(join(dir, '.project', 'README.md'), 'utf8'), /my own README/)
 })
 
-test('ProjectKnowledge: file read/write, README edit rules, SUMMARY reserved, decisions append-only', async () => {
+test('ProjectKnowledge: file read/write, README edit rules, SUMMARY reserved, decisions manually editable', async () => {
   const pk = new ProjectKnowledge()
   const dir = tempWorkspace('sample-project')
   await pk.ensureInit(dir)
   const readme = await pk.readFile(dir, 'README.md')
   assert.match(readme.content, /摘要块不手改/)
-  assert.match(readme.content, /决策只追加/)
+  assert.match(readme.content, /决策是规则/)
   assert.match(readme.content, /不越界/)
   // editing README is allowed (rules are guidance, not a locked file)
   await pk.writeFile(dir, 'README.md', readme.content + '\n<!-- 人补充的规则 -->\n')
@@ -180,9 +180,10 @@ test('ProjectKnowledge: file read/write, README edit rules, SUMMARY reserved, de
   // disallowed extension / oversize content
   await assertCode(() => pk.writeFile(dir, 'notes/run.exe', 'x'), 'file_type_not_allowed')
   await assertCode(() => pk.writeFile(dir, 'notes/big.md', 'x'.repeat(600 * 1024)), 'content_too_large')
-  // decisions: body may not be changed once written
+  // decisions are user-managed rules: manual file edits are allowed
   const d1 = await pk.readFile(dir, 'decisions/D-001-project-truth.md')
-  await assertCode(() => pk.writeFile(dir, 'decisions/D-001-project-truth.md', d1.content + '\n偷偷改正文'), 'decision_append_only')
+  await pk.writeFile(dir, 'decisions/D-001-project-truth.md', d1.content + '\n用户手动补充的规则。')
+  assert.match((await pk.readFile(dir, 'decisions/D-001-project-truth.md')).content, /用户手动补充的规则/)
   // but status-only edit preserves body and is accepted
   const statusEdit = replaceFrontmatterFields(d1.content, { status: 'superseded' })
   await pk.writeFile(dir, 'decisions/D-001-project-truth.md', statusEdit)
@@ -421,9 +422,14 @@ test('ProjectKnowledge: plan links, task progress/testing lane and manual deleti
   assert.equal(existsSync(join(dir, '.project', issue.file)), false)
   assert.equal(existsSync(join(dir, '.project', plan.file)), false)
   assert.equal(existsSync(join(dir, '.project', task1.file)), false)
-  // decisions stay append-only and are not deletable through the manual item endpoint
+  // decisions are not deletable through the generic AI delete endpoint, but
+  // the dedicated manual deleteDecision operation removes them.
   const decision = await pk.appendDecision(dir, { title: '保留决策', body: '不应被删除' })
   await assertCode(() => pk.deleteItem(dir, { kind: 'decisions', id: decision.id }), 'delete_not_supported')
+  const deletedDecision = await pk.deleteDecision(dir, { id: decision.id })
+  assert.equal(deletedDecision.deleted, true)
+  assert.equal(deletedDecision.id, decision.id)
+  assert.equal(existsSync(join(dir, '.project', decision.file)), false)
 })
 
 test('ProjectKnowledge: legacy/Chinese status aliases normalize on read and update', async () => {

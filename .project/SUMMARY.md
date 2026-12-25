@@ -1,7 +1,7 @@
 <!-- CREW:SUMMARY:BEGIN -->
 # 项目摘要
 
-> 由 dsh-crew 工具生成于 2026-12-24T14:27:07.751Z，请勿手改；下次同步会覆盖本块。
+> 由 dsh-crew 工具生成于 2026-12-25T07:53:34.755Z，请勿手改；下次同步会覆盖本块。
 > 真相源是 `.project/` 下的原始文件；本文件只是供员工按需读取的派生摘要与索引。
 
 ## 项目
@@ -13,9 +13,9 @@
 
 - 无
 
-## 未处理问题（1）
+## 未处理问题（0）
 
-- [送测] 2026-12-24-T-007-code-review-stale-crew-sidebar-sessions T-007 清理孤立的旧版 Crew 原生会话归属不完整 · Bug · 高 · 修复记录 1 轮 · crew-agents — `issues/2026-12-24-T-007-code-review-stale-crew-sidebar-sessions.md`
+- 无
 
 ## 进行中的方案（0）
 
@@ -23,20 +23,20 @@
 
 ## 已定决策（最近）
 
-- 无
+- D-001 项目开发一般工作流（2026-12-25） — `decisions/D-001-项目开发一般工作流.md`
+- D-002 任务只写开发内容（2026-12-25） — `decisions/D-002-任务只写开发内容.md`
 
-## 任务卡索引（8）
+## 任务卡索引（11）
 
-- 未开始 0 · 开发中 0 · 测试中 2 · 已完成 6
-- [测试中] T-007 群聊员工的询问与权限确认全部留在群聊内，不再打开原生对话 · 100%（lead） — `tasks/T-007-群聊员工的询问与权限确认全部留在群聊内-不再打开原生对话.md`
-- [测试中] T-008 项目工作区列表与侧栏菜单增加删除按钮 · 100%（lead） — `tasks/T-008-项目工作区列表与侧栏菜单增加删除按钮.md`
+- 未开始 0 · 开发中 0 · 测试中 0 · 已完成 11
+- 当前没有未完成任务卡
 
 ## 文件索引
 
 - features/：无
-- issues/：`issues/2026-12-24-code-review-5d1e159-5c158e0-036a647.md`、`issues/2026-12-24-code-review-model-and-docs.md`、`issues/2026-12-24-T-007-code-review-stale-crew-sidebar-sessions.md`
+- issues/：`issues/2026-12-24-code-review-5d1e159-5c158e0-036a647.md`、`issues/2026-12-24-code-review-model-and-docs.md`、`issues/2026-12-24-T-007-code-review-stale-crew-sidebar-sessions.md`、`issues/2026-12-25-test-area-rereview-symlink-safety.md`、`issues/2026-12-25-test-area-review-feature-count-dropped.md`、`issues/2026-12-25-test-area-review-pending-marker-replay.md`、`issues/2026-12-25-test-area-review-save-feature-non-atomic.md`
 - plans/：无
-- decisions/：无
-- tasks/：`tasks/T-001-issue-信息块逐问题修复状态进度条与-readme-规则.md`、`tasks/T-002-对话选员工选择器样式与多员工布局优化.md`、`tasks/T-003-群聊右侧边栏可收起并改右上角按钮.md`、`tasks/T-004-群聊输入框直接-点名并显示昵称.md`、`tasks/T-005-群聊权限中文化-风险确认与生效核实.md`、`tasks/T-006-多问题进度条按严重程度着色与问题-任务归档.md`、`tasks/T-007-群聊员工的询问与权限确认全部留在群聊内-不再打开原生对话.md`、`tasks/T-008-项目工作区列表与侧栏菜单增加删除按钮.md`
+- decisions/：`decisions/D-001-项目开发一般工作流.md`、`decisions/D-002-任务只写开发内容.md`
+- tasks/：`tasks/T-002-对话选员工选择器样式与多员工布局优化.md`、`tasks/T-005-群聊权限中文化-风险确认与生效核实.md`、`tasks/T-007-群聊员工的询问与权限确认全部留在群聊内-不再打开原生对话.md`、`tasks/T-009-修复点击左侧群聊条目后误弹新建群聊对话框.md`、`tasks/T-010-可视化项目视图顶部说明行增加只读-readme-查看入口.md`、`tasks/T-011-项目界面左侧项目工作区列表可收起.md`、`tasks/T-012-feature-文件夹内容整理为功能块并支持按模块筛选.md`、`tasks/T-013-项目知识一般工作流写入规则与工具链.md`、`tasks/T-014-决策规则-全局-功能范围-执行力度与用户手动管理.md`、`tasks/T-015-修复-windows-junction-安全边界-reset-backup-识别.md`、`tasks/T-016-对话顶部项目页签-群聊侧栏-loading-与决策信息块样式.md`
 - docs/：无
 <!-- CREW:SUMMARY:END -->
