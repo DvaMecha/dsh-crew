@@ -340,7 +340,12 @@ test('feature blocks render as structured cards, filter by module, hide archived
   assert.ok(!String(listHost().props.className).includes('collapsed'), 'project list expands again')
   assert.ok(renderer.find(n => n.props && String(n.props.className || '').split(/\s+/).includes('crew-project-item')), 'project rows are visible again')
 
-  // Feature tab: structured blocks with module tags, version, predecessor marker and sections.
+  const stylesSource = readFileSync(join(rootDir, 'src', 'client', 'styles.js'), 'utf8')
+  assert.match(stylesSource, /\.crew-feature-list \{[^}]*display: grid;[^}]*grid-template-columns: repeat\(auto-fill, minmax\(min\(100%, 320px\), 350px\)\)/)
+  assert.match(stylesSource, /\.crew-feature-card \{[^}]*min-height: 200px/)
+  for (const tone of [0, 1, 2, 3, 4]) assert.match(stylesSource, new RegExp(`\\.crew-feature-module-tag\\.tone-${tone} \\{ --crew-module-tone:`))
+
+  // Feature tab: compact cards show only title, summary, status and module tags.
   const featureTab = renderer.allHosts(n => n.type === 'button' && renderer.textOf(n).includes('(feature)'))[0]
   assert.ok(featureTab, 'feature tab exists')
   await renderer.click(featureTab)
@@ -353,12 +358,20 @@ test('feature blocks render as structured cards, filter by module, hide archived
   assert.doesNotMatch(text, /已放弃实验能力/, 'dropped features are hidden from the active feature list')
   const cards = renderer.allHosts(n => n.props && String(n.props.className || '').split(/\s+/).includes('crew-feature-card'))
   assert.equal(cards.length, 2, 'only current feature versions render by default')
-  assert.ok(renderer.allHosts(n => n.props && String(n.props.className || '').includes('crew-feature-module-tag')).some(n => renderer.textOf(n) === '#布局'))
-  assert.ok(renderer.allHosts(n => n.props && String(n.props.className || '').includes('crew-feature-version')).some(n => renderer.textOf(n) === 'v2.0'))
-  assert.match(text, /取代旧版本：F-001/)
-  assert.match(text, /HostProjectsView 保存 listCollapsed/)
-  assert.match(text, /收起后仍保留展开与添加工作区入口/)
-  assert.match(text, /src\/client\/projects-host\.js/)
+  assert.match(text, /左侧项目工作区列表支持收起与展开。/)
+  assert.match(text, /按接口模块筛选功能。/)
+  assert.match(text, /已实现/)
+  assert.match(text, /实现中/)
+  const layoutTags = (label) => renderer.allHosts(n => n.props && String(n.props.className || '').split(/\s+/).includes('crew-feature-module-tag') && renderer.textOf(n) === label)
+  assert.equal(layoutTags('#布局').length, 2, 'shared module tag renders on both matching cards')
+  const layoutTagClasses = new Set(layoutTags('#布局').map(n => String(n.props.className)))
+  assert.equal(layoutTagClasses.size, 1, 'the same module tag uses one consistent tone/class')
+  assert.match([...layoutTagClasses][0], /\btone-[0-4]\b/)
+  assert.doesNotMatch(text, /v2\.0/, 'card hides version')
+  assert.doesNotMatch(text, /取代旧版本：F-001/, 'card hides supersedes reference')
+  assert.doesNotMatch(text, /HostProjectsView 保存 listCollapsed/, 'card hides implementation sections')
+  assert.doesNotMatch(text, /收起后仍保留展开与添加工作区入口/, 'card hides notes sections')
+  assert.doesNotMatch(text, /src\/client\/projects-host\.js/, 'card hides file paths')
 
   // Module filter narrows the feature list.
   const filterChip = (label) => renderer.find(n => n.type === 'button' && String(n.props.className || '').includes('crew-feature-filter-chip') && renderer.textOf(n).startsWith(label))
@@ -384,18 +397,22 @@ test('feature blocks render as structured cards, filter by module, hide archived
   await tick()
   text = renderer.textOf(renderer.root())
   assert.match(text, /旧版工作区删除/)
-  assert.match(text, /已归档/)
-  assert.match(text, /已被 F-002 取代（归档）/)
   assert.match(text, /已放弃实验能力/)
   assert.match(text, /已放弃/)
+  const allCards = renderer.allHosts(n => n.props && String(n.props.className || '').split(/\s+/).includes('crew-feature-card'))
+  assert.equal(allCards.length, 4)
+  assert.equal(allCards.filter(n => String(n.props.className).includes('archived')).length, 1, 'old version card keeps the archived style')
+  const projectTagClasses = new Set(renderer.allHosts(n => n.props && String(n.props.className || '').split(/\s+/).includes('crew-feature-module-tag') && renderer.textOf(n) === '#项目').map(n => String(n.props.className)))
+  assert.equal(projectTagClasses.size, 1, 'the same module tag keeps one color across active, archived and dropped cards')
   await renderer.click(archiveToggle())
   await tick()
   assert.doesNotMatch(renderer.textOf(renderer.root()), /旧版工作区删除/)
   assert.doesNotMatch(renderer.textOf(renderer.root()), /已放弃实验能力/)
 
-  // Structured feature editing opens the prefilled feature modal (not the generic doc modal).
-  const editBtn = renderer.allHosts(n => n.type === 'button' && renderer.textOf(n).trim() === '编辑')[0]
-  await renderer.click(editBtn)
+  // Clicking an active card opens the prefilled feature modal (archived cards are not editable).
+  const activeCard = renderer.allHosts(n => n.props && String(n.props.className || '').split(/\s+/).includes('crew-feature-card') && n.props['data-feature-id'] === 'F-002')[0]
+  assert.ok(activeCard, 'active feature card exists')
+  await renderer.click(activeCard)
   await tick()
   text = renderer.textOf(renderer.root())
   assert.match(text, /编辑功能块/)

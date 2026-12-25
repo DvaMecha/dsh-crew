@@ -799,73 +799,37 @@ function HostProjectsView({ state, projects, onProjectsChanged, notify, focusPat
 
   const renderFeatureCard = feature => {
     const modules = projectFeatureModules(feature);
-    const supersedes = projectSplitList(feature.supersedes);
-    const supersededBy = projectSplitList(feature.supersededBy);
-    const resolveVersionRef = ref => {
-      const key = String(ref || '').trim();
-      if (!key) return '';
-      const hit = features.find(f => {
-        const file = String(f && f.file || '');
-        return String(f && f.id || '') === key || file === key || (file && (file.endsWith(`/${key}`) || file.split('/').pop() === key));
-      });
-      return hit && hit.file ? `${key}（.project/${hit.file}）` : key;
-    };
-    const files = projectSplitList(feature.files);
-    const related = projectSplitList(feature.related);
-    const sections = projectFeatureSections(feature);
     const archived = projectFeatureArchived(feature);
     const status = feature.status || 'planned';
+    const open = () => { if (!archived) openFeatureEdit(feature); };
     return h('article', {
       key: feature.file || feature.id,
       className: 'crew-feature-card' + (archived ? ' archived' : ''),
-      role: 'listitem',
+      role: archived ? 'listitem' : 'button',
+      tabIndex: archived ? undefined : 0,
+      title: archived ? undefined : '点击查看或编辑功能块完整内容',
+      'data-feature-id': feature.id || '',
+      onClick: archived ? undefined : open,
+      onKeyDown: archived ? undefined : event => {
+        if (event && (event.key === 'Enter' || event.key === ' ')) {
+          if (typeof event.preventDefault === 'function') event.preventDefault();
+          open();
+        }
+      },
     },
       h('div', { className: 'crew-feature-head' },
-        h('div', { className: 'crew-feature-title-wrap' },
-          h('span', { className: 'crew-feature-id' }, feature.id || 'F-?'),
-          h('h3', { className: 'crew-feature-title' }, feature.title || feature.file || '未命名功能'),
-        ),
-        h('div', { className: 'crew-feature-badges' },
-          h('span', { className: 'crew-feature-status tone-' + projectFeatureStatusTone(status) }, projectFeatureStatusLabel(status)),
-          h('span', { className: 'crew-feature-version' }, `v${String(feature.version || '1')}`),
-          archived ? h(Chip, { tone: 'warn' }, '已归档') : null,
-        ),
+        h('h3', { className: 'crew-feature-title' }, feature.title || feature.file || '未命名功能'),
+        h('span', { className: 'crew-feature-status tone-' + projectFeatureStatusTone(status) }, projectFeatureStatusLabel(status)),
       ),
       h('div', { className: 'crew-feature-modules', 'aria-label': '模块标签' },
         modules.length
-          ? modules.map(m => h('span', { key: m, className: 'crew-feature-module-tag' }, `#${m}`))
-          : h('span', { className: 'crew-helper' }, '未标记模块'),
+          ? modules.map(m => h('span', {
+            key: m,
+            className: 'crew-feature-module-tag tone-' + projectModuleTagTone(m),
+          }, `#${m}`))
+          : h('span', { className: 'crew-feature-module-empty' }, '未标记模块'),
       ),
-      feature.summary ? h('p', { className: 'crew-feature-summary' }, feature.summary) : null,
-      (supersedes.length || supersededBy.length) ? h('div', { className: 'crew-feature-version-note' },
-        supersedes.length ? h('span', null, h(Icon, { name: 'archive', size: 12 }), ` 取代旧版本：${supersedes.map(resolveVersionRef).join('、')}`) : null,
-        supersededBy.length ? h('span', null, `已被 ${supersededBy.join('、')} 取代（归档）`) : null,
-      ) : null,
-      files.length ? h('div', { className: 'crew-feature-files' },
-        h('span', { className: 'crew-detail-label' }, '涉及文件'),
-        h('div', { className: 'crew-feature-file-list' }, files.map(f => h('code', { key: f, className: 'crew-feature-file', title: f }, f))),
-      ) : null,
-      related.length ? h('div', { className: 'crew-feature-related' },
-        h('span', { className: 'crew-detail-label' }, '关联条目'),
-        related.map(r => h('span', { key: r, className: 'crew-feature-related-chip' }, r)),
-      ) : null,
-      sections.length
-        ? h('div', { className: 'crew-feature-sections' },
-          sections.map((section, index) => h('div', { key: `${index}:${section.title}`, className: 'crew-feature-section' },
-            section.title ? h('h4', { className: 'crew-feature-section-title' }, section.title) : null,
-            section.content ? h('div', { className: 'crew-feature-section-body' }, section.content) : null,
-          )),
-        )
-        : (feature.description ? h('div', { className: 'crew-feature-sections' },
-          h('div', { className: 'crew-feature-section' },
-            h('h4', { className: 'crew-feature-section-title' }, '功能详情'),
-            h('div', { className: 'crew-feature-section-body' }, feature.description),
-          ),
-        ) : null),
-      h('div', { className: 'crew-feature-foot' },
-        h('span', { className: 'crew-helper' }, `.project/${feature.file || ''}`),
-        archived ? null : h('button', { type: 'button', className: 'crew-btn crew-btn-sm crew-btn-ghost', onClick: () => openFeatureEdit(feature) }, '编辑'),
-      ),
+      h('p', { className: 'crew-feature-summary' }, feature.summary || '（暂无摘要）'),
     );
   };
 
@@ -921,7 +885,7 @@ function HostProjectsView({ state, projects, onProjectsChanged, notify, focusPat
       const activeCount = features.filter(f => projectFeatureCurrent(f)).length;
       const inactiveCount = features.length - activeCount;
       return withReadme(
-        `功能块 · ${activeCount} 个功能${inactiveCount ? ` / ${inactiveCount} 个归档或已放弃` : ''}。每个功能块包含版本、模块 tag、摘要、涉及文件与功能实现说明；旧版本归档，由新版本标记取代位置。`,
+        `功能块 · ${activeCount} 个功能${inactiveCount ? ` / ${inactiveCount} 个归档或已放弃` : ''}。卡片显示标题、状态、模块 tag 与摘要；同一模块的 tag 颜色保持一致；点击卡片查看或编辑完整内容。`,
         renderFeatureBlocks(),
       );
     }

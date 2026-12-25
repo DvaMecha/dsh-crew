@@ -466,3 +466,12 @@ lib/                      构建产物（必须与 src 同步；npm test 会检�
 - **决策信息块**：`.crew-decision-card` 增加 `max-height: 250px; overflow: hidden`；正文在客户端截取 260 字摘要并用 CSS `-webkit-line-clamp:3` 限制，高度由 flex 压缩时正文可缩小、底部操作仍保留。卡片边框改为 `border-l2` 与等级色混合的 1px 边框 + 3px 左强调边；`level-strict` 红色（`state-error-primary`）、`level-standard` 蓝色（`brand-primary`）、`level-advisory` 橙色（`state-warn-primary`），并给卡片加对应淡色背景。每个信息块新增「查看」按钮打开 `decisionDetail` 只读弹窗显示完整规则（编辑仍走 `decisionEdit`，删除仍只在列表手动操作）。
 - **回归**：`tests/project-view-render.test.mjs` 新增原生对话项目视图测试（未登记工作区自动 register → 无 .project 显示初始化按钮 → 点击 init → 显示 README/SUMMARY/docs 文档并隐藏 SUMMARY 标记；验证不是项目管理工作区界面）、决策卡片 250px 高度/摘要截断/等级 class/完整详情弹窗测试；`tests/rooms-ui.test.mjs` 新增 `crewSidebarBusyRoomIds` 与 spinner 源码/状态事件断言；`tests/bundle.test.mjs` 更新 client 文件清单与 `conversation.view` 注册/包 inject 断言。
 - **验证**：`node scripts/build.mjs` 通过；`npm test` **206/206 通过**（新增 4 项回归）。
+
+## 19. 版本 1.1.7：功能页卡片化与模块 tag 固定配色（2026-12-25）
+
+- **版本**：`package.json` 版本从 `1.1.6` 升到 `1.1.7`；`scripts/build-client.mjs` 注入 `__CREW_APP_VERSION__ = "1.1.7"`，`lib/client.js` 已重建；README 版本徽标同步为 1.1.7。
+- **功能卡片**：`renderFeatureCard` 精简为只渲染标题、状态徽标、模块 tag、摘要四类内容；不再在卡片内渲染 id、版本、旧版本位置、涉及文件、关联条目、正文分节、来源文件与编辑按钮。卡片仍保留 `crew-feature-card`、`archived`、`data-feature-id`，活动卡片 `role="button"` 可点击/键盘 Enter/Space 打开 `featureEdit` 完整编辑弹窗（归档卡片不可编辑），模块筛选/「归档或已放弃」开关沿用。页首提示同步改为「卡片显示标题、状态、模块 tag 与摘要；同一模块的 tag 颜色保持一致；点击卡片查看或编辑完整内容」。
+- **卡片尺寸与布局**：`.crew-feature-list` 由纵向列表改为响应式网格 `repeat(auto-fill, minmax(min(100%, 320px), 350px))`、间距 12px；`.crew-feature-card` `box-sizing:border-box; width:100%; min-height:200px; padding:16px 18px; border-radius:14px`，约 350×200，标题最多 2 行、摘要最多 4 行，避免撑高/溢出；悬停/键盘焦点高亮，归档卡片虚线弱化。
+- **同模块 Tag 同色**：`project-tree.js` 新增 `projectModuleTagTone(moduleName)`：模块名 trim+lower 后 FNV-1a 32 位哈希取模 5，返回 0–4；卡片模块标签带 `tone-0..4`，`styles.js` 分别绑定 `--crew-module-tone`：0 蓝（brand）、1 绿（success）、2 橙（warn）、3 红（error）、4 灰（idle），标签文字/边框/背景都基于该变量，因此同一模块在不同功能、归档/放弃卡片与重渲染中颜色一致，不同模块按稳定哈希分配。仅使用现有已授权主题 token。
+- **回归**：`tests/project-view-render.test.mjs` 功能卡片测试更新为只展示四类字段（断言版本/旧版本位置/实现分节/文件路径均不出现在卡片），共享模块 `#布局` 的两张卡片标签 class 一致、归档+放弃展开后 `#项目` 仍同色，点击活动卡片打开预填编辑弹窗；静态断言网格/350px/200px/五档 tone CSS 存在。`tests/bundle.test.mjs` 版本一致性随重新构建通过。
+- **验证**：`node scripts/build.mjs` 成功（client bundle 550432 chars），`npm test` **206/206 通过**。

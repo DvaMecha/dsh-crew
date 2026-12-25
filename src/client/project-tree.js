@@ -117,6 +117,16 @@ function projectFeatureCurrent(feature) {
   if (projectFeatureArchived(feature)) return false;
   return String(feature.status || 'planned').toLowerCase() !== 'dropped';
 }
+const PROJECT_MODULE_TAG_TONE_COUNT = 5;
+function projectModuleTagTone(moduleName) {
+  const text = String(moduleName == null ? '' : moduleName).trim().toLowerCase();
+  let hash = 2166136261;
+  for (const ch of text) {
+    hash ^= ch.codePointAt(0);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0) % PROJECT_MODULE_TAG_TONE_COUNT;
+}
 const PROJECT_DECISION_LEVEL_ORDER = ['strict', 'standard', 'advisory'];
 const PROJECT_DECISION_LEVEL_LABELS = { strict: '严格执行', standard: '规范', advisory: '建议' };
 const PROJECT_DECISION_SCOPE_LABELS = { global: '全局', feature: '功能' };
