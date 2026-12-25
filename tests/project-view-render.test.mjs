@@ -34,7 +34,7 @@ function loadClient(fetchImpl) {
   let code = readFileSync(bundlePath, 'utf8')
   const tailRe = /\nreturn module\.exports;\}\}\);?\s*$/
   assert.match(code, tailRe, 'unexpected bundle tail')
-  const hook = '\nreturn { HostProjectsView, buildPlanTopology, projectIssueStatusLabel };}});'
+  const hook = '\nreturn { HostProjectsView, buildPlanTopology, projectIssueStatusLabel, CrewConversationProjectView };}});'
   code = code.replace(tailRe, hook)
   vm.runInContext(code, sandbox, { filename: 'client.project.test.bundle.js' })
   assert.ok(definition, 'bundle did not register')
@@ -217,4 +217,465 @@ test('project workspace list exposes a delete button; bound workspaces are refus
   await tick(); await tick(); await tick()
   assert.ok(writes.some(w => w.body && w.body.command === 'project.remove' && w.body.payload && w.body.payload.path === freePath), 'delete sends project.remove for the chosen workspace')
   assert.ok(notices.some(n => n.tone === 'success' && /已删除项目工作区/.test(n.msg)), 'success notice mentions the workspace was removed from Crew only')
+})
+
+test('task board hint row has a README button that opens a read-only viewer for .project/README.md', async () => {
+  const requests = []
+  const readmeText = '# .project\n\n1. 规则一：送测之后才能审核。\n2. 规则二：决策是规则，AI 不能主动修改。\n'
+  const { renderer, client } = loadClient(async (url, options = {}) => {
+    const u = String(url)
+    requests.push({ url: u, method: options.method || 'GET' })
+    if (u.includes('/project/file?')) {
+      return jsonResponse({ ok: true, file: { content: readmeText, size: readmeText.length, modTime: 1 }, overview })
+    }
+    if (u.includes('/project?')) return jsonResponse({ ok: true, project: overview })
+    return jsonResponse({ ok: true, result: {} })
+  })
+  renderer.mount(renderer.React.createElement(client.HostProjectsView, {
+    state: { rooms: [] },
+    projects: [{ workspacePath: workspace, name: '演示项目', initialized: true, rooms: [] }],
+    notify() {},
+  }))
+  await tick(); await tick(); await tick()
+  let text = renderer.textOf(renderer.root())
+  assert.match(text, /规则一：送测之后才能审核/, 'docs file view shows README.md content')
+  assert.match(text, /规则说明 · 只读/)
+  assert.equal(renderer.allHosts(n => n.type === 'button' && /^(编辑|保存)$/.test(renderer.textOf(n).trim())).length, 0, 'README.md is read-only in the docs file view')
+  const taskTab = renderer.allHosts(n => n.type === 'button' && renderer.textOf(n).includes('(task)'))[0]
+  assert.ok(taskTab, 'task tab exists')
+  await renderer.click(taskTab)
+  text = renderer.textOf(renderer.root())
+  assert.match(text, /任务看板 · 1 个任务/)
+  const hintRow = renderer.find(n => n.props && String(n.props.className || '').split(/\s+/).includes('crew-view-hint-row'))
+  assert.ok(hintRow, 'task board explanation sits in a hint row with trailing action')
+  const readmeBtn = renderer.allHosts(n => n.type === 'button' && /README\.md/.test(String(n.props['aria-label'] || '')))[0]
+  assert.ok(readmeBtn, 'README button is present on the task board')
+  assert.match(renderer.textOf(readmeBtn), /README/)
+  await renderer.click(readmeBtn)
+  await tick(); await tick()
+  text = renderer.textOf(renderer.root())
+  assert.match(text, /项目规则 · README\.md/)
+  assert.match(text, /只读 · 规则说明/)
+  assert.match(text, /规则一：送测之后才能审核/)
+  assert.ok(requests.some(r => r.url.includes('/project/file?') && r.url.includes('file=README.md')), 'README content is fetched from the host')
+  assert.equal(renderer.allHosts(n => n.type === 'button' && /^(编辑|保存)$/.test(renderer.textOf(n).trim())).length, 0, 'README viewer offers no edit/save action')
+  await renderer.click(renderer.button('关闭'))
+  await tick()
+  assert.doesNotMatch(renderer.textOf(renderer.root()), /规则一：送测之后才能审核/)
+})
+
+test('feature blocks render as structured cards, filter by module, hide archived old versions by default, and project list collapses', async () => {
+  const featureOverview = {
+    ...overview,
+    counts: { ...overview.counts, features: 3 },
+    files: [
+      ...overview.files,
+      { path: 'features/F-001-old.md', size: 100, modTime: 1, kind: 'features' },
+      { path: 'features/F-002-collapse.md', size: 100, modTime: 1, kind: 'features' },
+      { path: 'features/F-003-api.md', size: 100, modTime: 1, kind: 'features' },
+      { path: 'features/F-004-dropped.md', size: 100, modTime: 1, kind: 'features' },
+    ],
+    items: {
+      ...overview.items,
+      features: [
+        {
+          id: 'F-001', title: '旧版工作区删除', status: 'done', version: '1.0', modules: ['项目'],
+          summary: '旧版摘要', files: ['src/old.js'], related: [], supersedes: [], archived: true,
+          supersededBy: ['F-002'], file: 'features/F-001-old.md', body: '# 旧版工作区删除',
+          sections: [{ title: '功能描述', content: '旧版功能内容' }], description: '旧版功能内容',
+          implementation: '', relatedContent: '', notes: '',
+        },
+        {
+          id: 'F-002', title: '项目工作区列表可收起', status: 'done', version: '2.0', modules: ['项目', '布局'],
+          summary: '左侧项目工作区列表支持收起与展开。', files: ['src/client/projects-host.js'], related: ['P-001', 'T-009'],
+          supersedes: ['F-001'], archived: false, supersededBy: [], file: 'features/F-002-collapse.md', body: '# 项目工作区列表可收起',
+          sections: [
+            { title: '功能描述', content: '点击收起按钮后左侧列表变为窄轨道。' },
+            { title: '实现方法', content: 'HostProjectsView 保存 listCollapsed，并记入 localStorage。' },
+            { title: '处理说明', content: '收起后仍保留展开与添加工作区入口。' },
+          ],
+          description: '点击收起按钮后左侧列表变为窄轨道。', implementation: 'HostProjectsView 保存 listCollapsed，并记入 localStorage。', relatedContent: '', notes: '收起后仍保留展开与添加工作区入口。',
+        },
+        {
+          id: 'F-003', title: '接口模块筛选', status: 'building', version: '1', modules: ['接口', '布局'],
+          summary: '按接口模块筛选功能。', files: ['src/client/api.js'], related: [], supersedes: [], archived: false, supersededBy: [],
+          file: 'features/F-003-api.md', body: '# 接口模块筛选', sections: [{ title: '功能描述', content: 'API 模块也参与筛选。' }],
+          description: 'API 模块也参与筛选。', implementation: '', relatedContent: '', notes: '',
+        },
+        {
+          id: 'F-004', title: '已放弃实验能力', status: 'dropped', version: '1', modules: ['项目'],
+          summary: '不再维护的实验能力。', files: [], related: [], supersedes: [], archived: false, supersededBy: [],
+          file: 'features/F-004-dropped.md', body: '# 已放弃实验能力', sections: [{ title: '功能描述', content: '实验结束，不再维护。' }],
+          description: '实验结束，不再维护。', implementation: '', relatedContent: '', notes: '',
+        },
+      ],
+    },
+  }
+  const { renderer, client } = loadClient(async (url, options = {}) => {
+    const u = String(url)
+    if (u.includes('/project/file?')) return jsonResponse({ ok: true, file: { content: '# README', size: 8, modTime: 1 }, overview: featureOverview })
+    if (u.includes('/project?')) return jsonResponse({ ok: true, project: featureOverview })
+    return jsonResponse({ ok: true, result: {} })
+  })
+  renderer.mount(renderer.React.createElement(client.HostProjectsView, {
+    state: { rooms: [] },
+    projects: [{ workspacePath: workspace, name: '演示项目', initialized: true, rooms: [] }],
+    notify() {},
+  }))
+  await tick(); await tick(); await tick()
+
+  // Left project workspace list can collapse and expand.
+  const listHost = () => renderer.find(n => n.props && String(n.props.className || '').split(/\s+/).includes('crew-project-list'))
+  assert.ok(listHost() && !String(listHost().props.className).includes('collapsed'))
+  assert.ok(renderer.find(n => n.type === 'button' && n.props['aria-label'] === '收起项目工作区列表'))
+  await renderer.click(renderer.find(n => n.type === 'button' && n.props['aria-label'] === '收起项目工作区列表'))
+  await tick()
+  assert.match(String(listHost().props.className), /collapsed/, 'project list is collapsed')
+  assert.ok(renderer.find(n => n.props && String(n.props.className || '').includes('crew-project-list-rail')))
+  assert.equal(renderer.find(n => n.props && String(n.props.className || '').split(/\s+/).includes('crew-project-item')), null, 'collapsed list hides project rows')
+  const expandBtn = renderer.find(n => n.type === 'button' && n.props['aria-label'] === '展开项目工作区列表')
+  assert.ok(expandBtn, 'collapsed rail has an expand control')
+  await renderer.click(expandBtn)
+  await tick()
+  assert.ok(!String(listHost().props.className).includes('collapsed'), 'project list expands again')
+  assert.ok(renderer.find(n => n.props && String(n.props.className || '').split(/\s+/).includes('crew-project-item')), 'project rows are visible again')
+
+  // Feature tab: structured blocks with module tags, version, predecessor marker and sections.
+  const featureTab = renderer.allHosts(n => n.type === 'button' && renderer.textOf(n).includes('(feature)'))[0]
+  assert.ok(featureTab, 'feature tab exists')
+  await renderer.click(featureTab)
+  await tick()
+  let text = renderer.textOf(renderer.root())
+  assert.match(text, /功能块 · 2 个功能 \/ 2 个归档或已放弃/)
+  assert.match(text, /项目工作区列表可收起/)
+  assert.match(text, /接口模块筛选/)
+  assert.doesNotMatch(text, /旧版工作区删除/, 'archived old versions are hidden by default')
+  assert.doesNotMatch(text, /已放弃实验能力/, 'dropped features are hidden from the active feature list')
+  const cards = renderer.allHosts(n => n.props && String(n.props.className || '').split(/\s+/).includes('crew-feature-card'))
+  assert.equal(cards.length, 2, 'only current feature versions render by default')
+  assert.ok(renderer.allHosts(n => n.props && String(n.props.className || '').includes('crew-feature-module-tag')).some(n => renderer.textOf(n) === '#布局'))
+  assert.ok(renderer.allHosts(n => n.props && String(n.props.className || '').includes('crew-feature-version')).some(n => renderer.textOf(n) === 'v2.0'))
+  assert.match(text, /取代旧版本：F-001/)
+  assert.match(text, /HostProjectsView 保存 listCollapsed/)
+  assert.match(text, /收起后仍保留展开与添加工作区入口/)
+  assert.match(text, /src\/client\/projects-host\.js/)
+
+  // Module filter narrows the feature list.
+  const filterChip = (label) => renderer.find(n => n.type === 'button' && String(n.props.className || '').includes('crew-feature-filter-chip') && renderer.textOf(n).startsWith(label))
+  assert.ok(filterChip('#项目'), 'module filter chip exists for 项目')
+  assert.ok(filterChip('#布局'), 'module filter chip exists for 布局')
+  await renderer.click(filterChip('#项目'))
+  await tick()
+  text = renderer.textOf(renderer.root())
+  assert.match(text, /项目工作区列表可收起/)
+  assert.doesNotMatch(text, /接口模块筛选/, 'features without the selected module are filtered out')
+  await renderer.click(filterChip('#布局'))
+  await tick()
+  text = renderer.textOf(renderer.root())
+  assert.match(text, /项目工作区列表可收起/)
+  assert.match(text, /接口模块筛选/, 'a feature with multiple module tags matches every tagged module')
+  await renderer.click(filterChip('全部'))
+  await tick()
+
+  // Archived old versions and dropped features are available behind an explicit toggle.
+  const archiveToggle = () => renderer.find(n => n.type === 'button' && String(n.props.className || '').includes('archive-toggle'))
+  assert.match(renderer.textOf(archiveToggle()), /显示归档\/已放弃 \(2\)/)
+  await renderer.click(archiveToggle())
+  await tick()
+  text = renderer.textOf(renderer.root())
+  assert.match(text, /旧版工作区删除/)
+  assert.match(text, /已归档/)
+  assert.match(text, /已被 F-002 取代（归档）/)
+  assert.match(text, /已放弃实验能力/)
+  assert.match(text, /已放弃/)
+  await renderer.click(archiveToggle())
+  await tick()
+  assert.doesNotMatch(renderer.textOf(renderer.root()), /旧版工作区删除/)
+  assert.doesNotMatch(renderer.textOf(renderer.root()), /已放弃实验能力/)
+
+  // Structured feature editing opens the prefilled feature modal (not the generic doc modal).
+  const editBtn = renderer.allHosts(n => n.type === 'button' && renderer.textOf(n).trim() === '编辑')[0]
+  await renderer.click(editBtn)
+  await tick()
+  text = renderer.textOf(renderer.root())
+  assert.match(text, /编辑功能块/)
+  assert.match(text, /模块 tag（可多个）/)
+  assert.match(text, /取代旧版本/)
+  assert.ok(renderer.find(n => n.props && n.props.value === '项目工作区列表可收起'), 'edit modal is prefilled with the feature title')
+})
+
+test('decision rules render as a long info-block list with level/scope badges; users can edit, add and delete from the UI', async () => {
+  const decisionOverview = {
+    ...overview,
+    counts: { ...overview.counts, features: 1, decisions: 2 },
+    files: [
+      ...overview.files,
+      { path: 'features/F-001-collapse.md', size: 100, modTime: 1, kind: 'features' },
+      { path: 'decisions/D-001-tasks.md', size: 100, modTime: 1, kind: 'decisions' },
+      { path: 'decisions/D-002-export.md', size: 100, modTime: 1, kind: 'decisions' },
+    ],
+    items: {
+      ...overview.items,
+      features: [{
+        id: 'F-001', title: '项目工作区列表可收起', status: 'done', version: '1', modules: ['项目'],
+        summary: '左侧项目工作区列表支持收起。', files: ['src/client/projects-host.js'], related: [], supersedes: [],
+        archived: false, supersededBy: [], file: 'features/F-001-collapse.md', body: '# 项目工作区列表可收起',
+        sections: [], description: '左侧项目工作区列表支持收起。', implementation: '', relatedContent: '', notes: '',
+      }],
+      decisions: [
+        {
+          id: 'D-001', title: '任务只写开发内容', status: 'accepted', level: 'strict', scope: 'global', feature: '',
+          date: '2026-12-25', file: 'decisions/D-001-tasks.md', body: '# 任务只写开发内容',
+          content: '任务里不要加真人点击、上传部署等任务项，只写开发内容；测试任务本身不进开发任务。',
+        },
+        {
+          id: 'D-002', title: '导出报表限制', status: 'proposed', level: 'advisory', scope: 'feature', feature: 'F-001',
+          date: '2026-12-26', file: 'decisions/D-002-export.md', body: '# 导出报表限制',
+          content: '同一账号 1 分钟内最多导出 3 次。',
+        },
+      ],
+    },
+  }
+  const commands = []
+  const { renderer, client } = loadClient(async (url, options = {}) => {
+    const u = String(url)
+    if (u.includes('/project/file?')) return jsonResponse({ ok: true, file: { content: '# README', size: 8, modTime: 1 }, overview: decisionOverview })
+    if (u.includes('/project?')) return jsonResponse({ ok: true, project: decisionOverview })
+    if (u.includes('/command')) {
+      const body = JSON.parse(options.body || '{}')
+      commands.push(body)
+      return jsonResponse({
+        ok: true, mode: 'host', command: body.command,
+        result: { id: body.payload && body.payload.id || 'D-003', file: 'decisions/D-003-new.md', updated: true, deleted: true, level: body.payload && body.payload.level, scope: body.payload && body.payload.scope, feature: body.payload && body.payload.feature },
+        project: decisionOverview,
+      })
+    }
+    return jsonResponse({ ok: true, result: {}, project: decisionOverview })
+  })
+  renderer.mount(renderer.React.createElement(client.HostProjectsView, {
+    state: { rooms: [] },
+    projects: [{ workspacePath: workspace, name: '演示项目', initialized: true, rooms: [] }],
+    notify() {},
+  }))
+  await tick(); await tick(); await tick()
+
+  const decisionTab = renderer.allHosts(n => n.type === 'button' && renderer.textOf(n).includes('(decision)'))[0]
+  assert.ok(decisionTab, 'decision tab exists')
+  await renderer.click(decisionTab)
+  await tick()
+  let text = renderer.textOf(renderer.root())
+  assert.match(text, /决策规则 · 2 条/)
+  assert.match(text, /任务只写开发内容/)
+  assert.match(text, /执行力度：严格执行/)
+  assert.match(text, /全局规则/)
+  assert.match(text, /生效中/)
+  assert.match(text, /导出报表限制/)
+  assert.match(text, /执行力度：建议/)
+  assert.match(text, /针对功能：F-001 · 项目工作区列表可收起/)
+  assert.match(text, /提议中/)
+  assert.match(text, /任务里不要加真人点击、上传部署等任务项/)
+  assert.match(text, /同一账号 1 分钟内最多导出 3 次。/)
+  const cards = renderer.allHosts(n => n.props && String(n.props.className || '').split(/\s+/).includes('crew-decision-card'))
+  assert.equal(cards.length, 2, 'decisions render as separate info blocks')
+
+  // Edit the feature-scoped rule (newest date sorts first): level, body and
+  // feature binding are prefilled and submitted through project.updateDecision.
+  const editButtons = () => renderer.allHosts(n => n.type === 'button' && renderer.textOf(n).trim() === '编辑')
+  await renderer.click(editButtons()[0])
+  await tick()
+  text = renderer.textOf(renderer.root())
+  assert.match(text, /编辑决策/)
+  assert.match(text, /执行力度/)
+  assert.match(text, /适用范围/)
+  assert.match(text, /关联功能/)
+  let selects = renderer.allHosts(n => n.type === 'select')
+  const levelSelect = selects.find(s => renderer.textOf(s).includes('严格执行') && renderer.textOf(s).includes('规范'))
+  const scopeSelect = selects.find(s => renderer.textOf(s).includes('全局规则') && renderer.textOf(s).includes('特定功能规则'))
+  const featureSelect = selects.find(s => renderer.textOf(s).includes('F-001 · 项目工作区列表可收起'))
+  assert.ok(levelSelect && scopeSelect && featureSelect, 'decision editor exposes level, scope and feature selectors')
+  assert.equal(levelSelect.props.value, 'advisory')
+  assert.equal(scopeSelect.props.value, 'feature')
+  assert.equal(featureSelect.props.value, 'F-001')
+  const bodyArea = renderer.allHosts(n => n.type === 'textarea').find(t => String(t.props.value || '').includes('每分钟最多导出 3 次') || String(t.props.value || '').includes('1 分钟内最多导出 3 次'))
+  assert.ok(bodyArea, 'rule body is prefilled (without the H1)')
+  renderer.change(levelSelect, 'strict')
+  renderer.change(bodyArea, '同一账号 1 分钟内最多导出 5 次。')
+  await renderer.click(renderer.allHosts(n => n.type === 'button' && renderer.textOf(n).trim() === '保存决策')[0])
+  await tick(); await tick()
+  const updateCall = commands.find(c => c.command === 'project.updateDecision')
+  assert.ok(updateCall, 'updateDecision command was sent')
+  assert.equal(updateCall.payload.id, 'D-002')
+  assert.equal(updateCall.payload.file, 'decisions/D-002-export.md')
+  assert.equal(updateCall.payload.level, 'strict')
+  assert.equal(updateCall.payload.scope, 'feature')
+  assert.equal(updateCall.payload.feature, 'F-001')
+  assert.equal(updateCall.payload.body, '同一账号 1 分钟内最多导出 5 次。')
+  assert.doesNotMatch(renderer.textOf(renderer.root()), /编辑决策/, 'editor closes after saving')
+
+  // Manual delete is exposed on the block and sends project.deleteDecision.
+  const deleteButtons = renderer.allHosts(n => n.type === 'button' && renderer.textOf(n).trim() === '删除')
+  assert.equal(deleteButtons.length, 2, 'each decision block has a manual delete button')
+  await renderer.click(deleteButtons[1])
+  await tick(); await tick()
+  const deleteCall = commands.find(c => c.command === 'project.deleteDecision')
+  assert.ok(deleteCall, 'deleteDecision command was sent')
+  assert.equal(deleteCall.payload.id, 'D-001')
+  assert.equal(deleteCall.payload.file, 'decisions/D-001-tasks.md')
+
+  // New decision modal exposes the same structured rule fields.
+  await renderer.click(renderer.allHosts(n => n.type === 'button' && renderer.textOf(n).includes('新建决策'))[0])
+  await tick()
+  text = renderer.textOf(renderer.root())
+  assert.match(text, /新建决策/)
+  assert.match(text, /规则内容/)
+  assert.match(text, /AI 可以新增决策，不能删除，也不能主动修改/)
+  assert.match(text, /添加决策/)
+  await renderer.click(renderer.allHosts(n => n.type === 'button' && renderer.textOf(n).trim() === '取消').at(-1))
+  await tick()
+})
+
+test('native conversation project view: auto-registers the session workspace, shows init when .project is missing, initializes on click, and renders README/SUMMARY/user docs', async () => {
+  const ws = 'C:/work/manual-project'
+  const overviewUninitialized = {
+    initialized: false, workspacePath: ws, manifest: { name: 'manual-project', description: '', stack: [], modules: {} },
+    files: [], counts: { files: 0, features: 0, issues: 0, plans: 0, decisions: 0, tasks: 0, docs: 0 },
+    items: { features: [], issues: [], plans: [], decisions: [], tasks: [], docs: [] }, summary: '',
+  }
+  const overviewInitialized = {
+    initialized: true, workspacePath: ws, manifest: { name: 'manual-project', description: '手动测试项目', stack: [], modules: {} },
+    files: [
+      { path: 'README.md', kind: 'doc', size: 20, modTime: 1 },
+      { path: 'SUMMARY.md', kind: 'doc', size: 20, modTime: 1 },
+      { path: 'docs/guide.md', kind: 'docs', size: 20, modTime: 1 },
+    ],
+    counts: { files: 3, features: 0, issues: 0, plans: 0, decisions: 0, tasks: 0, docs: 1 },
+    items: { features: [], issues: [], plans: [], decisions: [], tasks: [], docs: [] },
+    summary: '项目摘要正文',
+  }
+  let projectGets = 0
+  let initialized = false
+  let registered = 0
+  const commands = []
+  const { renderer, client } = loadClient(async (url, options = {}) => {
+    const u = String(url)
+    if (u.includes('/project/file?')) {
+      const q = new URLSearchParams(u.split('?')[1] || '')
+      const file = q.get('file')
+      if (file === 'README.md') return jsonResponse({ ok: true, file: { path: file, content: '# 项目规则\n\n必须遵守项目规则。' } })
+      if (file === 'SUMMARY.md') return jsonResponse({ ok: true, file: { path: file, content: '<!-- CREW:SUMMARY:BEGIN -->\n# 项目摘要\n\n当前有 1 个任务。\n<!-- CREW:SUMMARY:END -->' } })
+      if (file === 'docs/guide.md') return jsonResponse({ ok: true, file: { path: file, content: '# 用户手册\n\n这是人写的项目文档。' } })
+      throw new Error(`unexpected project file ${file}`)
+    }
+    if (u.includes('/project?')) {
+      projectGets++
+      if (projectGets === 1) {
+        return {
+          ok: false, status: 403, headers: { get: () => 'application/json' },
+          json: async () => ({ ok: false, error: { code: 'workspace_not_bound', message: '该工作区没有被任何群聊绑定，也不能通过 Crew API 访问' } }),
+        }
+      }
+      return jsonResponse({ ok: true, mode: 'host', project: initialized ? overviewInitialized : overviewUninitialized })
+    }
+    if (u.includes('/command')) {
+      const body = JSON.parse(options.body || '{}')
+      commands.push(body)
+      if (body.command === 'project.register') {
+        registered++
+        return jsonResponse({ ok: true, mode: 'host', command: body.command, result: { created: true, project: { workspacePath: ws, name: 'manual-project' } } })
+      }
+      if (body.command === 'project.init') {
+        initialized = true
+        return jsonResponse({ ok: true, mode: 'host', command: body.command, result: { initialized: true }, project: overviewInitialized })
+      }
+      return jsonResponse({ ok: true, result: {} })
+    }
+    return jsonResponse({ ok: true })
+  })
+  const useSessions = selector => selector({ byId: { 'sess-1': { cwd: ws }, 'sess-2': { cwd: 'C:/work/other' } } })
+  renderer.mount(renderer.React.createElement(client.CrewConversationProjectView, { sessionId: 'sess-1', useSessions }))
+  for (let i = 0; i < 6; i++) await tick()
+  let text = renderer.textOf(renderer.root())
+  assert.match(text, /项目文档/)
+  assert.match(text, /manual-project/)
+  assert.match(text, /当前工作区还没有 \.project 项目文档/)
+  assert.equal(commands[0].command, 'project.register', 'an unregistered native workspace is registered before reading/initializing .project')
+  assert.equal(commands[0].payload.path, ws)
+  assert.equal(registered, 1)
+  const initButton = renderer.find(n => n.type === 'button' && renderer.textOf(n).includes('初始化 .project'))
+  assert.ok(initButton, 'the missing-.project state shows an initialize button')
+  await renderer.click(initButton)
+  for (let i = 0; i < 8; i++) await tick()
+  text = renderer.textOf(renderer.root())
+  const initCall = commands.find(c => c.command === 'project.init')
+  assert.ok(initCall, 'clicking initialize sends project.init')
+  assert.equal(initCall.payload.path, ws)
+  assert.match(text, /规则说明/)
+  assert.match(text, /必须遵守项目规则/)
+  assert.match(text, /项目摘要/)
+  assert.match(text, /当前有 1 个任务/)
+  assert.doesNotMatch(text, /CREW:SUMMARY/, 'generated summary markers are hidden')
+  assert.match(text, /用户文档 · guide\.md/)
+  assert.match(text, /这是人写的项目文档/)
+  assert.doesNotMatch(text, /当前工作区还没有 \.project 项目文档/, 'init button disappears after initialization')
+  assert.ok(!text.includes('项目工作区列表'), 'the view is only the project-docs block, not the plugin projects management page')
+  renderer.mount(renderer.React.createElement('div'))
+})
+
+test('decision cards cap height at 250px, show a truncated summary, color-code enforcement levels, and expose a full-text detail modal', async () => {
+  const stylesSource = readFileSync(join(rootDir, 'src', 'client', 'styles.js'), 'utf8')
+  assert.match(stylesSource, /\.crew-decision-card \{[^}]*max-height: 250px[^}]*overflow: hidden/)
+  assert.match(stylesSource, /\.crew-decision-card\.level-strict \{[^}]*--crew-decision-accent: var\(--dsw-alias-state-error-primary\)/)
+  assert.match(stylesSource, /\.crew-decision-card\.level-standard \{[^}]*--crew-decision-accent: var\(--dsw-alias-brand-primary\)/)
+  assert.match(stylesSource, /\.crew-decision-card\.level-advisory \{[^}]*--crew-decision-accent: var\(--dsw-alias-state-warn-primary\)/)
+
+  const longTail = '仅详情可见的尾部规则标记'
+  const longBody = '任务里不要加真人点击、上传部署等任务项，只写开发内容；测试任务本身不进开发任务。' + '附加规则：'.repeat(70) + longTail
+  const overviewWithDecisions = {
+    ...overview,
+    counts: { ...overview.counts, decisions: 2 },
+    files: [
+      ...overview.files,
+      { path: 'decisions/D-001-strict.md', kind: 'decisions', size: 10, modTime: 1 },
+      { path: 'decisions/D-002-advisory.md', kind: 'decisions', size: 10, modTime: 1 },
+    ],
+    items: {
+      ...overview.items,
+      decisions: [
+        { id: 'D-001', title: '任务只写开发内容', status: 'accepted', level: 'strict', scope: 'global', feature: '', date: '2026-12-25', file: 'decisions/D-001-strict.md', content: longBody },
+        { id: 'D-002', title: '导出报表建议', status: 'accepted', level: 'advisory', scope: 'global', feature: '', date: '2026-12-24', file: 'decisions/D-002-advisory.md', content: '尽量在导出前提示用户范围。' },
+      ],
+    },
+  }
+  const { renderer, client } = loadClient(async (url) => {
+    const u = String(url)
+    if (u.includes('/project/file?')) return jsonResponse({ ok: true, file: { content: '# README', size: 8, modTime: 1 }, overview: overviewWithDecisions })
+    if (u.includes('/project?')) return jsonResponse({ ok: true, project: overviewWithDecisions })
+    return jsonResponse({ ok: true, result: {}, project: overviewWithDecisions })
+  })
+  renderer.mount(renderer.React.createElement(client.HostProjectsView, {
+    state: { rooms: [] },
+    projects: [{ workspacePath: workspace, name: '演示项目', initialized: true, rooms: [] }],
+    notify() {},
+  }))
+  await tick(); await tick(); await tick()
+  await renderer.click(renderer.allHosts(n => n.type === 'button' && renderer.textOf(n).includes('(decision)'))[0])
+  await tick()
+  const cards = renderer.allHosts(n => n.props && String(n.props.className || '').split(/\s+/).includes('crew-decision-card'))
+  assert.equal(cards.length, 2)
+  assert.ok(cards.some(c => String(c.props.className).includes('level-strict')))
+  assert.ok(cards.some(c => String(c.props.className).includes('level-advisory')))
+  const bodies = renderer.allHosts(n => n.props && String(n.props.className || '').split(/\s+/).includes('crew-decision-body'))
+  assert.equal(bodies.length, 2)
+  const truncated = bodies.map(b => renderer.textOf(b)).find(t => t.startsWith('任务里不要加真人点击'))
+  assert.ok(truncated && truncated.endsWith('…'), 'long rule body is truncated in the list block')
+  assert.ok(truncated.length < longBody.length, 'preview is shorter than the full rule')
+  assert.ok(!renderer.textOf(renderer.root()).includes(longTail), 'list does not render the full unbounded rule body')
+  const viewButtons = renderer.allHosts(n => n.type === 'button' && renderer.textOf(n).trim() === '查看')
+  assert.equal(viewButtons.length, 2)
+  await renderer.click(viewButtons[0])
+  await tick()
+  const modalText = renderer.textOf(renderer.root())
+  assert.match(modalText, /决策详情 · D-001/)
+  assert.match(modalText, /任务里不要加真人点击、上传部署等任务项/)
+  assert.ok(modalText.includes(longTail), 'detail modal shows the full rule text')
 })

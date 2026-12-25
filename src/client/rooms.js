@@ -1,5 +1,5 @@
 // ── Rooms view: room list + chat + task/member/settings panel ──────────────
-function RoomsView({ state, notify, onSelectRoom, onCreateRoom, onSendMessage, onSaveTask, onDeleteTask, onSaveRoom, projects = DEMO_PROJECTS, onCancelRoom, canCancel = false, onOpenTrace, pendingRequests = [], onAnswerHitl, executionMode = 'demo', scriptedReplies = false, composeRequest = null }) {
+function RoomsView({ state, notify, onSelectRoom, onCreateRoom, onSendMessage, onSaveTask, onDeleteTask, onSaveRoom, projects = DEMO_PROJECTS, onCancelRoom, canCancel = false, onOpenTrace, pendingRequests = [], onAnswerHitl, executionMode = 'demo', scriptedReplies = false, composeRequest = null, onComposeConsumed = null }) {
   const { rooms, employees, messages, tasks, activeRoomId } = state;
   // R03: Host mode passes [] when /projects is unavailable/not ready; never
   // substitute static demo paths for real room bindings.
@@ -14,6 +14,9 @@ function RoomsView({ state, notify, onSelectRoom, onCreateRoom, onSendMessage, o
     if (composeRequest && composeRequest.path) {
       setNewRoomProjectPath(composeRequest.path);
       setNewRoomOpen(true);
+      // One-shot request: clear it after opening so remounting the rooms view
+      // (for example after clicking a sidebar room) never replays the dialog.
+      if (typeof onComposeConsumed === 'function') onComposeConsumed();
     }
   }, [composeRequest && composeRequest.seq]);
   const room = rooms.find(r => r.id === activeRoomId) || null;

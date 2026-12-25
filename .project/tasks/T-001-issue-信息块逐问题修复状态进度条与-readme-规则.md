@@ -5,6 +5,8 @@ status: done
 priority: high
 assignee: lead
 createdAt: 2026-12-24
+archived: true
+archivedAt: 2026-12-25
 ---
 # Issue 信息块逐问题修复状态进度条与 README 规则
 

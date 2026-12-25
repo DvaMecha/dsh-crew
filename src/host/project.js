@@ -3,6 +3,7 @@
 // escapes. Structured operations are thin, rule-aware wrappers over the same
 // file protocol the UI uses (and that employee tools will use later).
 import { mkdir, readFile, writeFile, rename, readdir, realpath, lstat, stat, unlink, rm } from 'node:fs/promises'
+import fsp from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { tmpdir } from 'node:os'
 import { createHash } from 'node:crypto'
@@ -16,6 +17,10 @@ import {
   replaceFixRoundsSection, parseTaskChecklist, taskCompletionOf, extractBodySection, normalizeFixText,
   parseIssueProblems, normalizeIssueProblems,
   problemSeverityFromIssue,
+  normalizeFeatureStatus, normalizeFeatureVersion, isFeatureArchived,
+  featureBodyText, featureSummaryFromBody, parseMarkdownSections,
+  activeItems,
+  normalizeDecisionLevel, normalizeDecisionScope, normalizeDecisionStatus,
 } from './project-format.js'
 
 const MAX_READ_BYTES = 1024 * 1024
@@ -194,8 +199,16 @@ export class ProjectKnowledge {
   async #writeAtomic(abs, content) {
     await mkdir(dirname(abs), { recursive: true })
     const tmp = `${abs}.tmp-${process.pid}-${++writeSeq}`
-    await writeFile(tmp, content, 'utf8')
-    await rename(tmp, abs)
+    // Use the fs/promises default object for write/rename so tests can inject
+    // a deterministic failure into the atomic-replace step (fault injection)
+    // without touching the rest of the module's named fs imports.
+    await fsp.writeFile(tmp, content, 'utf8')
+    try {
+      await fsp.rename(tmp, abs)
+    } catch (err) {
+      try { await unlink(tmp) } catch { /* best-effort temp cleanup */ }
+      throw err
+    }
   }
 
   // Authoritative item reader: no display budgets (MAX_FILES / MAX_SCAN_BYTES)
@@ -274,7 +287,7 @@ export class ProjectKnowledge {
         if (!item.id) item.id = stem
         if (!item.title) item.title = stem
         if (kind !== 'docs' && !item.status) item.status = kind === 'issues' ? 'open' : kind === 'decisions' ? 'proposed' : kind === 'tasks' ? 'todo' : 'planned'
-        const parsedBody = kind === 'issues' || kind === 'plans' || kind === 'tasks' ? splitFrontmatter(entry.text).body : ''
+        const parsedBody = kind === 'issues' || kind === 'plans' || kind === 'tasks' || kind === 'features' || kind === 'decisions' ? splitFrontmatter(entry.text).body : ''
         if (kind === 'issues') {
           item.status = normalizeIssueStatus(item.status)
           item.type = normalizeIssueType(item.type)
@@ -314,6 +327,35 @@ export class ProjectKnowledge {
           item.checklist = parseTaskChecklist(parsedBody)
           item.body = parsedBody
           item.completion = taskCompletionOf(item)
+        } else if (kind === 'features') {
+          item.status = normalizeFeatureStatus(item.status)
+          item.version = normalizeFeatureVersion(item.version ?? item.release)
+          item.modules = normalizeList(item.modules ?? item.module ?? item.tags)
+          item.summary = String(item.summary || item.intro || '').trim() || featureSummaryFromBody(parsedBody)
+          item.files = normalizeList(item.files ?? item.paths)
+          item.related = normalizeList(item.related ?? item.relations ?? item.links ?? item.refs)
+          item.supersedes = normalizeList(item.supersedes ?? item.replaces ?? item.previous ?? item.previousVersion)
+          item.supersededBy = normalizeList(item.supersededBy ?? item.replacedBy)
+          item.archived = isFeatureArchived(item)
+          item.body = parsedBody
+          item.sections = parseMarkdownSections(parsedBody)
+          item.description = extractBodySection(parsedBody, '功能描述') || extractBodySection(parsedBody, '功能说明') || ''
+          item.implementation = extractBodySection(parsedBody, '实现方法') || extractBodySection(parsedBody, '实现说明') || ''
+          item.relatedContent = extractBodySection(parsedBody, '关联内容') || ''
+          item.notes = extractBodySection(parsedBody, '处理说明') || extractBodySection(parsedBody, '处理方式') || extractBodySection(parsedBody, '为什么这么处理') || ''
+          if (!item.description && !item.implementation && !item.relatedContent && !item.notes) {
+            item.description = featureBodyText(parsedBody)
+          }
+        } else if (kind === 'decisions') {
+          item.status = normalizeDecisionStatus(item.status)
+          item.level = normalizeDecisionLevel(item.level ?? item.enforcement ?? item.strength)
+          const featureRefs = normalizeList(item.feature ?? item.featureId ?? item.features ?? item.scopeFeature)
+          item.feature = featureRefs[0] || ''
+          item.scope = normalizeDecisionScope(item.scope ?? item.appliesTo ?? item.target, item.feature)
+          if (item.scope === 'global') item.feature = ''
+          item.body = parsedBody
+          item.content = featureBodyText(parsedBody)
+          item.date = String(item.date ?? item.createdAt ?? '')
         }
         if ((kind === 'issues' || kind === 'tasks') && (item.archived === true || item.archived === 'true')) continue
         items[kind].push(item)
@@ -348,6 +390,7 @@ export class ProjectKnowledge {
     const summary = renderSummary({ manifest, items, generatedAt })
     const counts = { files: files.length }
     for (const kind of ITEM_KINDS) counts[kind] = items[kind].length
+    counts.features = items.features.filter(f => activeItems('features', f)).length
     return {
       initialized: true, workspacePath: rootReal, projectDir, manifest, files, items, summary,
       summaryFile: files.some(f => f.path === SUMMARY_FILE), counts, generatedAt,
@@ -429,11 +472,9 @@ export class ProjectKnowledge {
       if (existing.isSymbolicLink() || !existing.isFile()) throw new CrewError('invalid_path', '目标已存在且不是普通文件')
       if (existing.size > MAX_READ_BYTES) throw new CrewError('file_too_large', '目标文件过大', 413)
       const oldText = await readFile(target.abs, 'utf8')
-      if (rel.startsWith('decisions/') && /\.(md|markdown)$/i.test(rel)) {
-        const oldBody = splitFrontmatter(oldText).body.trim()
-        const newBody = splitFrontmatter(content).body.trim()
-        if (oldBody !== newBody) throw new CrewError('decision_append_only', '已记录的决策正文不可修改；请追加一条新决策并把旧条目标记为 superseded', 409)
-      }
+      // Decisions are user-managed rules: manual edits (via the decision
+      // editor or manual file write) are allowed. AI-facing tools remain
+      // append-only; see crew_append_decision / crew_update_project_status.
     }
     await this.#writeAtomic(target.abs, content)
     await this.#syncSummaryUnlocked(rootReal)
@@ -505,6 +546,20 @@ export class ProjectKnowledge {
     return `${prefix}-${String(max + 1).padStart(3, '0')}`
   }
 
+  async #validateDecisionFeature(rootReal, ref) {
+    const key = String(ref || '').trim().replace(/\\/g, '/').replace(/^\.project\//, '').replace(/^\.\//, '')
+    if (!key) throw new CrewError('decision_feature_required', '功能级决策需要指定关联功能 id 或文件', 400)
+    const features = await this.#listKindFiles(rootReal, 'features')
+    const hit = features.find(f => {
+      const id = String(f.data.id || '').trim()
+      const rel = f.rel.replace(/\\/g, '/')
+      return id === key || rel === key || rel === `features/${key}` || f.name === key
+        || f.name.replace(/\.(md|markdown)$/i, '') === key || f.name.startsWith(`${key}-`)
+    })
+    if (!hit) throw new CrewError('decision_feature_not_found', `找不到关联功能：${String(ref)}`, 400)
+    return String(hit.data.id || hit.name.replace(/\.(md|markdown)$/i, ''))
+  }
+
   async updateStatus(workspacePath, payload = {}) {
     const kind = payload.kind
     if (!ITEM_KINDS.includes(kind)) throw new CrewError('invalid_item_kind', `未知的项目条目类型：${kind}`)
@@ -513,7 +568,8 @@ export class ProjectKnowledge {
     const rawStatus = String(payload.status || '')
     const status = kind === 'issues' ? normalizeIssueStatus(rawStatus, '')
       : kind === 'tasks' ? normalizeTaskStatus(rawStatus, '')
-        : kind === 'plans' ? normalizePlanStatus(rawStatus, '') : rawStatus
+        : kind === 'plans' ? normalizePlanStatus(rawStatus, '')
+          : kind === 'features' ? normalizeFeatureStatus(rawStatus, '') : rawStatus
     if (!allowed.includes(status)) throw new CrewError('invalid_status', `${kind} 不支持状态 ${status}（允许：${allowed.join(' / ')}）`)
     const rootReal = await this.resolveWorkspace(workspacePath)
     return withWorkspaceLock(rootReal, async () => {
@@ -847,6 +903,16 @@ export class ProjectKnowledge {
       if (title.length > 200) throw new CrewError('title_too_long', '标题过长（最多 200 字）')
       const status = payload.status === undefined ? 'accepted' : String(payload.status)
       if (!['proposed', 'accepted'].includes(status)) throw new CrewError('invalid_status', '新决策状态只能是 proposed 或 accepted')
+      const levelInput = payload.level ?? payload.enforcement ?? payload.strength
+      const level = levelInput === undefined ? 'standard' : normalizeDecisionLevel(levelInput, '')
+      if (!level) throw new CrewError('invalid_decision_level', `决策执行力度无效：${String(levelInput)}（允许：strict 严格执行 / standard 规范 / advisory 建议）`)
+      let featureRef = normalizeList(payload.feature ?? payload.featureId ?? payload.features)[0] || ''
+      const scopeInput = payload.scope ?? payload.appliesTo ?? payload.target
+      const scopeExplicit = scopeInput !== undefined && scopeInput !== null && String(scopeInput).trim() !== ''
+      const scope = scopeExplicit ? normalizeDecisionScope(scopeInput, featureRef, '') : normalizeDecisionScope('', featureRef)
+      if (!scope) throw new CrewError('invalid_decision_scope', `决策适用范围无效：${String(scopeInput)}（允许：global 全局 / feature 特定功能）`)
+      if (scope === 'feature') featureRef = await this.#validateDecisionFeature(rootReal, featureRef)
+      else featureRef = ''
 
       let old = null
       const supersedes = payload.supersedes ? String(payload.supersedes).trim() : ''
@@ -861,6 +927,8 @@ export class ProjectKnowledge {
         const rel = `decisions/${id}-${slugify(title, 'decision')}.md`
         const text = replaceFrontmatterFields(`${body}\n`, {
           id, title, status, date: today(),
+          level, scope,
+          ...(scope === 'feature' ? { feature: featureRef } : {}),
           ...(supersedes ? { supersedes } : {}),
         })
         try {
@@ -877,9 +945,83 @@ export class ProjectKnowledge {
           }
           superseded = oldId
         }
-        return { id, file: rel, status, supersedes: superseded }
+        return { id, file: rel, status, level, scope, feature: featureRef, supersedes: superseded }
       }
       throw new CrewError('id_allocation_failed', '无法分配唯一的决策编号，请重试', 409)
+    })
+  }
+
+  // Manual user edit of a decision rule (title, body, enforcement level and
+  // scope). AI tools deliberately do not expose this method; only the human
+  // decision editor invokes project.updateDecision.
+  async updateDecision(workspacePath, payload = {}) {
+    const rootReal = await this.resolveWorkspace(workspacePath)
+    return withWorkspaceLock(rootReal, async () => {
+      const hasOwn = key => Object.prototype.hasOwnProperty.call(payload || {}, key)
+      const item = await this.#findItem(rootReal, 'decisions', { id: payload.id, file: payload.file })
+      const oldTitle = String(item.data.title || '').trim() || item.name.replace(/\.(md|markdown)$/i, '')
+      const title = hasOwn('title') ? String(payload.title || '').trim() : oldTitle
+      if (!title) throw new CrewError('title_required', '请填写决策标题')
+      if (title.length > 200) throw new CrewError('title_too_long', '标题过长（最多 200 字）')
+      let status
+      if (hasOwn('status')) {
+        status = normalizeDecisionStatus(payload.status, '')
+        if (!status) throw new CrewError('invalid_status', `决策状态无效：${String(payload.status)}（允许：accepted / proposed / superseded / rejected）`)
+      } else {
+        status = normalizeDecisionStatus(item.data.status)
+      }
+      let level
+      if (hasOwn('level')) {
+        level = normalizeDecisionLevel(payload.level, '')
+        if (!level) throw new CrewError('invalid_decision_level', `决策执行力度无效：${String(payload.level)}（允许：strict 严格执行 / standard 规范 / advisory 建议）`)
+      } else {
+        level = normalizeDecisionLevel(item.data.level ?? item.data.enforcement ?? item.data.strength)
+      }
+      const oldFeatureRef = normalizeList(item.data.feature ?? item.data.featureId ?? item.data.features)[0] || ''
+      let featureRef = hasOwn('feature') ? (normalizeList(payload.feature ?? payload.featureId)[0] || '') : oldFeatureRef
+      const scopeInput = hasOwn('scope') ? payload.scope : (item.data.scope ?? item.data.appliesTo ?? item.data.target)
+      const scopeExplicit = scopeInput !== undefined && scopeInput !== null && String(scopeInput).trim() !== ''
+      const scope = scopeExplicit ? normalizeDecisionScope(scopeInput, featureRef, '') : normalizeDecisionScope('', featureRef)
+      if (!scope) throw new CrewError('invalid_decision_scope', `决策适用范围无效：${String(scopeInput)}（允许：global 全局 / feature 特定功能）`)
+      if (scope === 'feature') featureRef = await this.#validateDecisionFeature(rootReal, featureRef)
+      else featureRef = ''
+
+      const existingBody = splitFrontmatter(item.text).body
+      let bodyText
+      if (hasOwn('body')) {
+        const raw = String(payload.body || '').trim()
+        bodyText = raw ? (/^\s*#\s+/.test(raw) ? raw : `# ${title}\n\n${raw}`) : `# ${title}\n\n（待补充规则内容）`
+      } else {
+        const trimmed = existingBody.replace(/^\r?\n/, '')
+        bodyText = title !== oldTitle && /^\s*#\s+.*$/m.test(trimmed)
+          ? trimmed.replace(/^\s*#\s+.*$/m, `# ${title}`)
+          : trimmed
+      }
+      const fields = {
+        title, status, level, scope,
+        feature: scope === 'feature' ? featureRef : null,
+        date: item.data.date ?? today(),
+        updatedAt: today(),
+      }
+      const withFrontmatter = replaceFrontmatterFields(item.text, fields)
+      const frontMatch = withFrontmatter.match(/^(---\r?\n[\s\S]*?\r?\n---\r?\n?)/)
+      const nextText = frontMatch
+        ? `${frontMatch[1]}${/^\r?\n/.test(bodyText) ? '' : '\n'}${bodyText}`
+        : bodyText
+      await this.#writeFileUnlocked(rootReal, item.rel, nextText)
+      const id = String(item.data.id || payload.id || '').trim() || item.name.replace(/\.(md|markdown)$/i, '')
+      return { id, file: item.rel, updated: true, status, level, scope, feature: featureRef }
+    })
+  }
+
+  // Manual deletion of a decision. AI tools never expose this operation.
+  async deleteDecision(workspacePath, payload = {}) {
+    const rootReal = await this.resolveWorkspace(workspacePath)
+    return withWorkspaceLock(rootReal, async () => {
+      const item = await this.#findItem(rootReal, 'decisions', { id: payload.id, file: payload.file })
+      await unlink(item.abs)
+      await this.#syncSummaryUnlocked(rootReal)
+      return { id: String(item.data.id || payload.id || '').trim(), file: item.rel, deleted: true }
     })
   }
 
@@ -1023,6 +1165,190 @@ export class ProjectKnowledge {
     })
   }
 
+  // Create or update a structured feature block ("功能块") and, when a new
+  // version supersedes older feature(s), archive those old versions and point
+  // them at the new one. Never touches anything outside .project/features/.
+  async saveFeature(workspacePath, payload = {}) {
+    const rootReal = await this.resolveWorkspace(workspacePath)
+    return withWorkspaceLock(rootReal, async () => {
+      await this.#requireProjectDir(rootReal)
+      const hasOwn = key => Object.prototype.hasOwnProperty.call(payload || {}, key)
+      const existing = (payload.id || payload.file)
+        ? await this.#findItem(rootReal, 'features', { id: payload.id, file: payload.file })
+        : null
+      const existingBody = existing ? splitFrontmatter(existing.text).body : ''
+      const title = String((hasOwn('title') ? payload.title : existing && existing.data.title) || '').trim()
+      if (!title) throw new CrewError('title_required', '功能块需要标题')
+      if (title.length > 200) throw new CrewError('title_too_long', '标题过长（最多 200 字）')
+      let status
+      if (hasOwn('status')) {
+        status = normalizeFeatureStatus(payload.status, '')
+        if (!status) throw new CrewError('invalid_status', `功能不支持状态 ${String(payload.status)}（允许：${STATUS_BY_KIND.features.join(' / ')}）`)
+      } else {
+        status = existing ? normalizeFeatureStatus(existing.data.status, 'planned') : 'done'
+      }
+      const version = hasOwn('version')
+        ? normalizeFeatureVersion(payload.version)
+        : normalizeFeatureVersion(existing ? (existing.data.version ?? existing.data.release) : '1')
+      const modules = hasOwn('modules')
+        ? normalizeList(payload.modules)
+        : hasOwn('module') ? normalizeList(payload.module)
+          : existing ? normalizeList(existing.data.modules ?? existing.data.module ?? existing.data.tags) : []
+      const files = hasOwn('files')
+        ? normalizeList(payload.files)
+        : existing ? normalizeList(existing.data.files ?? existing.data.paths) : []
+      const related = hasOwn('related')
+        ? normalizeList(payload.related)
+        : existing ? normalizeList(existing.data.related ?? existing.data.relations ?? existing.data.links ?? existing.data.refs) : []
+      const supersedes = hasOwn('supersedes')
+        ? normalizeList(payload.supersedes)
+        : existing ? normalizeList(existing.data.supersedes ?? existing.data.replaces ?? existing.data.previous ?? existing.data.previousVersion) : []
+
+      const sectionAliases = {
+        description: ['功能描述', '功能说明', '描述'],
+        implementation: ['实现方法', '实现说明', '实现'],
+        relatedContent: ['关联内容', '关联'],
+        notes: ['处理说明', '处理方式', '为什么这么处理', '说明'],
+      }
+      const readExistingSection = key => {
+        for (const heading of sectionAliases[key]) {
+          const text = extractBodySection(existingBody, heading)
+          if (text) return text
+        }
+        return ''
+      }
+      const sectionTouched = Object.keys(sectionAliases).some(key => hasOwn(key))
+      const canonicalHeadings = new Set(Object.values(sectionAliases).flat())
+      const existingSections = parseMarkdownSections(existingBody)
+      const hasCanonicalSection = existingSections.some(s => canonicalHeadings.has(s.title))
+      const extraSections = hasCanonicalSection ? existingSections.filter(s => !canonicalHeadings.has(s.title)) : []
+      const legacyBody = existing ? featureBodyText(existingBody) : ''
+      const description = hasOwn('description')
+        ? String(payload.description || '').trim()
+        : existing ? (readExistingSection('description') || legacyBody) : ''
+      const implementation = hasOwn('implementation')
+        ? String(payload.implementation || '').trim()
+        : existing ? readExistingSection('implementation') : ''
+      const relatedContent = hasOwn('relatedContent')
+        ? String(payload.relatedContent || '').trim()
+        : existing ? readExistingSection('relatedContent') : ''
+      const notes = hasOwn('notes')
+        ? String(payload.notes || '').trim()
+        : existing ? readExistingSection('notes') : ''
+      let summary = hasOwn('summary')
+        ? String(payload.summary || '').trim().slice(0, 4000)
+        : existing ? (String(existing.data.summary || existing.data.intro || '').trim() || featureSummaryFromBody(existingBody)) : ''
+      if (!summary) summary = featureSummaryFromBody(description)
+
+      const featureFiles = await this.#listKindFiles(rootReal, 'features')
+      const normRef = value => String(value || '').trim().replace(/\\/g, '/').replace(/^\.project\//, '').replace(/^\.\//, '')
+      const existingId = existing ? String(existing.data.id || '').trim() : ''
+      const existingFile = existing ? normRef(existing.rel) : ''
+      const archiveTargets = []
+      for (const ref of supersedes) {
+        const key = normRef(ref)
+        if (!key) continue
+        if (existing && (key === existingId || key === existingFile || key === existing.name || key === existing.name.replace(/\.(md|markdown)$/i, ''))) {
+          throw new CrewError('feature_supersedes_self', '功能块不能取代自己', 400)
+        }
+        const hit = featureFiles.find(f => {
+          if (existing && f.rel === existing.rel) return false
+          const id = String(f.data.id || '').trim()
+          const rel = normRef(f.rel)
+          return id === key || rel === key || rel === `features/${key}` || f.name === key
+            || f.name.replace(/\.(md|markdown)$/i, '') === key || f.name.startsWith(`${key}-`)
+        })
+        if (!hit) throw new CrewError('feature_supersedes_not_found', `找不到被取代的旧版本功能：${String(ref)}`, 400)
+        if (!archiveTargets.some(t => t.rel === hit.rel)) archiveTargets.push(hit)
+      }
+
+      let bodyText
+      if (existing && !sectionTouched) {
+        bodyText = existingBody
+        if (String(existing.data.title || '').trim() !== title) {
+          if (/^\s*#\s+.*$/m.test(bodyText)) bodyText = bodyText.replace(/^\s*#\s+.*$/m, `# ${title}`)
+          else bodyText = `# ${title}\n\n${featureBodyText(bodyText)}`.trimEnd() + '\n'
+        }
+      } else {
+        const parts = [`# ${title}`]
+        if (description) parts.push('## 功能描述', description)
+        if (implementation) parts.push('## 实现方法', implementation)
+        if (relatedContent) parts.push('## 关联内容', relatedContent)
+        if (notes) parts.push('## 处理说明', notes)
+        for (const section of extraSections) parts.push(`## ${section.title}`, section.content)
+        if (parts.length === 1) parts.push('', '（待补充功能描述）')
+        bodyText = `${parts.join('\n\n')}\n`
+      }
+
+      const fields = {
+        title, status, version, modules, summary, files,
+        related: related.length ? related : null,
+        supersedes: supersedes.length ? supersedes : null,
+        updatedAt: today(),
+      }
+      let savedId = existingId
+      let savedFile = existing ? existing.rel : ''
+      let created = false
+      const archived = archiveTargets.map(t => String(t.data.id || t.rel))
+      // Transactional commit: every overwritten/created file is recorded so a
+      // failure in any later archive write or in the final SUMMARY sync rolls
+      // the whole operation back to the pre-call state.
+      const rollback = []
+      try {
+        if (existing) {
+          if (!savedId) savedId = existing.name.replace(/\.(md|markdown)$/i, '')
+          const withFrontmatter = replaceFrontmatterFields(existing.text, fields)
+          const frontMatch = withFrontmatter.match(/^(---\r?\n[\s\S]*?\r?\n---\r?\n?)/)
+          const nextText = frontMatch
+            ? `${frontMatch[1]}${/^\r?\n/.test(bodyText) ? '' : '\n'}${bodyText}`
+            : bodyText
+          rollback.push({ kind: 'restore', abs: existing.abs, text: existing.text })
+          await this.#writeAtomic(existing.abs, nextText)
+        } else {
+          const createFields = Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== null && value !== undefined))
+          for (let attempt = 0; attempt < 50; attempt++) {
+            savedId = await this.#nextId(rootReal, 'features', 'F')
+            savedFile = `features/${savedId}-${slugify(title, 'feature')}.md`
+            const text = replaceFrontmatterFields(bodyText, { id: savedId, ...createFields, createdAt: today() })
+            const resolved = await this.#resolveSafe(rootReal, savedFile)
+            await mkdir(dirname(resolved.abs), { recursive: true })
+            try {
+              await writeFile(resolved.abs, text, { encoding: 'utf8', flag: 'wx' })
+              rollback.push({ kind: 'delete', abs: resolved.abs })
+              created = true
+              break
+            } catch (err) {
+              if (err && err.code === 'EEXIST') continue
+              throw err
+            }
+          }
+          if (!created) throw new CrewError('id_allocation_failed', '无法分配唯一的功能编号，请重试', 409)
+        }
+        for (const target of archiveTargets) {
+          rollback.push({ kind: 'restore', abs: target.abs, text: target.text })
+          await this.#writeAtomic(target.abs, replaceFrontmatterFields(target.text, {
+            archived: true, archivedAt: today(), supersededBy: savedId,
+          }))
+        }
+        await this.#syncSummaryUnlocked(rootReal)
+      } catch (err) {
+        const rollbackFailures = []
+        for (const entry of rollback.slice().reverse()) {
+          try {
+            if (entry.kind === 'delete') await unlink(entry.abs)
+            else await this.#writeAtomic(entry.abs, entry.text)
+          } catch (rollbackErr) { rollbackFailures.push(rollbackErr) }
+        }
+        if (rollbackFailures.length) {
+          try { err.rollbackFailures = rollbackFailures.map(e => String(e && e.message || e)) } catch { /* ignore */ }
+        }
+        try { await this.#syncSummaryUnlocked(rootReal) } catch { /* summary heals on next sync */ }
+        throw err
+      }
+      return { id: savedId, file: savedFile, created, status, version, modules, summary, supersedes, archived }
+    })
+  }
+
   async execute(command, payload = {}) {
     switch (command) {
       case 'project.overview': return this.overview(payload.path)
@@ -1030,6 +1356,10 @@ export class ProjectKnowledge {
       case 'project.write': {
         const file = await this.writeFile(payload.path, payload.file, payload.content)
         return { file, overview: await this.overview(payload.path) }
+      }
+      case 'project.saveFeature': {
+        const result = await this.saveFeature(payload.path, payload)
+        return { result, overview: await this.overview(payload.path) }
       }
       case 'project.status': {
         const result = await this.updateStatus(payload.path, payload)
@@ -1072,6 +1402,14 @@ export class ProjectKnowledge {
       }
       case 'project.appendDecision': {
         const result = await this.appendDecision(payload.path, payload)
+        return { result, overview: await this.overview(payload.path) }
+      }
+      case 'project.updateDecision': {
+        const result = await this.updateDecision(payload.path, payload)
+        return { result, overview: await this.overview(payload.path) }
+      }
+      case 'project.deleteDecision': {
+        const result = await this.deleteDecision(payload.path, payload)
         return { result, overview: await this.overview(payload.path) }
       }
       case 'project.upsertTask': {

@@ -158,7 +158,7 @@ lib/                      构建产物（必须与 src 同步；npm test 会检�
 ### 3.5 项目知识（E2）与记忆（E5）
 
 - `.project/` 仅在被某个群聊绑定的工作区内访问；`project.js` 拒绝 `..`、绝对路径/盘符/冒号、symlink/junction 逃逸、`.project` 自身为链接；扩展名白名单 `.md/.markdown/.yaml/.yml/.json/.txt`；读 ≤1MB、写 ≤512KB、状态体 ≤4MB。
-- `SUMMARY.md` 保留（`reserved_file` 403）；derived 摘要由 `project-format.js renderSummary` 确定性生成；决策已有文件正文不可改（`decision_append_only` 409），追加新决策可用 `supersedes` 仅改旧 frontmatter status 为 `superseded`。
+- `SUMMARY.md` 保留（`reserved_file` 403）；derived 摘要由 `project-format.js renderSummary` 确定性生成。（历史 E2 语义：决策已有文件正文不可改 `decision_append_only` 409、追加新决策用 `supersedes` 标旧为 superseded；2026-12-25 起由 §16.2 的新决策规则替换。）
 - 记忆：`MemoryStore` 文件在 `<dataDir>/memories/<employeeId>.md`；写入临时文件+rename；`syncFromState` 在启动与 Host 指令后对齐文件并清理已删员工文件；`employeeId` 仅允许 `[A-Za-z0-9_-]`。字符按 Unicode 码点计；domain `employeeFields/employeeMemorySet/libraryImport` 校验容量，超限 `memory_capacity_exceeded` 409；`employee.memory.set` 是工具/内部写入路径；人工编辑走 `employee.save`。
 - 重要：`memory` 在 state 保留一份镜像字符串用于 UI/导出/迁移；Host 磁盘另有真实记忆文件。所有正规写入都同时更新两者；若人工直接改磁盘文件，下一次 `syncFromState` 会按 state 覆盖（当前设计：state 为 Host 权威，文件是员工可读写的镜像）。审查/后续如需“文件为唯一真相源”，需补读取合并逻辑并迁移（见 §7）。
 
@@ -410,3 +410,59 @@ lib/                      构建产物（必须与 src 同步；npm test 会检�
 - **P1 `scripts/data-backup.mjs` 并发备份误删他人目录**：初版临时目录 `${target}.tmp-${process.pid}` 在同一进程同一秒并发备份时撞名，`mkdir EEXIST` 后 catch 无条件 `rm` 会删除另一调用正在写的目录。改为 `mkdtemp(join(backupsParent, baseName + '.tmp-'))` 原子生成唯一临时目录，仅当 `temp` 确为本次 mkdtemp 成功创建的目录才在 catch 清理；rename 发布成功后立即 `temp=null`。发布目标保持不覆盖：同秒同名并发时 rename 遇到已存在目标会以 `-2`, `-3`… 重试，三个并发同名备份全部成功且 `verifyBackup` 通过、无 `.tmp-` 残留。另加失败清理回归：预置旧命名规则 decoy 目录，含 junction 的源使备份失败后所有 decoy 保留且未遗留新临时目录。
 - **P2 `scripts/data-backup.mjs` `--out` 指向源目录内部**：创建输出目录前先用 `resolvePhysicalPath`（对最深存在祖先 realpath 后拼接未存在尾段）计算物理路径并与 `sourceReal` 比较（Windows 忽略大小写，按路径分隔符判断相同/后代），源目录本身、其后代及经 junction 别名的后代一律以 `backup_output_inside_source` 拒绝，且拒绝发生在任何 `mkdir` 之前；创建后再次 realpath 校验兜底。回归覆盖 `--out=data`、`data/nested`、junction 别名后代均不创建目录，默认 sibling 备份正常。
 - **文档/状态同步**：`tests/concurrency.test.mjs` 4 项、`tests/e8.test.mjs` 7 项；全量 `npm test` **102/102**。本次复审只修复上述 P1/P2 及相应回归/文档，未做正式安装（仍待用户复核后执行）。
+
+## 14. 侧栏群聊一次性请求与 README 只读入口（2026-12-25）
+
+- **侧栏点击群聊误弹「新建群聊」**：两处一次性请求状态未消费导致重放：
+  - `sidebar.js` 的模块级 `crewPendingNewRoom` / `crewPendingRoomOpen` / `crewPendingProjectOpen` 在事件已即时投递后未清空；Crew 面板重新挂载时 `App` effect 再次消费旧 pending，点击侧栏群聊触发 `selectCrewPanelFromSidebar` 挂载后弹出了旧的 NewRoomModal。现 `index.js` 的 `onOpenRoom` / `onOpenProject` / `onNewRoom` 在收到 live 事件时清掉对应 pending（未挂载时仍保留给 mount 消费）。
+  - `App` 的 `composeRequest` 打开新建群聊后从未清空；`RoomsView` 每次重新挂载（点击侧栏群聊会切回 rooms 视图）effect 看到旧 `composeRequest.seq` 都会再次 `setNewRoomOpen(true)`。现 `RoomsView` 接收 `onComposeConsumed`，打开后 App 立即 `setComposeRequest(null)`；同一请求只生效一次。
+- **可视化项目视图的 README 入口**：问题列表 / 方案拓扑 / 任务看板的顶部说明行改为 `.crew-view-hint-row`，最右侧新增 `README` 按钮（`aria-label` 含 `README.md（只读）`）。点击从 Host `GET /project/file?file=README.md` 读取当前工作区 `.project/README.md`，在 `项目规则 · README.md` 弹窗中只读展示；footer 只有「只读 · 规则说明」与「关闭」，没有编辑/保存入口；切换或删除工作区、关闭弹窗时清理查看状态，加载失败显示错误。文档分类的文件视图里 README.md 也设为只读（无编辑/保存按钮，显示「规则说明 · 只读」chip）；Host 侧 `ProjectKnowledge.writeFile` 契约未改。
+- 回归：`tests/rooms-ui.test.mjs` 新增 `composeRequest` 一次性消费/重挂载不重放测试与 pending 清理断言；`tests/project-view-render.test.mjs` 新增任务看板 README 按钮、只读取数、无编辑/保存按钮与关闭测试；`node scripts/build.mjs` 通过，全量测试通过。
+
+## 15. 项目工作区收起、功能块与项目工作流（2026-12-25）
+
+- **项目页左侧工作区列表可收起**：`HostProjectsView` 新增 `listCollapsed` 状态（localStorage key `dsh-crew-projects-list-collapsed`）。展开时标题行有「收起项目工作区列表」icon 按钮（`aria-label`），收起后 `.crew-project-list.collapsed` 宽 46px 窄轨道，只保留「展开项目工作区列表」、添加工作区和数量提示；详情区不受影响。测试覆盖收起/展开、项目行隐藏与恢复。
+- **功能块（feature）格式**：`project-format.js` 新增 `FEATURE_STATUS_LABELS`、`normalizeFeatureStatus`（planned 规划中 / building 实现中 / done 已实现 / dropped 已放弃）、`normalizeFeatureVersion`（去除前导 v，默认 1）、`isFeatureArchived`、`parseMarkdownSections`、`featureBodyText`、`featureSummaryFromBody`。`project.js` 的 scan 为 features 解析：`version`、`modules`（兼容 `module`/`tags`，多模块数组）、`summary`（缺省取正文首段）、`files`（兼容 `paths`）、`related`、`supersedes`、`supersededBy`、`archived`、`body`、`sections`（按 `##` 分节）以及 `description` / `implementation` / `relatedContent` / `notes` 四个标准节（兼容旧纯文本正文与 fixture 文件：无标准节时 `description` 回退为去掉 H1 的正文、`sections=[]`）。archived 旧版本仍保留在文件系统与 `overview.files` 中用于审计和读取，但 `counts.features`、摘要「功能」段与功能页默认列表均排除；功能页提供「显示归档旧版本 (N)」开关。
+- **功能块 Host 写入**：新增 `ProjectKnowledge.saveFeature` 与命令 `project.saveFeature`；标准节名为 `## 功能描述`、`## 实现方法`、`## 关联内容`、`## 处理说明`，更新时未触及正文节则保留原 body（只替换 H1 标题），保留已存在的非标准节。新版本传 `supersedes`（旧 id/文件）会先校验引用（未知 `feature_supersedes_not_found` 400、自引用 `feature_supersedes_self` 400），写入新版本后给旧版本 frontmatter 写 `archived: true`、`archivedAt`、`supersededBy`；新版本 frontmatter 记录 `supersedes`。新建默认 `status: done`；新建与更新都写 `version/modules/summary/files/related`，空 related/supersedes 用 null 移除旧字段（无 frontmatter 的新文件不写空字段）。`updateStatus` 对 features 也经 `normalizeFeatureStatus` 校验。
+- **功能页 UI**：`features` 改为结构化视图（不再走文件树）；`renderFeatureCard` 显示 id/标题/状态/版本/模块 tag/摘要/旧版本位置（`取代旧版本：F-001（.project/features/…）`）/涉及文件/关联条目/正文分节/来源文件/编辑按钮；已归档卡片显示「已归档」「已被 F-002 取代（归档）」且无编辑。`renderFeatureBlocks` 基于全部 feature 的 modules 并集生成模块筛选 chip（全部 / #模块 计数），支持多模块命中任一标签；归档开关仅在存在归档版本时出现。`openModal('features'|'featureEdit')` 提供版本、状态、取代旧版本下拉、模块 tag、摘要、涉及文件、关联条目、功能描述、实现方法、关联内容、处理说明字段；提交走 `project.saveFeature`。`categoryCounts.features` 仅计非归档功能。
+- **AI 工具与工作流**：新增 `crew_save_feature`（走 `requireApproval`，校验/写入/归档由 `saveFeature` 完成），并加入系统提示词工具清单；`#buildPrompt` 增加工作流提醒。`DEFAULT_PROJECT_README` 更新：features 目录说明、规则 8.1 功能块格式、8.2 一般工作流（docs 为手写资料 → 对话需求 → 方案/任务 → 送审与 review issue → 任务问题全部关闭后 done → 方案全部任务 done → 沉淀 feature）、规则 12 补充 docs 默认只读。仓库 `.project/README.md` 已按新默认同步。**决策定位未改动**，等待用户下一步说明。
+- **回归**：`tests/feature-block.test.mjs`（功能块字段/分节/summary/旧版本归档/未知与自引用拒绝/更新保留内容/legacy fixture）；`tests/agents.test.mjs` 新增 `crew_save_feature` 审批与两版本归档测试；`tests/project-view-render.test.mjs` 新增功能块卡片、模块筛选、归档开关、编辑预填与工作区列表收起/展开测试。
+
+## 16. 测试区 Code Review 修复与决策规则（2026-12-25）
+
+### 16.1 三个评审问题修复
+
+- **功能计数 dropped 口径不一致（`2026-12-25-test-area-review-feature-count-dropped`）**：`overview.counts.features` 改用 `activeItems('features', f)`（planned / building / done 且未归档），与 SUMMARY 功能段一致；客户端新增 `projectFeatureCurrent(feature)`（排除 archived 与 dropped），功能页默认列表、分类计数、模块筛选计数和提示「已归档或已放弃」使用同一口径，归档开关更名为「显示归档/已放弃 (N)」。测试新增 dropped 功能：`counts.features=1`、SUMMARY 功能（1）不含 dropped、文件索引仍保留用于审计；UI 默认隐藏 dropped，打开开关后显示并带「已放弃」状态。
+- **saveFeature 多文件归档非原子（`2026-12-25-test-area-review-save-feature-non-atomic`）**：`saveFeature` 改为事务式提交：记录已覆盖/新建文件，逐个写入新版本与 `supersedes` 归档目标，任一步骤或最终 `SUMMARY` 同步失败时按逆序回滚（恢复旧文件正文、删除新建文件），并尽力重新同步 SUMMARY；`#writeAtomic` 使用 `fs/promises` 默认对象（测试可注入 rename 故障），rename 失败清理临时文件。`tests/feature-block.test.mjs` 新增故障注入测试：第二个归档目标 rename 失败后，新功能文件不存在、已归档目标恢复原文、SUMMARY 恢复旧内容，故障解除后同请求可成功并归档两个旧版本。
+- **pending handoff marker 重放竞态（`2026-12-25-test-area-review-pending-marker-replay`）**：`index.js` 新增 `clearPendingSidebarRequests()`，任意一个 live `crew-open-room` / `crew-open-project` / `crew-new-room` 事件被处理后无条件清空三个 marker；mount 时先捕获三个 pending 值再统一清理，再逐个消费，避免跨类型旧 marker 残留。`tests/support/mini-react.mjs` 补齐 `dispatchEvent` / `setInterval` / `clearInterval` 以支持真实 App 生命周期的回归；`tests/rooms-ui.test.mjs` 新增运行时测试：旧 room/project/new-room 三个 marker 挂起 → 收到新的 live room 事件 → 三个 marker 全清 → 重新挂载 App 不再弹出旧新建群聊对话框。
+
+### 16.2 决策规则（全局/功能范围 + 执行力度 + 用户手动管理）
+
+- **格式与解析**：`project-format.js` 新增 `DECISION_LEVELS`（`strict` 严格执行 / `standard` 规范 / `advisory` 建议）、`DECISION_SCOPES`（`global` 全局 / `feature` 特定功能）、`normalizeDecisionLevel` / `normalizeDecisionScope` / `normalizeDecisionStatus`（支持中文别名）；决策 frontmatter：`id/title/status/date/level/scope/feature/updatedAt`。扫描 decisions 时解析 `level/scope/feature/body/content/date`；旧决策无 level/scope 时回退为「规范 / 全局」。摘要的已定决策行包含执行力度、功能范围。
+- **Host 写入/修改/删除**：`appendDecision` 接受 `level/scope/feature`，校验非法力度、缺失功能（`decision_feature_required`）、未知功能（`decision_feature_not_found`）；旧 `supersedes` 兼容保留用于内部/旧测试。新增 `updateDecision`（人工编辑标题、正文、执行力度、适用范围/关联功能，保留 id/file/status/date，写 `updatedAt`）与 `deleteDecision`（删除文件并同步摘要）；命令 `project.updateDecision` / `project.deleteDecision` 只供手动界面调用。`writeFile` 不再拒绝决策手动改正文（原 `decision_append_only` 移除），通用 `deleteItem` 仍拒绝 decisions。
+- **AI 权限**：`crew_append_decision` 只能新增，新增 `level/scope/feature` 参数并移除 `supersedes`（不能借新规则改旧决策）；新增 `crew_update_decision`（必填 `id` + `reason` 用户明确授权说明，仅可按需修改 title/body/level/scope/feature，走 `requireApproval`，审批拒绝则不改），只允许在用户明确要求修改某条决策时使用；AI 没有删除决策的工具。`crew_update_project_status` 的 kind 枚举移除 decisions，execute 对 decisions 直接拒绝；`crew_delete_project_item` 仍只允许 issues/plans/tasks。系统提示词新增「项目生效决策」块：列出 accepted 决策的执行力度、全局/功能范围与正文（最多 12 条 / 每条 800 字），并说明严格执行/规范/建议的含义与「可新增、不能删除、不能主动修改、明确授权并审批后才可修改」；同时把上一轮写死在提示词里的一般工作流移除，改由项目生效决策注入（`crew_save_feature` 描述也改为遵循生效决策）。`docs/README` 默认规则 8.2/11/16 更新；`.project/README.md` 同步；仓库 `.project/decisions/` 记录 D-001「项目开发一般工作流」与 D-002「任务只写开发内容」（均 accepted / standard / global）。
+- **UI 决策页**：`decisions` 改为结构化视图（不再文件树）：长条信息块列表（标题、id、执行力度徽标、全局/功能范围、状态、日期、规则正文、来源文件），用户可「编辑」（标题/执行力度/适用范围/关联功能/规则内容）与「删除」，右上角「新建决策」弹窗同样字段；功能级决策通过功能块 id 关联，列表显示 `针对功能：F-00x · 标题`。卡片提示明确「用户可手动修改或删除；AI 可新增、不能删除、不能主动修改，修改需用户明确授权」。旧决策页/文案中「只追加」描述已更新为规则语义。
+- **回归**：新增 `tests/decision-rules.test.mjs`（字段/别名/校验/手动编辑/删除/旧 fixture 回退）；`tests/agents.test.mjs` 新增决策注入提示词、AI 只能通过审批后修改（`reason` + `requireApproval`，拒绝则不改）、不能删除及状态工具绕过被拒的测试；`tests/project-view-render.test.mjs` 新增决策信息块列表、级别/范围徽标、编辑预填提交、删除命令与新建弹窗测试；`tests/rooms-ui.test.mjs` 新增加 handoff 运行时回归；`tests/feature-block.test.mjs` 新增事务回滚/ dropped 用例。
+- 全量回归：`node scripts/build.mjs` 通过，`npm test` **201/201 通过**。
+
+## 17. 复核修复：Windows junction 安全边界（2026-12-25）
+
+- **问题**：测试区复核提出 `2026-12-25-test-area-rereview-symlink-safety`：在部分 Node/Windows 环境下仅依靠 `lstat().isSymbolicLink()` 会把目录联接（junction）当普通目录，导致 `resetDevData` 遍历/删除外部目录、`backupData` 备份外部内容；需要可靠识别并补充真实 junction 正负控。
+- **共享探测**：新增 `scripts/fs-safety.mjs` 的 `isLinkOrJunction(abs)`：`lstat().isSymbolicLink()` → `readlink(abs)` 成功即视作重解析点 → 上层目录再做 `realpath(abs)` 与规范期望路径（大小写归一）比较；`lstat` 之外的 `readlink` 异常按 fail-closed 处理。`pathKey` 也统一在共享模块。
+- **reset/backup 接入**：
+  - `reset-dev-data.mjs` 对 `.dev`、隔离 home、每个待删条目的判断改为三信号：符号链接/`isLinkOrJunction`、目录 `realpath` 与 `join(realHome, name)` 不一致 → 归入 `skipped: symlink_or_special`，绝不删除；真实目录/文件仍正常处理（正控）。
+  - `data-backup.mjs` 的 `assertRealDir`、`walkRegularFiles`、`verifyBackup` 条目检查、`restoreBackup` 现有数据目录检查均接入 `isLinkOrJunction`；目录递归额外比对 `realpath(abs)` 与 `join(dirReal, ent.name)`，发现 junction 直接抛 `backup_source_symlink`；恢复目标实际指向别处抛 `restore_target_invalid`。
+- **回归**：`tests/e8.test.mjs` 新增真实 junction 测试（不静默跳过 Windows 分支）：reset 跳过 home 内指向 external sentinel 的 `crew-workspaces` junction、仅删除真实 sibling 目录、dry-run 也跳过；`.dev` 本身为 junction 时拒绝且外部状态不变；backup 源树含 junction 时抛 `backup_source_symlink`、清理自己的 staging、保留外部 sentinel 与无关备份目录；移除 junction 后同一源正常备份并 verify 通过（正控）。fixture 先 `lstatSync`/`readlinkSync` 证明它确实是 junction/reparse point。
+- **验证**：`npm test` **202/202 通过**（含新增 junction 测试）；问题 `2026-12-25-test-area-rereview-symlink-safety` 已记录修复轮次并标为 fixed。
+
+## 18. 对话顶部「项目」页签、群聊侧栏 loading 与决策信息块样式（2026-12-25）
+
+- **原生对话「项目」页签**：通过 DSH 公共槽位 `conversation.view` 增加一项（`id: 'dsh-crew.project'`, `order: 50`, `label: () => '项目'`），不改 DSH 源码、不插入原生 DOM；`package.json` 的 `dsh.client.inject` 增加 `@deepseek-ai/dsh-client-ui-conversation`。新增 `src/client/conversation-project.js` 的 `CrewConversationProjectView`，从 `useSessions(selector)` 读取当前 `sessionId` 的 `byId[id].cwd`，再调用现有 `/dsh-crew/api/project`、`/project/file`、`/command` API：
+  - 如果当前工作区尚未在 Crew 登记（`workspace_not_bound`），先调用 `project.register` 再读取（原生 DSH 工作区自动接入现有项目知识 API，不改 Host 授权边界）。
+  - 没有 `.project`（`overview.initialized: false`）时显示初始化空态和「初始化 .project」按钮；点击调用 `project.init` 后重新读取并显示文档。
+  - 已初始化时显示只读「项目文档」一个功能块：`规则说明 · README.md`、`项目摘要 · SUMMARY.md`（去掉工具生成注释标记）以及最多 12 个 `docs/` 文本/ Markdown 文档（`用户文档 · 文件名`）。不是 Crew 项目管理页面；无工作区显示无关联工作区空态、错误显示重试。
+  - 组件自带局部 `<style>`（`CREW_CONVERSATION_PROJECT_CSS`，在 `styles.js` 定义并只使用已授权 `--dsw-alias-*` token），因为 Crew 主面板未挂载时其样式表不在 DOM。
+- **群聊侧栏 loading**：`sidebar.js` 新增 `crewSidebarBusyRoomIds(activeTurns)`，`refresh()` 从 `/state` 的 `activeTurns` 记录运行/排队中的 `roomId`；`renderCrewSidebarPanel` 给对应群聊行加 `data-crew-room-busy`、`aria-label` 附加「成员正在思考和执行」并追加圆圈 `span.crew-ws-room-loading`（`border-radius:50%` + `crew-ws-spin` 旋转动画，支持 prefers-reduced-motion）。`sig` 纳入 busy 集合以触发重绘。`App.applyHostResult` 在 Host 状态更新后广播 `crew-state-changed`，侧栏监听并做 `pendingRefresh` 排队刷新（即使 Crew 主面板未挂载，侧栏自身 2.5s 轮询也能更新）；原来 2.5s 轮询和事件均保留。
+- **决策信息块**：`.crew-decision-card` 增加 `max-height: 250px; overflow: hidden`；正文在客户端截取 260 字摘要并用 CSS `-webkit-line-clamp:3` 限制，高度由 flex 压缩时正文可缩小、底部操作仍保留。卡片边框改为 `border-l2` 与等级色混合的 1px 边框 + 3px 左强调边；`level-strict` 红色（`state-error-primary`）、`level-standard` 蓝色（`brand-primary`）、`level-advisory` 橙色（`state-warn-primary`），并给卡片加对应淡色背景。每个信息块新增「查看」按钮打开 `decisionDetail` 只读弹窗显示完整规则（编辑仍走 `decisionEdit`，删除仍只在列表手动操作）。
+- **回归**：`tests/project-view-render.test.mjs` 新增原生对话项目视图测试（未登记工作区自动 register → 无 .project 显示初始化按钮 → 点击 init → 显示 README/SUMMARY/docs 文档并隐藏 SUMMARY 标记；验证不是项目管理工作区界面）、决策卡片 250px 高度/摘要截断/等级 class/完整详情弹窗测试；`tests/rooms-ui.test.mjs` 新增 `crewSidebarBusyRoomIds` 与 spinner 源码/状态事件断言；`tests/bundle.test.mjs` 更新 client 文件清单与 `conversation.view` 注册/包 inject 断言。
+- **验证**：`node scripts/build.mjs` 通过；`npm test` **206/206 通过**（新增 4 项回归）。

@@ -99,6 +99,9 @@ function crewSidebarStyle() {
 .crew-ws-room.active { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary); font-weight: 400; }
 .crew-ws-room-icon { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 20px; margin-right: 1px; flex: none; color: var(--dsw-alias-state-success-primary); }
 .crew-ws-room-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.crew-ws-room-loading { width: 14px; height: 14px; margin-left: 6px; flex: none; box-sizing: border-box; border-radius: 50%; border: 1.6px solid color-mix(in srgb, var(--dsw-alias-brand-primary) 24%, transparent); border-top-color: var(--dsw-alias-brand-primary); animation: crew-ws-spin .8s linear infinite; }
+@keyframes crew-ws-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .crew-ws-room-loading { animation-duration: 1.8s; } }
 `;
 }
 
@@ -161,8 +164,17 @@ function buildCrewSidebarGroups(rooms, projects) {
   return groups;
 }
 
+function crewSidebarBusyRoomIds(activeTurns) {
+  const ids = new Set();
+  for (const turn of Array.isArray(activeTurns) ? activeTurns : []) {
+    const id = turn && turn.roomId != null ? String(turn.roomId) : '';
+    if (id) ids.add(id);
+  }
+  return ids;
+}
+
 function renderCrewSidebarPanel(panelEl, groups, opts) {
-  const { activePanelId, activeRoomId, collapsed, menuKey, renamingKey, renameDraft, renameError, onAddProject, addBusy } = opts;
+  const { activePanelId, activeRoomId, collapsed, menuKey, renamingKey, renameDraft, renameError, onAddProject, addBusy, busyRoomIds } = opts;
   while (panelEl.firstChild) panelEl.removeChild(panelEl.firstChild);
   const title = document.createElement('div');
   title.className = 'crew-ws-section-title';
@@ -292,11 +304,13 @@ function renderCrewSidebarPanel(panelEl, groups, opts) {
     if (expanded) {
       for (const room of group.rooms) {
         const active = activePanelId === 'crew' && activeRoomId === room.id;
+        const busy = Boolean(busyRoomIds && busyRoomIds.has(String(room.id)));
         const btn = document.createElement('button');
         btn.type = 'button';
-        btn.className = 'crew-ws-room' + (active ? ' active' : '');
+        btn.className = 'crew-ws-room' + (active ? ' active' : '') + (busy ? ' busy' : '');
         btn.setAttribute('data-room-id', room.id);
-        btn.setAttribute('aria-label', `打开群聊：${room.name || '未命名群聊'}`);
+        if (busy) btn.setAttribute('data-crew-room-busy', 'true');
+        btn.setAttribute('aria-label', `打开群聊：${room.name || '未命名群聊'}${busy ? '（成员正在思考和执行）' : ''}`);
         btn.setAttribute('aria-current', active ? 'page' : 'false');
         btn.title = `${group.name} · ${room.name || '未命名群聊'}`;
         btn.addEventListener('click', event => { event.preventDefault(); event.stopPropagation(); opts.onOpenRoom(room.id); });
@@ -308,6 +322,15 @@ function renderCrewSidebarPanel(panelEl, groups, opts) {
         roomName.className = 'crew-ws-room-name';
         roomName.textContent = room.name || '未命名群聊';
         btn.appendChild(roomName);
+        if (busy) {
+          const loading = document.createElement('span');
+          loading.className = 'crew-ws-room-loading';
+          loading.setAttribute('data-crew-room-loading', String(room.id));
+          loading.setAttribute('role', 'status');
+          loading.setAttribute('aria-label', '成员正在思考和执行');
+          loading.title = '成员正在思考和执行';
+          btn.appendChild(loading);
+        }
         projectEl.appendChild(btn);
       }
     }
@@ -354,9 +377,10 @@ function initCrewSidebar(ctx) {
   let layoutUnsubscribe = null;
   let refreshTimer = null;
   let syncTimer = null;
-  let data = { rooms: [], projects: [], activeRoomId: '' };
+  let data = { rooms: [], projects: [], activeRoomId: '', activeTurns: [] };
   let hasData = false;
   let lastSig = '';
+  let pendingRefresh = false;
   let menuProjectKey = null;
   let renamingKey = null;
   let renameDraft = '';
@@ -395,14 +419,16 @@ function initCrewSidebar(ctx) {
     }
     if (renamingKey && !force && !renameSaving) return; // never rebuild while typing a project name
     const activePanelId = crewSidebarActivePanel(ctx);
+    const busyRoomIds = crewSidebarBusyRoomIds(data.activeTurns);
     const sig = JSON.stringify({
       groups: groups.map(g => ({ k: g.key, n: g.name, r: g.rooms.map(x => [x.id, x.name]) })),
       a: activePanelId, ar: data.activeRoomId, c: [...collapsed].sort(), m: menuProjectKey, rk: renamingKey, re: renameError, b: addBusy,
+      busy: [...busyRoomIds].sort(),
     });
     if (!force && sig === lastSig) return;
     lastSig = sig;
     renderCrewSidebarPanel(panelEl, groups, {
-      activePanelId, activeRoomId: data.activeRoomId, collapsed, menuKey: menuProjectKey, renamingKey, renameDraft, renameError, addBusy,
+      activePanelId, activeRoomId: data.activeRoomId, collapsed, menuKey: menuProjectKey, renamingKey, renameDraft, renameError, addBusy, busyRoomIds,
       onAddProject: async () => {
         if (addBusy) return;
         addBusy = true;
@@ -557,7 +583,8 @@ function initCrewSidebar(ctx) {
   };
 
   const refresh = async () => {
-    if (disposed || loadBusy) return;
+    if (disposed) return;
+    if (loadBusy) { pendingRefresh = true; return; }
     if (document.visibilityState === 'hidden') return;
     loadBusy = true;
     try {
@@ -569,11 +596,16 @@ function initCrewSidebar(ctx) {
           rooms: Array.isArray(state.rooms) ? state.rooms : [],
           projects: Array.isArray(projects) ? projects : [],
           activeRoomId: String(state.activeRoomId || (stateResult.data && stateResult.data.activeRoomId) || ''),
+          activeTurns: Array.isArray(stateResult.data && stateResult.data.activeTurns) ? stateResult.data.activeTurns : [],
         };
         hasData = true;
       }
     } catch (e) { /* keep previous render; next refresh retries */ } finally {
       loadBusy = false;
+      if (pendingRefresh && !disposed) {
+        pendingRefresh = false;
+        Promise.resolve().then(() => { if (!disposed) refresh(); });
+      }
     }
     syncMount();
   };
@@ -587,6 +619,8 @@ function initCrewSidebar(ctx) {
   window.addEventListener('focus', onFocus);
   const onProjectsChanged = () => { if (!disposed) refresh(); };
   window.addEventListener('crew-projects-changed', onProjectsChanged);
+  const onCrewStateChanged = () => { if (!disposed) refresh(); };
+  window.addEventListener('crew-state-changed', onCrewStateChanged);
   document.addEventListener('click', onDocClick);
   try { syncMount(); } catch (e) { /* sidebar may not be mounted yet */ }
   refresh();
@@ -600,6 +634,7 @@ function initCrewSidebar(ctx) {
     if (syncTimer) { try { window.clearInterval(syncTimer); } catch (e) { /* ignore */ } syncTimer = null; }
     window.removeEventListener('focus', onFocus);
     window.removeEventListener('crew-projects-changed', onProjectsChanged);
+    window.removeEventListener('crew-state-changed', onCrewStateChanged);
     document.removeEventListener('click', onDocClick);
     if (resizeObserver) { try { resizeObserver.disconnect(); } catch (e) { /* ignore */ } resizeObserver = null; }
     if (typeof layoutUnsubscribe === 'function') { try { layoutUnsubscribe(); } catch (e) { /* ignore */ } layoutUnsubscribe = null; }

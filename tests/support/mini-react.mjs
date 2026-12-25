@@ -15,8 +15,16 @@ export function createMiniRenderer() {
       const i = list.indexOf(fn);
       if (i >= 0) list.splice(i, 1);
     },
-    dispatchEvent() {},
-    clearInterval() {},
+    dispatchEvent(event) {
+      const type = event && event.type;
+      if (!type) return true;
+      for (const fn of [...(windowListeners.get(type) || [])]) {
+        try { fn(event); } catch { /* tests observe effects, not synthetic listener errors */ }
+      }
+      return true;
+    },
+    clearInterval,
+    setInterval,
     setTimeout,
     clearTimeout,
   };

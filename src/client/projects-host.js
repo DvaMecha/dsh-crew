@@ -1,6 +1,6 @@
 // E2 Projects view backed by the Host project-knowledge API. Structured
 // project workspaces (issues / plans / tasks) use dedicated information-block,
-// topology and kanban views; features / decisions / docs keep the file browser.
+// topology and kanban views; features / decisions use structured blocks; docs keep the file browser.
 function normalizePathKey(p) {
   return String(p || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
 }
@@ -34,8 +34,20 @@ function HostProjectsView({ state, projects, onProjectsChanged, notify, focusPat
   const [addProjectError, setAddProjectError] = useState('');
   const [addProjectBusy, setAddProjectBusy] = useState(false);
   const [deletingProjectPath, setDeletingProjectPath] = useState('');
+  const [decisionDeleting, setDecisionDeleting] = useState('');
+  const [readmeModal, setReadmeModal] = useState({ open: false, loading: false, error: '', content: '', workspace: '' });
+  const [featureModuleFilter, setFeatureModuleFilter] = useState('');
+  const [showInactiveFeatures, setShowInactiveFeatures] = useState(false);
+  const [listCollapsed, setListCollapsed] = useState(() => {
+    try { return window.localStorage.getItem('dsh-crew-projects-list-collapsed') === '1'; } catch (e) { return false; }
+  });
+  const toggleListCollapsed = () => setListCollapsed(prev => {
+    const next = !prev;
+    try { window.localStorage.setItem('dsh-crew-projects-list-collapsed', next ? '1' : '0'); } catch (e) { /* ignore */ }
+    return next;
+  });
   const saving = Boolean(savingKey && fileData && savingKey.workspace === selectedPath && savingKey.file === fileData.path);
-  const structuredView = activeKind === 'issues' || activeKind === 'plans' || activeKind === 'tasks';
+  const structuredView = activeKind === 'issues' || activeKind === 'plans' || activeKind === 'tasks' || activeKind === 'features' || activeKind === 'decisions';
 
   useEffect(() => {
     for (const gone of [...deletedPathsRef.current]) {
@@ -129,6 +141,8 @@ function HostProjectsView({ state, projects, onProjectsChanged, notify, focusPat
 
   const selectProject = path => {
     if (!path || path === activeRef.current.workspace) return;
+    setReadmeModal({ open: false, loading: false, error: '', content: '', workspace: '' });
+    setFeatureModuleFilter(''); setShowInactiveFeatures(false);
     generation.current += 1;
     activeRef.current = { workspace: path, file: '' };
     setSelectedPath(path);
@@ -137,12 +151,34 @@ function HostProjectsView({ state, projects, onProjectsChanged, notify, focusPat
     setEditing(false); setSavingKey(null); setModal(null); setModalBusy(false); setModalError('');
   };
   const resetSelection = next => {
+    setReadmeModal({ open: false, loading: false, error: '', content: '', workspace: '' });
+    setFeatureModuleFilter(''); setShowInactiveFeatures(false);
     generation.current += 1;
     activeRef.current = { workspace: next, file: '' };
     setSelectedPath(next);
     setOverview(null); setOverviewError(''); setOverviewLoading(false);
     setFileData(null); setFilePath(''); setDraft(''); setFileError(''); setFileLoading(false);
     setEditing(false); setSavingKey(null); setModal(null); setModalBusy(false); setModalError('');
+  };
+  const closeReadme = () => setReadmeModal({ open: false, loading: false, error: '', content: '', workspace: '' });
+  const openReadme = async () => {
+    const workspace = selectedPath;
+    if (!workspace) return;
+    setReadmeModal({ open: true, loading: true, error: '', content: '', workspace });
+    try {
+      const res = await hostReadProjectFile(workspace, 'README.md');
+      if (activeRef.current.workspace !== workspace) return;
+      const content = (res && res.file && res.file.content) || '';
+      setReadmeModal(prev => prev.open && prev.workspace === workspace
+        ? { open: true, loading: false, error: '', content, workspace }
+        : prev);
+    } catch (e) {
+      if (activeRef.current.workspace !== workspace) return;
+      const error = (e && e.message) || '读取 README.md 失败';
+      setReadmeModal(prev => prev.open && prev.workspace === workspace
+        ? { open: true, loading: false, error, content: '', workspace }
+        : prev);
+    }
   };
   const focusPendingRef = useRef('');
   useEffect(() => {
@@ -261,8 +297,33 @@ function HostProjectsView({ state, projects, onProjectsChanged, notify, focusPat
       files: Array.isArray(extra.files) ? extra.files.join(', ') : '',
       result: 'pending', note: '',
     });
-    else if (kind === 'issueDetail' || kind === 'planDetail' || kind === 'taskDetail') setModalDraft({ id: extra.id || '', file: extra.file || '' });
-    else if (kind === 'decisions') setModalDraft({ title: '', body: '', status: 'accepted', supersedes: '' });
+    else if (kind === 'issueDetail' || kind === 'planDetail' || kind === 'taskDetail' || kind === 'decisionDetail') setModalDraft({ id: extra.id || '', file: extra.file || '' });
+    else if (kind === 'decisions') setModalDraft({ title: '', body: '', level: 'standard', scope: 'global', feature: '' });
+    else if (kind === 'decisionEdit') setModalDraft({
+      id: source ? source.id || '' : '', file: source ? source.file || '' : '',
+      title: source ? source.title || '' : '', body: projectDecisionContent(source),
+      level: source ? source.level || 'standard' : 'standard',
+      scope: source ? source.scope || 'global' : 'global',
+      feature: source ? source.feature || '' : '',
+    });
+    else if (kind === 'features') setModalDraft({
+      title: '', status: 'done', version: '1', modules: '', summary: '', files: '', related: '',
+      supersedes: '', description: '', implementation: '', relatedContent: '', notes: '',
+    });
+    else if (kind === 'featureEdit') setModalDraft({
+      id: source ? source.id || '' : '', file: source ? source.file || '' : '',
+      title: source ? source.title || '' : '', status: source ? source.status || 'done' : 'done',
+      version: source ? String(source.version || '1') : '1',
+      modules: source ? projectFeatureModules(source).join(', ') : '',
+      summary: source ? source.summary || '' : '',
+      files: source && Array.isArray(source.files) ? source.files.join(', ') : '',
+      related: source && Array.isArray(source.related) ? source.related.join(', ') : '',
+      supersedes: source && Array.isArray(source.supersedes) ? source.supersedes.join(', ') : '',
+      description: source ? source.description || '' : '',
+      implementation: source ? source.implementation || '' : '',
+      relatedContent: source ? source.relatedContent || '' : '',
+      notes: source ? source.notes || '' : '',
+    });
     else setModalDraft({ title: '', description: '' });
   };
   const setModalField = (key, value) => setModalDraft(d => Object.assign({}, d, { [key]: value }));
@@ -276,9 +337,12 @@ function HostProjectsView({ state, projects, onProjectsChanged, notify, focusPat
     if (!modal || modalBusy) return;
     const workspace = activeRef.current.workspace;
     if (!workspace) return;
-    const needsTitle = ['issues', 'plans', 'planEdit', 'tasks', 'decisions', 'features', 'docs'].includes(modal);
+    const needsTitle = ['issues', 'plans', 'planEdit', 'tasks', 'decisions', 'decisionEdit', 'features', 'featureEdit', 'docs'].includes(modal);
     if (needsTitle && !String(modalDraft.title || '').trim()) { setModalError(modal === 'planEdit' ? '请填写方案标题' : '请填写标题'); return; }
     if (modal === 'issueFix' && !String(modalDraft.summary || '').trim()) { setModalError('请填写本轮修复摘要'); return; }
+    if ((modal === 'decisions' || modal === 'decisionEdit') && (modalDraft.scope || 'global') === 'feature' && !String(modalDraft.feature || '').trim()) {
+      setModalError('请选择这条功能规则针对的功能块'); return;
+    }
     const startGen = generation.current;
     setModalBusy(true); setModalError('');
     try {
@@ -326,19 +390,43 @@ function HostProjectsView({ state, projects, onProjectsChanged, notify, focusPat
         if (!res) return;
         notify(`已记录第 ${res.result.round} 轮修复，状态：${projectIssueStatusLabel(res.result.status)}`, 'success');
         setModal('issueDetail'); setModalDraft({ id: modalDraft.id, file: modalDraft.file });
-      } else if (modal === 'decisions') {
-        res = await runProjectCommand('project.appendDecision', {
-          title: modalDraft.title, body: modalDraft.body, status: modalDraft.status, supersedes: modalDraft.supersedes || undefined,
+      } else if (modal === 'decisions' || modal === 'decisionEdit') {
+        const payload = {
+          title: modalDraft.title, body: modalDraft.body || '',
+          level: modalDraft.level || 'standard',
+          scope: modalDraft.scope || 'global',
+          feature: (modalDraft.scope || 'global') === 'feature' ? String(modalDraft.feature || '').trim() : '',
+        };
+        if (modal === 'decisionEdit') {
+          res = await runProjectCommand('project.updateDecision', { ...payload, id: modalDraft.id, file: modalDraft.file });
+          if (!res) return;
+          notify(`决策 ${res.result.id} 已更新`, 'success');
+        } else {
+          res = await runProjectCommand('project.appendDecision', payload);
+          if (!res) return;
+          notify(`已添加决策 ${res.result.id}`, 'success');
+        }
+        setModal(null);
+      } else if (modal === 'features' || modal === 'featureEdit') {
+        res = await runProjectCommand('project.saveFeature', {
+          ...(modal === 'featureEdit' ? { id: modalDraft.id, file: modalDraft.file } : {}),
+          title: modalDraft.title, status: modalDraft.status || 'done', version: modalDraft.version || '1',
+          modules: projectSplitList(modalDraft.modules), summary: modalDraft.summary || '',
+          files: projectSplitList(modalDraft.files), related: projectSplitList(modalDraft.related),
+          supersedes: projectSplitList(modalDraft.supersedes),
+          description: modalDraft.description || '', implementation: modalDraft.implementation || '',
+          relatedContent: modalDraft.relatedContent || '', notes: modalDraft.notes || '',
         });
         if (!res) return;
-        notify(`已追加决策 ${res.result.id}${res.result.supersedes ? '，旧决策已标为 superseded' : ''}`, 'success');
+        const archived = res.result && Array.isArray(res.result.archived) ? res.result.archived : [];
+        notify(`${modal === 'featureEdit' ? '功能块已更新' : '已创建功能块'} ${res.result.id} v${res.result.version}${archived.length ? `；旧版本 ${archived.join('、')} 已归档` : ''}`, 'success');
         setModal(null);
-      } else if (modal === 'features' || modal === 'docs') {
+      } else if (modal === 'docs') {
         const slug = String(modalDraft.title || 'doc').trim().toLowerCase().replace(/[^a-z0-9\u4e00-\u9fa5]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'doc';
-        res = await runProjectCommand('project.createDoc', { title: modalDraft.title, description: modalDraft.description, slug, kind: modal });
+        res = await runProjectCommand('project.createDoc', { title: modalDraft.title, description: modalDraft.description, slug, kind: 'docs' });
         if (!res) return;
         const newFile = res.result.file;
-        notify(`已写入${modal === 'features' ? '功能' : '文档'}文件 ${res.result.id || newFile}`, 'success');
+        notify(`已写入文档文件 ${res.result.id || newFile}`, 'success');
         if (generation.current !== startGen) return;
         setModal(null);
         activeRef.current = { workspace, file: newFile };
@@ -415,6 +503,7 @@ function HostProjectsView({ state, projects, onProjectsChanged, notify, focusPat
   const plans = items.plans || [];
   const tasks = items.tasks || [];
   const decisions = items.decisions || [];
+  const features = items.features || [];
   const CATEGORY_TABS = [
     { id: 'features', label: '功能', code: 'feature' },
     { id: 'issues', label: '问题', code: 'issue' },
@@ -427,9 +516,11 @@ function HostProjectsView({ state, projects, onProjectsChanged, notify, focusPat
   const categoryFiles = files.filter(f => f.kind === activeKind || (activeKind === 'docs' && f.kind === 'doc'));
   const categoryCounts = Object.fromEntries(CATEGORY_TABS.map(tab => [
     tab.id,
-    ['issues', 'plans', 'tasks'].includes(tab.id)
+    ['issues', 'plans', 'tasks', 'decisions'].includes(tab.id)
       ? (items[tab.id] || []).length
-      : files.filter(f => f.kind === tab.id || (tab.id === 'docs' && f.kind === 'doc')).length,
+      : tab.id === 'features'
+        ? features.filter(f => projectFeatureCurrent(f)).length
+        : files.filter(f => f.kind === tab.id || (tab.id === 'docs' && f.kind === 'doc')).length,
   ]));
   const treeScope = `${normalizePathKey(selectedPath)}|${activeKind}`;
   const treeKey = path => `${treeScope}|${path}`;
@@ -477,7 +568,8 @@ function HostProjectsView({ state, projects, onProjectsChanged, notify, focusPat
   };
   const currentFileData = fileData && fileData.workspace === selectedPath && fileData.path === filePath ? fileData : null;
   const isSummary = currentFileData && currentFileData.path === 'SUMMARY.md';
-  const editable = currentFileData && !isSummary;
+  const isReadme = currentFileData && currentFileData.path === 'README.md';
+  const editable = currentFileData && !isSummary && !isReadme;
 
   const chooseProjectDirectory = async () => {
     if (addProjectBusy) return;
@@ -700,22 +792,223 @@ function HostProjectsView({ state, projects, onProjectsChanged, notify, focusPat
     );
   };
 
+  const openFeatureEdit = feature => {
+    if (!feature) return;
+    openModal('featureEdit', { item: feature });
+  };
+
+  const renderFeatureCard = feature => {
+    const modules = projectFeatureModules(feature);
+    const supersedes = projectSplitList(feature.supersedes);
+    const supersededBy = projectSplitList(feature.supersededBy);
+    const resolveVersionRef = ref => {
+      const key = String(ref || '').trim();
+      if (!key) return '';
+      const hit = features.find(f => {
+        const file = String(f && f.file || '');
+        return String(f && f.id || '') === key || file === key || (file && (file.endsWith(`/${key}`) || file.split('/').pop() === key));
+      });
+      return hit && hit.file ? `${key}（.project/${hit.file}）` : key;
+    };
+    const files = projectSplitList(feature.files);
+    const related = projectSplitList(feature.related);
+    const sections = projectFeatureSections(feature);
+    const archived = projectFeatureArchived(feature);
+    const status = feature.status || 'planned';
+    return h('article', {
+      key: feature.file || feature.id,
+      className: 'crew-feature-card' + (archived ? ' archived' : ''),
+      role: 'listitem',
+    },
+      h('div', { className: 'crew-feature-head' },
+        h('div', { className: 'crew-feature-title-wrap' },
+          h('span', { className: 'crew-feature-id' }, feature.id || 'F-?'),
+          h('h3', { className: 'crew-feature-title' }, feature.title || feature.file || '未命名功能'),
+        ),
+        h('div', { className: 'crew-feature-badges' },
+          h('span', { className: 'crew-feature-status tone-' + projectFeatureStatusTone(status) }, projectFeatureStatusLabel(status)),
+          h('span', { className: 'crew-feature-version' }, `v${String(feature.version || '1')}`),
+          archived ? h(Chip, { tone: 'warn' }, '已归档') : null,
+        ),
+      ),
+      h('div', { className: 'crew-feature-modules', 'aria-label': '模块标签' },
+        modules.length
+          ? modules.map(m => h('span', { key: m, className: 'crew-feature-module-tag' }, `#${m}`))
+          : h('span', { className: 'crew-helper' }, '未标记模块'),
+      ),
+      feature.summary ? h('p', { className: 'crew-feature-summary' }, feature.summary) : null,
+      (supersedes.length || supersededBy.length) ? h('div', { className: 'crew-feature-version-note' },
+        supersedes.length ? h('span', null, h(Icon, { name: 'archive', size: 12 }), ` 取代旧版本：${supersedes.map(resolveVersionRef).join('、')}`) : null,
+        supersededBy.length ? h('span', null, `已被 ${supersededBy.join('、')} 取代（归档）`) : null,
+      ) : null,
+      files.length ? h('div', { className: 'crew-feature-files' },
+        h('span', { className: 'crew-detail-label' }, '涉及文件'),
+        h('div', { className: 'crew-feature-file-list' }, files.map(f => h('code', { key: f, className: 'crew-feature-file', title: f }, f))),
+      ) : null,
+      related.length ? h('div', { className: 'crew-feature-related' },
+        h('span', { className: 'crew-detail-label' }, '关联条目'),
+        related.map(r => h('span', { key: r, className: 'crew-feature-related-chip' }, r)),
+      ) : null,
+      sections.length
+        ? h('div', { className: 'crew-feature-sections' },
+          sections.map((section, index) => h('div', { key: `${index}:${section.title}`, className: 'crew-feature-section' },
+            section.title ? h('h4', { className: 'crew-feature-section-title' }, section.title) : null,
+            section.content ? h('div', { className: 'crew-feature-section-body' }, section.content) : null,
+          )),
+        )
+        : (feature.description ? h('div', { className: 'crew-feature-sections' },
+          h('div', { className: 'crew-feature-section' },
+            h('h4', { className: 'crew-feature-section-title' }, '功能详情'),
+            h('div', { className: 'crew-feature-section-body' }, feature.description),
+          ),
+        ) : null),
+      h('div', { className: 'crew-feature-foot' },
+        h('span', { className: 'crew-helper' }, `.project/${feature.file || ''}`),
+        archived ? null : h('button', { type: 'button', className: 'crew-btn crew-btn-sm crew-btn-ghost', onClick: () => openFeatureEdit(feature) }, '编辑'),
+      ),
+    );
+  };
+
+  const renderFeatureBlocks = () => {
+    const inactiveCount = features.filter(f => !projectFeatureCurrent(f)).length;
+    const base = features.filter(f => showInactiveFeatures || projectFeatureCurrent(f));
+    const moduleOptions = [];
+    for (const feature of features) {
+      for (const mod of projectFeatureModules(feature)) if (!moduleOptions.includes(mod)) moduleOptions.push(mod);
+    }
+    const activeFilter = featureModuleFilter && moduleOptions.includes(featureModuleFilter) ? featureModuleFilter : '';
+    const moduleCount = mod => base.filter(f => projectFeatureModules(f).includes(mod)).length;
+    const filtered = base.filter(f => !activeFilter || projectFeatureModules(f).includes(activeFilter));
+    return h(React.Fragment, null,
+      (moduleOptions.length || inactiveCount) ? h('div', { className: 'crew-feature-toolbar' },
+        moduleOptions.length ? h('div', { className: 'crew-feature-filters', role: 'group', 'aria-label': '按模块筛选功能块' },
+          h('button', {
+            type: 'button', className: 'crew-feature-filter-chip' + (!activeFilter ? ' active' : ''),
+            'aria-pressed': !activeFilter, onClick: () => setFeatureModuleFilter(''),
+          }, `全部 ${base.length}`),
+          moduleOptions.map(mod => h('button', {
+            key: mod, type: 'button',
+            className: 'crew-feature-filter-chip' + (activeFilter === mod ? ' active' : ''),
+            'aria-pressed': activeFilter === mod, onClick: () => setFeatureModuleFilter(mod),
+          }, `#${mod} ${moduleCount(mod)}`)),
+        ) : null,
+        inactiveCount ? h('button', {
+          type: 'button', className: 'crew-feature-filter-chip archive-toggle' + (showInactiveFeatures ? ' active' : ''),
+          'aria-pressed': showInactiveFeatures, onClick: () => setShowInactiveFeatures(v => !v),
+        }, showInactiveFeatures ? `隐藏归档/已放弃 (${inactiveCount})` : `显示归档/已放弃 (${inactiveCount})`) : null,
+      ) : null,
+      filtered.length
+        ? h('div', { className: 'crew-feature-list', role: 'list', 'aria-label': '功能块列表' }, filtered.map(feature => renderFeatureCard(feature)))
+        : h(EmptyState, { icon: 'folder', title: activeFilter ? `没有模块「${activeFilter}」的功能块` : '还没有功能块' },
+          activeFilter ? '切换其他模块或点「全部」查看所有功能。' : '方案和任务完成、问题关闭后，把已交付的能力沉淀为功能块；也可点击右上角「新建功能」手动记录。'),
+    );
+  };
+
   const renderStructuredView = () => {
-    if (activeKind === 'issues') {
-      return h('div', { className: 'crew-structured-view' },
-        h('div', { className: 'crew-view-hint' }, `问题列表 · ${issues.length} 条。每条包含类型、严重程度、修复状态与多轮修复摘要；点击「详情」查看。`),
-        renderIssueList(),
+    const readmeButton = h('button', {
+      type: 'button', className: 'crew-btn crew-btn-sm crew-view-readme-btn',
+      title: '查看项目规则 README.md（只读）', 'aria-label': '查看项目 README.md（只读）',
+      onClick: openReadme,
+    }, h(Icon, { name: 'file', size: 12 }), 'README');
+    const withReadme = (hint, body) => h('div', { className: 'crew-structured-view' },
+      h('div', { className: 'crew-view-hint-row' },
+        h('div', { className: 'crew-view-hint' }, hint),
+        readmeButton,
+      ),
+      body,
+    );
+    if (activeKind === 'features') {
+      const activeCount = features.filter(f => projectFeatureCurrent(f)).length;
+      const inactiveCount = features.length - activeCount;
+      return withReadme(
+        `功能块 · ${activeCount} 个功能${inactiveCount ? ` / ${inactiveCount} 个归档或已放弃` : ''}。每个功能块包含版本、模块 tag、摘要、涉及文件与功能实现说明；旧版本归档，由新版本标记取代位置。`,
+        renderFeatureBlocks(),
       );
+    }
+    if (activeKind === 'issues') {
+      return withReadme(`问题列表 · ${issues.length} 条。每条包含类型、严重程度、修复状态与多轮修复摘要；点击「详情」查看。`, renderIssueList());
+    }
+    if (activeKind === 'decisions') {
+      return withReadme(`决策规则 · ${decisions.length} 条。决策分全局规则与针对特定功能的规则，执行力度分「严格执行 / 规范 / 建议」；用户可手动编辑或删除；AI 可以新增决策，不能删除，也不能主动修改（修改需用户明确授权）。`, renderDecisionList());
     }
     if (activeKind === 'plans') {
-      return h('div', { className: 'crew-structured-view' },
-        h('div', { className: 'crew-view-hint' }, `方案拓扑 · ${plans.length} 个方案 / ${tasks.length} 个任务。方案节点连线到关联任务，任务节点展示完成情况；点击节点查看详情。`),
-        renderPlanTopology(),
-      );
+      return withReadme(`方案拓扑 · ${plans.length} 个方案 / ${tasks.length} 个任务。方案节点连线到关联任务，任务节点展示完成情况；点击节点查看详情。`, renderPlanTopology());
     }
-    return h('div', { className: 'crew-structured-view' },
-      h('div', { className: 'crew-view-hint' }, `任务看板 · ${tasks.length} 个任务。泳道：未开始 / 开发中 / 测试中 / 已完成；测试中发现问题可在卡片上直接新建关联问题。`),
-      renderTaskBoard(),
+    return withReadme(`任务看板 · ${tasks.length} 个任务。泳道：未开始 / 开发中 / 测试中 / 已完成；测试中发现问题可在卡片上直接新建关联问题。`, renderTaskBoard());
+  };
+
+  const openDecisionEdit = decision => openModal('decisionEdit', { item: decision });
+  const openDecisionDetail = decision => openModal('decisionDetail', { id: decision && decision.id || '', file: decision && decision.file || '' });
+  const deleteDecision = async decision => {
+    if (!decision || decisionDeleting) return;
+    if (typeof window.confirm === 'function' && !window.confirm(`确定删除决策 ${decision.id}「${decision.title || ''}」？删除后不可恢复。`)) return;
+    setDecisionDeleting(decision.id || decision.file || '');
+    try {
+      const res = await runProjectCommand('project.deleteDecision', { id: decision.id, file: decision.file });
+      if (res) notify(`已删除决策 ${res.result.id}`, 'success');
+    } catch (e) {
+      notify((e && e.message) || '删除决策失败', 'error');
+    } finally {
+      setDecisionDeleting('');
+    }
+  };
+  const renderDecisionList = () => {
+    if (!decisions.length) {
+      return h(EmptyState, { icon: 'file', title: '还没有决策规则' },
+        '把长期有效的规则记成决策：可以设置全局或针对特定功能，以及执行力度（严格执行 / 规范 / 建议）。点击右上角「新建决策」手动添加；AI 也可以在对话中新增决策。');
+    }
+    const sorted = decisions.slice().sort((a, b) => {
+      const byDate = String(b && b.date || '').localeCompare(String(a && a.date || ''));
+      return byDate || String(b && b.id || '').localeCompare(String(a && a.id || ''));
+    });
+    return h('div', { className: 'crew-decision-list', role: 'list', 'aria-label': '决策规则列表' },
+      sorted.map((decision, index) => {
+        const level = PROJECT_DECISION_LEVEL_ORDER.includes(decision.level) ? decision.level : 'standard';
+        const scope = String(decision.scope || 'global') === 'feature' || decision.feature ? 'feature' : 'global';
+        const status = String(decision.status || 'accepted');
+        const featureRef = String(decision.feature || '').trim();
+        const featureHit = featureRef ? features.find(f => String(f.id || '') === featureRef || f.file === featureRef) : null;
+        const scopeText = scope === 'feature'
+          ? `针对功能：${featureHit ? `${featureHit.id} · ${featureHit.title || featureHit.file}` : (featureRef || '未指定')}`
+          : '全局规则';
+        const content = projectDecisionContent(decision);
+        const preview = content.length > 260 ? `${content.slice(0, 260).trimEnd()}…` : content;
+        return h('article', {
+          key: decision.file || decision.id || `decision-${index}`,
+          className: 'crew-decision-card level-' + level + (status === 'superseded' || status === 'rejected' ? ' inactive' : ''),
+          role: 'listitem',
+        },
+          h('div', { className: 'crew-decision-head' },
+            h('div', { className: 'crew-decision-title-wrap' },
+              h('span', { className: 'crew-decision-id' }, decision.id || 'D-?'),
+              h('h3', { className: 'crew-decision-title' }, decision.title || decision.file || '未命名决策'),
+            ),
+            h('div', { className: 'crew-decision-badges' },
+              h('span', { className: 'crew-decision-level tone-' + projectDecisionLevelTone(level) }, `执行力度：${projectDecisionLevelLabel(level)}`),
+              h('span', { className: 'crew-decision-scope' }, scopeText),
+              h('span', { className: 'crew-decision-status tone-' + projectDecisionStatusTone(status) }, projectDecisionStatusLabel(status)),
+              decision.date ? h('span', { className: 'crew-decision-date' }, decision.date) : null,
+            ),
+          ),
+          content ? h('div', { className: 'crew-decision-body' }, preview) : h('div', { className: 'crew-decision-body empty' }, '（暂无规则正文）'),
+          h('div', { className: 'crew-decision-foot' },
+            h('span', { className: 'crew-decision-file' }, `.project/${decision.file || ''}`),
+            h('button', {
+              type: 'button', className: 'crew-btn crew-btn-sm',
+              onClick: () => openDecisionDetail(decision),
+            }, '查看'),
+            h('button', {
+              type: 'button', className: 'crew-btn crew-btn-sm',
+              onClick: () => openDecisionEdit(decision),
+            }, '编辑'),
+            h('button', {
+              type: 'button', className: 'crew-btn crew-btn-sm crew-btn-danger',
+              disabled: decisionDeleting === (decision.id || decision.file),
+              onClick: () => deleteDecision(decision),
+            }, h(Icon, { name: 'trash', size: 12 }), decisionDeleting === (decision.id || decision.file) ? '删除中…' : '删除'),
+          ),
+        );
+      }),
     );
   };
 
@@ -726,6 +1019,39 @@ function HostProjectsView({ state, projects, onProjectsChanged, notify, focusPat
     ? plans.find(p => p.id === modalDraft.id || p.file === modalDraft.file) : null;
   const currentTask = overview && modal === 'taskDetail'
     ? tasks.find(t => t.id === modalDraft.id || t.file === modalDraft.file) : null;
+  const currentDecision = overview && modal === 'decisionDetail'
+    ? decisions.find(d => d.id === modalDraft.id || d.file === modalDraft.file) : null;
+
+  const renderDecisionDetailModal = () => {
+    const decision = currentDecision;
+    if (!decision) return null;
+    const level = PROJECT_DECISION_LEVEL_ORDER.includes(decision.level) ? decision.level : 'standard';
+    const scope = String(decision.scope || 'global') === 'feature' || decision.feature ? 'feature' : 'global';
+    const status = String(decision.status || 'accepted');
+    const featureRef = String(decision.feature || '').trim();
+    const featureHit = featureRef ? features.find(f => String(f.id || '') === featureRef || f.file === featureRef) : null;
+    const scopeText = scope === 'feature'
+      ? `针对功能：${featureHit ? `${featureHit.id} · ${featureHit.title || featureHit.file}` : (featureRef || '未指定')}`
+      : '全局规则';
+    return h(Modal, {
+      title: `决策详情 · ${decision.id || 'D-?'}`, subtitle: `.project/${decision.file || ''}`,
+      onClose: () => { if (!modalBusy) setModal(null); }, width: 680,
+      footer: h(React.Fragment, null,
+        h('button', { type: 'button', className: 'crew-btn crew-btn-primary', onClick: () => openDecisionEdit(decision) }, '编辑决策'),
+        h('span', { className: 'crew-spacer' }),
+        h('button', { type: 'button', className: 'crew-btn', onClick: () => setModal(null) }, '关闭'),
+      ),
+    },
+      h('div', { className: 'crew-detail-meta' },
+        h('span', { className: 'crew-decision-level tone-' + projectDecisionLevelTone(level) }, `执行力度：${projectDecisionLevelLabel(level)}`),
+        h('span', { className: 'crew-decision-scope' }, scopeText),
+        h('span', { className: 'crew-decision-status tone-' + projectDecisionStatusTone(status) }, projectDecisionStatusLabel(status)),
+        decision.date ? h('span', { className: 'crew-decision-date' }, decision.date) : null,
+      ),
+      h('h3', { className: 'crew-decision-title', style: { marginTop: '4px' } }, decision.title || decision.file || '未命名决策'),
+      h('div', { className: 'crew-decision-body', style: { maxHeight: 'none', WebkitLineClamp: 'unset', display: 'block', flex: 'none' } }, projectDecisionContent(decision) || '（暂无规则正文）'),
+    );
+  };
 
   const renderIssueDetailModal = () => {
     const issue = currentIssue;
@@ -902,15 +1228,16 @@ function HostProjectsView({ state, projects, onProjectsChanged, notify, focusPat
   const renderCreateModal = () => {
     if (!modal) return null;
     if (modal === 'issueDetail') return renderIssueDetailModal();
+    if (modal === 'decisionDetail') return renderDecisionDetailModal();
     if (modal === 'planDetail') return renderPlanDetailModal();
     if (modal === 'taskDetail') return renderTaskDetailModal();
     const titles = {
       issues: '新建问题', plans: '新建方案', planEdit: '编辑方案', tasks: '新建任务',
-      issueFix: '记录本轮修复', decisions: '追加决策', features: '新建功能文档', docs: '新建文档',
+      issueFix: '记录本轮修复', decisions: '新建决策', decisionEdit: '编辑决策', features: '新建功能块', featureEdit: '编辑功能块', docs: '新建文档',
     };
     const labels = {
       issues: '创建问题', plans: '创建方案', planEdit: '保存方案', tasks: '创建任务',
-      issueFix: '记录修复并送测', decisions: '追加决策', features: '写入功能文档', docs: '写入文档',
+      issueFix: '记录修复并送测', decisions: '添加决策', decisionEdit: '保存决策', features: '创建功能块', featureEdit: '保存功能块', docs: '写入文档',
     };
     const title = titles[modal] || '新建条目';
     const footer = h(React.Fragment, null,
@@ -919,14 +1246,14 @@ function HostProjectsView({ state, projects, onProjectsChanged, notify, focusPat
     );
     return h(Modal, {
       title, subtitle: `写入 .project/ · 工作区：${selectedPath}`,
-      onClose: () => { if (!modalBusy) setModal(null); }, width: modal === 'issueFix' ? 600 : 620, footer,
+      onClose: () => { if (!modalBusy) setModal(null); }, width: modal === 'issueFix' ? 600 : (modal === 'features' || modal === 'featureEdit') ? 760 : (modal === 'decisions' || modal === 'decisionEdit') ? 680 : 620, footer,
     },
       modalError ? h('div', { className: 'crew-warnbox error' }, h(Icon, { name: 'alert', size: 14 }), h('div', null, modalError)) : null,
       modal !== 'issueFix' ? h('div', { className: 'crew-field' },
         h('label', { className: 'crew-field-label' }, '标题', h('small', null, '必填')),
         h('input', {
           className: 'crew-input', value: modalDraft.title || '',
-          placeholder: modal === 'issues' ? '问题的一句话摘要' : modal === 'plans' || modal === 'planEdit' ? '方案标题' : modal === 'tasks' ? '任务标题' : modal === 'decisions' ? '决定了什么' : '文档标题',
+          placeholder: modal === 'issues' ? '问题的一句话摘要' : modal === 'plans' || modal === 'planEdit' ? '方案标题' : modal === 'tasks' ? '任务标题' : (modal === 'decisions' || modal === 'decisionEdit') ? '规则标题（例如：任务只写开发内容）' : (modal === 'features' || modal === 'featureEdit') ? '功能名称（必填）' : '文档标题',
           onChange: e => setModalField('title', e.target.value),
         }),
       ) : null,
@@ -1019,30 +1346,97 @@ function HostProjectsView({ state, projects, onProjectsChanged, notify, focusPat
             h('input', { className: 'crew-input', value: modalDraft.note || '', placeholder: '可选，例如测试未通过原因', onChange: e => setModalField('note', e.target.value) }))),
         h('div', { className: 'crew-helper' }, '送测后未通过：请把状态设为待修复（选择「未通过」或在详情点「送测未通过」）。'),
       ) : null,
-      modal === 'decisions' ? h(React.Fragment, null,
+      (modal === 'decisions' || modal === 'decisionEdit') ? h(React.Fragment, null,
         h('div', { className: 'crew-form-grid' },
-          h('div', { className: 'crew-field' }, h('label', { className: 'crew-field-label' }, '状态'),
-            h('select', { className: 'crew-select', value: modalDraft.status || 'accepted', onChange: e => setModalField('status', e.target.value) },
-              h('option', { value: 'accepted' }, 'accepted · 已定'), h('option', { value: 'proposed' }, 'proposed · 提议中'))),
-          h('div', { className: 'crew-field' }, h('label', { className: 'crew-field-label' }, '取代旧决策'),
-            h('select', { className: 'crew-select', value: modalDraft.supersedes || '', onChange: e => setModalField('supersedes', e.target.value) },
-              h('option', { value: '' }, '不取代'),
-              decisions.filter(d => d.status === 'accepted').map(d => h('option', { key: d.id, value: d.id }, `${d.id} · ${d.title}`)))),
+          h('div', { className: 'crew-field' }, h('label', { className: 'crew-field-label' }, '执行力度'),
+            h('select', { className: 'crew-select', value: modalDraft.level || 'standard', onChange: e => setModalField('level', e.target.value) },
+              PROJECT_DECISION_LEVEL_ORDER.map(level => h('option', { key: level, value: level }, `${projectDecisionLevelLabel(level)}（${level}）`)))),
+          h('div', { className: 'crew-field' }, h('label', { className: 'crew-field-label' }, '适用范围'),
+            h('select', {
+              className: 'crew-select', value: modalDraft.scope || 'global',
+              onChange: e => { const v = e.target.value; setModalDraft(d => Object.assign({}, d, { scope: v, feature: v === 'feature' ? (d.feature || '') : '' })); },
+            },
+              h('option', { value: 'global' }, '全局规则'),
+              h('option', { value: 'feature' }, '特定功能规则'))),
         ),
-        h('div', { className: 'crew-field' }, h('label', { className: 'crew-field-label' }, '正文', h('small', null, '背景 / 决定 / 后果')),
-          h('textarea', { className: 'crew-textarea', rows: 6, value: modalDraft.body || '', onChange: e => setModalField('body', e.target.value), placeholder: 'Markdown 正文；创建后正文不可修改（决策只追加）。' })),
+        (modalDraft.scope || 'global') === 'feature' ? h('div', { className: 'crew-field' }, h('label', { className: 'crew-field-label' }, '关联功能'),
+          features.length ? h('select', { className: 'crew-select', value: modalDraft.feature || '', onChange: e => setModalField('feature', e.target.value) },
+            h('option', { value: '' }, '请选择功能块'),
+            features.map(f => h('option', { key: f.id, value: f.id }, `${f.id} · ${f.title || f.file}${projectFeatureArchived(f) ? '（已归档）' : (String(f.status || '') === 'dropped' ? '（已放弃）' : '')}`)),
+            modalDraft.feature && !features.some(f => f.id === modalDraft.feature) ? h('option', { value: modalDraft.feature }, modalDraft.feature) : null,
+          ) : h('input', { className: 'crew-input', value: modalDraft.feature || '', placeholder: '功能 id，例如 F-001', onChange: e => setModalField('feature', e.target.value) }),
+        ) : null,
+        h('div', { className: 'crew-field' }, h('label', { className: 'crew-field-label' }, '规则内容', h('small', null, '支持 Markdown；会注入员工上下文')),
+          h('textarea', { className: 'crew-textarea', rows: 6, value: modalDraft.body || '', onChange: e => setModalField('body', e.target.value), placeholder: '例如：任务里不要加真人点击、上传部署等任务项，只有开发内容，测试任务本身不进开发任务。' })),
+        h('div', { className: 'crew-helper' }, '执行力度：严格执行 = 必须遵守，违反要停下说明；规范 = 默认遵守，偏离需说明并获用户同意；建议 = 可权衡。用户可以手动修改或删除决策；AI 可以新增决策，不能删除，也不能主动修改；修改已有决策必须由用户明确要求并授权。'),
       ) : null,
-      (modal === 'features' || modal === 'docs') ? h('div', { className: 'crew-field' },
+      (modal === 'features' || modal === 'featureEdit') ? h(React.Fragment, null,
+        h('div', { className: 'crew-form-grid three' },
+          h('div', { className: 'crew-field' }, h('label', { className: 'crew-field-label' }, '版本'),
+            h('input', { className: 'crew-input', value: modalDraft.version || '', placeholder: '例如 1.0', onChange: e => setModalField('version', e.target.value) })),
+          h('div', { className: 'crew-field' }, h('label', { className: 'crew-field-label' }, '状态'),
+            h('select', { className: 'crew-select', value: modalDraft.status || 'done', onChange: e => setModalField('status', e.target.value) },
+              PROJECT_FEATURE_STATUS_ORDER.map(status => h('option', { key: status, value: status }, projectFeatureStatusLabel(status))))),
+          h('div', { className: 'crew-field' }, h('label', { className: 'crew-field-label' }, '取代旧版本'),
+            h('select', { className: 'crew-select', value: modalDraft.supersedes || '', onChange: e => setModalField('supersedes', e.target.value) },
+              h('option', { value: '' }, '不取代（全新功能）'),
+              features.filter(f => f.id !== modalDraft.id).map(f => h('option', { key: f.id, value: f.id }, `${f.id} · ${f.title || f.file}${projectFeatureArchived(f) ? '（已归档）' : ''}`)),
+              modalDraft.supersedes && !features.some(f => f.id === modalDraft.supersedes)
+                ? h('option', { value: modalDraft.supersedes }, modalDraft.supersedes) : null,
+            )),
+        ),
+        h('div', { className: 'crew-form-grid' },
+          h('div', { className: 'crew-field' }, h('label', { className: 'crew-field-label' }, '模块 tag（可多个）'),
+            h('input', { className: 'crew-input', value: modalDraft.modules || '', placeholder: '例如 projects, api（逗号分隔）', onChange: e => setModalField('modules', e.target.value) })),
+          h('div', { className: 'crew-field' }, h('label', { className: 'crew-field-label' }, '摘要简介'),
+            h('input', { className: 'crew-input', value: modalDraft.summary || '', placeholder: '一句话说明这个功能块', onChange: e => setModalField('summary', e.target.value) })),
+        ),
+        h('div', { className: 'crew-form-grid' },
+          h('div', { className: 'crew-field' }, h('label', { className: 'crew-field-label' }, '涉及文件位置'),
+            h('input', { className: 'crew-input', value: modalDraft.files || '', placeholder: 'src/host/..., src/client/...（逗号分隔）', onChange: e => setModalField('files', e.target.value) })),
+          h('div', { className: 'crew-field' }, h('label', { className: 'crew-field-label' }, '关联条目（id，可选）'),
+            h('input', { className: 'crew-input', value: modalDraft.related || '', placeholder: 'P-001, T-008, I-001（逗号分隔）', onChange: e => setModalField('related', e.target.value) })),
+        ),
+        h('div', { className: 'crew-field' }, h('label', { className: 'crew-field-label' }, '功能描述'),
+          h('textarea', { className: 'crew-textarea', rows: 3, value: modalDraft.description || '', onChange: e => setModalField('description', e.target.value), placeholder: '具体实现了什么功能、用户如何使用、边界是什么' })),
+        h('div', { className: 'crew-field' }, h('label', { className: 'crew-field-label' }, '实现方法'),
+          h('textarea', { className: 'crew-textarea', rows: 3, value: modalDraft.implementation || '', onChange: e => setModalField('implementation', e.target.value), placeholder: '关键实现方式、数据结构、交互/接口与文件位置' })),
+        h('div', { className: 'crew-field' }, h('label', { className: 'crew-field-label' }, '关联内容'),
+          h('textarea', { className: 'crew-textarea', rows: 2, value: modalDraft.relatedContent || '', onChange: e => setModalField('relatedContent', e.target.value), placeholder: '关联的方案 / 任务 / 问题 / 决策 / 资料' })),
+        h('div', { className: 'crew-field' }, h('label', { className: 'crew-field-label' }, '处理说明'),
+          h('textarea', { className: 'crew-textarea', rows: 3, value: modalDraft.notes || '', onChange: e => setModalField('notes', e.target.value), placeholder: '关键处理方式说明，以及为什么这样处理' })),
+        h('div', { className: 'crew-helper' }, '功能块写入 features/F-xxx-*.md，在「功能」页按模块筛选展示；新版本选择「取代旧版本」会自动归档旧版本并在新版记录旧版本位置。请在所有关联任务完成、问题关闭后再沉淀为功能。'),
+      ) : modal === 'docs' ? h('div', { className: 'crew-field' },
         h('label', { className: 'crew-field-label' }, '文档内容 / 说明'),
         h('textarea', { className: 'crew-textarea', rows: 10, value: modalDraft.description || '', onChange: e => setModalField('description', e.target.value), placeholder: 'Markdown 文档内容…' }),
       ) : null,
       h('div', { className: 'crew-helper' },
-        modal === 'decisions' ? '新决策写成新文件；若选择了「取代旧决策」，旧决策的状态会被改为 superseded，正文保持不变。'
+        (modal === 'decisions' || modal === 'decisionEdit') ? '新决策写入 decisions/D-xxx-*.md；这里的保存和删除是用户手动操作。AI 可新增决策，不能删除，也不能主动修改（修改须用户明确要求并审批授权）。'
           : modal === 'issues' ? '会按顺序生成 I-xxx 文件并自动重建 SUMMARY.md。'
             : modal === 'plans' || modal === 'planEdit' ? '方案写入 plans/ 并自动重建 SUMMARY.md。'
               : modal === 'tasks' ? '任务写入 tasks/ 并自动重建 SUMMARY.md；与群聊任务板的 Host 记录分别存在。'
                 : modal === 'issueFix' ? '修复记录按轮次追加在问题正文的「修复记录」下。'
-                  : '写入对应的 .project/ 子目录并自动重建 SUMMARY.md。'),
+                  : (modal === 'features' || modal === 'featureEdit') ? '功能块写入 features/F-xxx-*.md 并自动重建 SUMMARY.md；取代旧版本时旧版本自动归档。'
+                    : '写入对应的 .project/ 子目录并自动重建 SUMMARY.md。'),
+    );
+  };
+
+  const renderReadmeModal = () => {
+    if (!readmeModal.open) return null;
+    return h(Modal, {
+      title: '项目规则 · README.md', subtitle: '.project/README.md · 只读规则说明',
+      onClose: closeReadme, width: 820,
+      footer: h(React.Fragment, null,
+        h(Chip, { outline: true }, '只读 · 规则说明'),
+        h('span', { className: 'crew-spacer' }),
+        h('button', { type: 'button', className: 'crew-btn crew-btn-primary', onClick: closeReadme }, '关闭'),
+      ),
+    },
+      readmeModal.loading
+        ? h('div', { className: 'crew-boot', style: { padding: '28px 0' } }, h('span', { className: 'crew-spinner' }), h('span', null, '正在读取 README.md …'))
+        : readmeModal.error
+          ? h('div', { className: 'crew-warnbox error' }, h(Icon, { name: 'alert', size: 14 }), h('div', null, readmeModal.error))
+          : h('pre', { className: 'crew-readme-pre' }, readmeModal.content),
     );
   };
 
@@ -1050,46 +1444,69 @@ function HostProjectsView({ state, projects, onProjectsChanged, notify, focusPat
     h('div', { className: 'crew-view-head' },
       h('div', null,
         h('div', { className: 'crew-view-title' }, '项目'),
-      h('div', { className: 'crew-view-sub' }, '项目知识真实读写：只操作已登记项目工作区（通过目录选择器显式添加或群聊绑定）下的 .project/ 目录。问题用信息块列表、方案用拓扑图、任务用看板泳道展示；编辑规则见 .project/README.md；SUMMARY.md 由工具生成、不可手改；决策只追加。演示工作区位于隔离 DSH 的 crew-workspaces 下；真实项目目录只有在你通过目录选择器明确选取后才会被访问。'),
+      h('div', { className: 'crew-view-sub' }, '项目知识真实读写：只操作已登记项目工作区（通过目录选择器显式添加或群聊绑定）下的 .project/ 目录。问题与决策用信息块列表、方案用拓扑图、任务用看板泳道展示；编辑规则见 .project/README.md；SUMMARY.md 由工具生成、不可手改；决策可由用户手动编辑/删除；AI 可新增，不能删除，也不能主动修改（修改需用户明确要求并审批授权）。演示工作区位于隔离 DSH 的 crew-workspaces 下；真实项目目录只有在你通过目录选择器明确选取后才会被访问。'),
       ),
     ),
     h('div', { className: 'crew-projects' },
-      h('aside', { className: 'crew-project-list' },
-        h('div', { className: 'crew-row-between', style: { padding: '8px 6px 6px', gap: '6px' } },
-          h('div', { className: 'crew-pane-title' }, `项目工作区 · ${list.length}`),
-          h('button', { type: 'button', className: 'crew-btn crew-btn-sm', onClick: chooseProjectDirectory, disabled: addProjectBusy, title: '选择本机已有项目目录并添加为团队项目' }, h(Icon, { name: 'plus', size: 12 }), addProjectBusy ? '选择中…' : '添加工作区'),
-        ),
-        addProjectError ? h('div', { className: 'crew-helper', style: { color: 'var(--dsw-alias-state-error-primary)', margin: '0 8px 6px' } }, addProjectError) : null,
-        list.length === 0
-          ? h(EmptyState, { icon: 'folder', title: '还没有项目工作区' }, '点击「添加工作区」通过目录选择器选取本机已有项目目录，或在新建群聊时绑定工作区；这里会出现它的 .project/ 知识。')
-          : list.map(p => h('div', {
-            key: p.workspacePath, className: 'crew-project-item' + (p.workspacePath === selectedPath ? ' active' : ''),
-          },
+      h('aside', { className: 'crew-project-list' + (listCollapsed ? ' collapsed' : '') },
+        listCollapsed
+          ? h('div', { className: 'crew-project-list-rail' },
             h('button', {
-              type: 'button', className: 'crew-project-item-main',
-              'aria-current': p.workspacePath === selectedPath ? 'true' : undefined,
-              onClick: () => selectProject(p.workspacePath),
-            },
-              h('div', { className: 'crew-project-item-name' }, p.name || p.workspacePath),
-              h('div', { className: 'crew-project-item-path', title: p.workspacePath }, p.workspacePath),
-              h('div', { className: 'crew-row', style: { gap: '4px', flexWrap: 'wrap', marginTop: '2px' } },
-                p.initialized ? h(Chip, { tone: 'success' }, '.project/ 已初始化') : h(Chip, { tone: 'warn' }, '.project/ 未初始化'),
-                h(Chip, { outline: true }, `${(p.rooms || []).length} 个群聊`),
-                p.error ? h(Chip, { tone: 'danger', title: p.error.message }, p.error.code === 'workspace_not_found' ? '工作区不存在' : '读取失败') : null,
+              type: 'button', className: 'crew-iconbtn',
+              title: '展开项目工作区列表', 'aria-label': '展开项目工作区列表',
+              onClick: toggleListCollapsed,
+            }, h(Icon, { name: 'chevronRight', size: 16 })),
+            h('button', {
+              type: 'button', className: 'crew-iconbtn',
+              title: '添加项目工作区', 'aria-label': '添加项目工作区',
+              disabled: addProjectBusy, onClick: chooseProjectDirectory,
+            }, h(Icon, { name: 'plus', size: 14 })),
+            h('span', { className: 'crew-project-list-rail-count', title: `项目工作区 ${list.length}` }, String(list.length)),
+          )
+          : h(React.Fragment, null,
+            h('div', { className: 'crew-row-between', style: { padding: '8px 6px 6px', gap: '4px' } },
+              h('div', { className: 'crew-pane-title' }, `项目工作区 · ${list.length}`),
+              h('div', { className: 'crew-row', style: { gap: '3px' } },
+                h('button', {
+                  type: 'button', className: 'crew-iconbtn',
+                  title: '收起项目工作区列表', 'aria-label': '收起项目工作区列表',
+                  onClick: toggleListCollapsed,
+                }, h(Icon, { name: 'chevronLeft', size: 15 })),
+                h('button', { type: 'button', className: 'crew-btn crew-btn-sm', onClick: chooseProjectDirectory, disabled: addProjectBusy, title: '选择本机已有项目目录并添加为团队项目' }, h(Icon, { name: 'plus', size: 12 }), addProjectBusy ? '选择中…' : '添加工作区'),
               ),
             ),
-            h('button', {
-              type: 'button', className: 'crew-iconbtn danger crew-project-item-delete',
-              title: Array.isArray(p.rooms) && p.rooms.length
-                ? `仍被 ${p.rooms.length} 个群聊绑定，先在群聊设置中改绑其他工作区`
-                : '删除项目工作区（仅移除登记，不删除磁盘文件）',
-              'aria-label': `删除项目工作区「${p.name || p.workspacePath}」`,
-              disabled: Boolean(deletingProjectPath),
-              onClick: () => deleteProjectWorkspace(p),
-            }, h(Icon, { name: 'trash', size: 12 })),
-          )),
-        h('div', { className: 'crew-side-note', style: { margin: '10px 4px 0' } },
-          '项目知识是项目自己的，只留在工作区的 .project/ 里；员工换项目时只带人设、记忆与技能包。'),
+            addProjectError ? h('div', { className: 'crew-helper', style: { color: 'var(--dsw-alias-state-error-primary)', margin: '0 8px 6px' } }, addProjectError) : null,
+            list.length === 0
+              ? h(EmptyState, { icon: 'folder', title: '还没有项目工作区' }, '点击「添加工作区」通过目录选择器选取本机已有项目目录，或在新建群聊时绑定工作区；这里会出现它的 .project/ 知识。')
+              : list.map(p => h('div', {
+                key: p.workspacePath, className: 'crew-project-item' + (p.workspacePath === selectedPath ? ' active' : ''),
+              },
+                h('button', {
+                  type: 'button', className: 'crew-project-item-main',
+                  'aria-current': p.workspacePath === selectedPath ? 'true' : undefined,
+                  onClick: () => selectProject(p.workspacePath),
+                },
+                  h('div', { className: 'crew-project-item-name' }, p.name || p.workspacePath),
+                  h('div', { className: 'crew-project-item-path', title: p.workspacePath }, p.workspacePath),
+                  h('div', { className: 'crew-row', style: { gap: '4px', flexWrap: 'wrap', marginTop: '2px' } },
+                    p.initialized ? h(Chip, { tone: 'success' }, '.project/ 已初始化') : h(Chip, { tone: 'warn' }, '.project/ 未初始化'),
+                    h(Chip, { outline: true }, `${(p.rooms || []).length} 个群聊`),
+                    p.error ? h(Chip, { tone: 'danger', title: p.error.message }, p.error.code === 'workspace_not_found' ? '工作区不存在' : '读取失败') : null,
+                  ),
+                ),
+                h('button', {
+                  type: 'button', className: 'crew-iconbtn danger crew-project-item-delete',
+                  title: Array.isArray(p.rooms) && p.rooms.length
+                    ? `仍被 ${p.rooms.length} 个群聊绑定，先在群聊设置中改绑其他工作区`
+                    : '删除项目工作区（仅移除登记，不删除磁盘文件）',
+                  'aria-label': `删除项目工作区「${p.name || p.workspacePath}」`,
+                  disabled: Boolean(deletingProjectPath),
+                  onClick: () => deleteProjectWorkspace(p),
+                }, h(Icon, { name: 'trash', size: 12 })),
+              )),
+            h('div', { className: 'crew-side-note', style: { margin: '10px 4px 0' } },
+              '项目知识是项目自己的，只留在工作区的 .project/ 里；员工换项目时只带人设、记忆与技能包。'),
+          ),
       ),
       h('div', { className: 'crew-project-detail' },
         !selectedPath
@@ -1194,7 +1611,8 @@ function HostProjectsView({ state, projects, onProjectsChanged, notify, focusPat
                                        h('button', { type: 'button', className: 'crew-btn crew-btn-sm crew-btn-ghost', onClick: () => { setEditing(false); setDraft(currentFileData.content); setFileError(''); }, disabled: saving }, '取消'),
                                        h('button', { type: 'button', className: 'crew-btn crew-btn-sm crew-btn-primary', onClick: saveFile, disabled: saving }, saving ? '保存中…' : '保存'),
                                      ) : null,
-                                     isSummary ? h(Chip, { tone: 'success' }, '工具生成 · 只读') : null,
+                                     isSummary ? h(Chip, { tone: 'success' }, '工具生成 · 只读')
+                                       : isReadme ? h(Chip, { tone: 'success' }, '规则说明 · 只读') : null,
                                    ),
                                    fileError ? h('div', { className: 'crew-warnbox error', style: { margin: '10px' } }, h(Icon, { name: 'alert', size: 14 }), h('div', null, fileError)) : null,
                                    fileLoading
@@ -1219,5 +1637,6 @@ function HostProjectsView({ state, projects, onProjectsChanged, notify, focusPat
       ),
     ),
     renderCreateModal(),
+    renderReadmeModal(),
   );
 }
