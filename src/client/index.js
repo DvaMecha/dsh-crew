@@ -1023,7 +1023,7 @@ function App({ mode = 'demo', initialState = null, initialRev = 0, capabilities 
           : view === 'usage'
             ? h(UsageView, { state })
             : (isHost && projectApi.available)
-  ? h(HostProjectsView, { state, projects: projectApi.list, onProjectsChanged: refreshProjects, notify, focusPath: projectFocus.path, focusSeq: projectFocus.seq })
+  ? h(HostProjectsView, { state, projects: projectApi.list, onProjectsChanged: refreshProjects, notify, focusPath: projectFocus.path, focusSeq: projectFocus.seq, onHostResult: applyHostResult })
               : h(ProjectsView, { state }),
     ),
     h('div', { className: 'crew-toasts', 'aria-live': 'polite' },
@@ -1303,7 +1303,7 @@ function CrewEmployeePicker({ ctx, sessionId, useSessions, useInput }) {
 }
 
 module.exports = {
-  inject: ['slots', 'layout', 'uiWorkspace', 'accountUi', 'remote', 'remote.agentPresets'],
+  inject: ['slots', 'layout', 'uiWorkspace', 'accountUi', 'remote', 'remote:agentPresets'],
   apply(ctx) {
     ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: 'crew' }, CrewPanel));
     ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({ name: 'sidebar.panellist', id: 'crew', order: 15, label: 'AI团队' }, CrewSidebarIcon));

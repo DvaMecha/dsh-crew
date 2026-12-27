@@ -174,10 +174,13 @@ async function hostGetProjects() {
 
 async function hostProjectRequest(pathWithQuery, options) {
   let res
+  const timeoutMs = options && Number(options.timeoutMs) > 0 ? Number(options.timeoutMs) : 15000
+  const fetchOptions = Object.assign({ credentials: 'same-origin', cache: 'no-store' }, options || {})
+  delete fetchOptions.timeoutMs
   try {
-    res = await fetchWithTimeout(`${CREW_API_BASE}${pathWithQuery}`, Object.assign({ credentials: 'same-origin', cache: 'no-store' }, options), 15000)
+    res = await fetchWithTimeout(`${CREW_API_BASE}${pathWithQuery}`, fetchOptions, timeoutMs)
   } catch (e) {
-    const err = new Error(e && e.name === 'AbortError' ? '项目知识服务响应超时' : '无法连接 Crew Host 项目知识服务')
+    const err = new Error(e && e.name === 'AbortError' ? (options && options.timeoutMs ? '整理文档响应超时，请稍后重试' : '项目知识服务响应超时') : '无法连接 Crew Host 项目知识服务')
     err.code = 'network_error'
     throw err
   }
@@ -210,6 +213,26 @@ async function hostProjectCommand(command, payload) {
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ command, payload: Object.assign({}, payload) }),
   })
+}
+
+async function hostPreviewProjectOrganize(workspacePath) {
+  const data = await hostProjectRequest('/project/organize', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ path: workspacePath }),
+    timeoutMs: 130000,
+  })
+  return data.preview
+}
+
+async function hostApplyProjectOrganize(workspacePath, previewId) {
+  const data = await hostProjectRequest('/project/organize/apply', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ path: workspacePath, previewId }),
+    timeoutMs: 30000,
+  })
+  return data
 }
 
 // E3: live DSH model catalog + per-employee availability + agent capability flag.

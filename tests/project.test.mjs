@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url'
 import { ProjectKnowledge } from '../src/host/project.js'
 import { CrewError } from '../src/host/domain.js'
 import { parseYaml, splitFrontmatter, replaceFrontmatterFields, renderSummary, parseYamlScalar, SUMMARY_BEGIN, SUMMARY_END, DEFAULT_PROJECT_README, parseIssueProblems } from '../src/host/project-format.js'
+import { FOLDER_README_TEMPLATES } from '../src/host/project-templates.js'
 import { ensureDemoWorkspaces } from '../src/host/demo-workspaces.js'
 import { resolveWorkspaceRoot } from '../src/host/workspaces.js'
 import { CrewStore } from '../src/host/store.js'
@@ -169,9 +170,9 @@ test('ProjectKnowledge: file read/write, README edit rules, SUMMARY reserved, de
   const dir = tempWorkspace('sample-project')
   await pk.ensureInit(dir)
   const readme = await pk.readFile(dir, 'README.md')
-  assert.match(readme.content, /摘要块不手改/)
-  assert.match(readme.content, /决策是规则/)
-  assert.match(readme.content, /不越界/)
+  assert.match(readme.content, /目录与定位/)
+  assert.match(readme.content, /强制阅读规则/)
+  assert.match(readme.content, /决策是长期规则/)
   // editing README is allowed (rules are guidance, not a locked file)
   await pk.writeFile(dir, 'README.md', readme.content + '\n<!-- 人补充的规则 -->\n')
   assert.match((await pk.readFile(dir, 'README.md')).content, /人补充的规则/)
@@ -298,7 +299,7 @@ test('coordinator: only room-bound workspaces are accessible; project commands r
   const ov = await coord.getOverview(generalPath)
   assert.equal(ov.initialized, true)
   const f = await coord.readFile(generalPath, 'README.md')
-  assert.match(f.file.content, /编辑规则/)
+  assert.match(f.file.content, /强制阅读规则/)
   const created = await coord.execute('project.createIssue', { path: generalPath, title: '经协调器创建的问题', severity: 'high' })
   assert.equal(created.result.id, 'I-001')
   assert.equal(created.project.counts.issues, 1)
@@ -374,9 +375,9 @@ test('ProjectKnowledge: issue type/status/files/tasks and per-round fix history 
   assert.match(fileText, /### 第 1 轮/)
   assert.match(fileText, /### 第 2 轮/)
   assert.match(fileText, /改用批量状态更新/)
-  assert.match(DEFAULT_PROJECT_README, /代码审核先看 issue 状态/)
-  assert.match(DEFAULT_PROJECT_README, /未开始本轮修改的 issue/)
-  assert.match(DEFAULT_PROJECT_README, /送测未通过时把 `status` 改回 `open`/)
+  assert.match(FOLDER_README_TEMPLATES.issues, /代码审核前先看 issue 状态/)
+  assert.match(FOLDER_README_TEMPLATES.issues, /尚未开始本轮修改的不要重复审核/)
+  assert.match(FOLDER_README_TEMPLATES.issues, /送测未通过把 `status` 改回 `open`/)
 })
 
 test('ProjectKnowledge: plan links, task progress/testing lane and manual deletion', async () => {
@@ -536,8 +537,8 @@ test('issue sub-problem status table is parsed into per-problem states for the U
     { title: 'P3 枚举', status: 'open', severity: 'low' },
   ])
   assert.deepEqual(parseIssueProblems('没有状态表'), [])
-  assert.match(DEFAULT_PROJECT_README, /## 问题状态/)
-  assert.match(DEFAULT_PROJECT_README, /修改对应行的状态单元格/)
+  assert.match(FOLDER_README_TEMPLATES.issues, /## 多问题状态表/)
+  assert.match(FOLDER_README_TEMPLATES.issues, /复查或测试完成后直接改对应行状态/)
   const pk = new ProjectKnowledge()
   const dir = tempWorkspace(null)
   await pk.ensureInit(dir)

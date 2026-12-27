@@ -4,6 +4,7 @@
 import { homedir } from 'node:os'
 import { spawn } from 'node:child_process'
 import { basename, join, resolve } from 'node:path'
+import { randomUUID } from 'node:crypto'
 import { CrewStore, defaultDataDir } from './store.js'
 import { createSeedState } from './seed.js'
 import { CrewError } from './domain.js'
@@ -14,6 +15,8 @@ import { MemoryStore } from './memory.js'
 import { normalizeImportPayload, previewImportPayload } from './employee-format.js'
 import { SKILL_LIBRARY, builtinSkillSummaries, customSkillSummaries, normalizeCustomSkills } from './skills.js'
 import { resolvePersonaAiStatus, generatePersonaDraft } from './persona-ai.js'
+import { generateProjectOrganizeSuggestion } from './project-ai.js'
+import { PROJECT_README_TEMPLATE, PROJECT_TEMPLATE_VERSION, normalizeProjectTemplateVersion } from './project-templates.js'
 import { setupEmployeeSession } from './employee-session.js'
 
 export const name = 'dsh-crew'
@@ -46,10 +49,44 @@ export function revealFolder(workspacePath, { platform = process.platform, spawn
   return { revealed: true, command: cmd, path: target }
 }
 
+function effectiveProjectName(manifestName, registryName, workspacePath) {
+  const base = basename(String(workspacePath || ''))
+  const manifest = String(manifestName || '').trim()
+  const registry = String(registryName || '').trim()
+  if (manifest && manifest !== base) return manifest
+  if (registry && registry !== base) return registry
+  return manifest || registry || base
+}
+
+function mergeProjectNotes(existing, added) {
+  const a = String(existing || '').trim()
+  const b = String(added || '').trim()
+  if (!b) return a
+  if (!a) return b
+  if (a.includes(b)) return a
+  return `${a}\n\n${b}`
+}
+
 // Coordinates project-knowledge operations with the persisted room bindings:
 // only workspaces bound to at least one room can be touched through the API.
 export function createProjectCoordinator(store, pk = new ProjectKnowledge(), ready) {
   const waitReady = Promise.resolve(ready).catch(() => [])
+  const organizePreviews = new Map()
+  const registryNameOf = (snap, workspacePath) => {
+    const target = normalizeFsPath(workspacePath)
+    const entry = (Array.isArray(snap && snap.state && snap.state.projects) ? snap.state.projects : [])
+      .find(p => normalizeFsPath(p.workspacePath) === target)
+    return entry && entry.name ? String(entry.name) : ''
+  }
+  const withResolvedName = (ov, registryName) => {
+    if (!ov || !ov.manifest || !ov.initialized) return ov
+    const name = effectiveProjectName(ov.manifest.name, registryName, ov.workspacePath)
+    return { ...ov, projectName: name, manifest: { ...ov.manifest, name } }
+  }
+  async function resolveOverview(snap, path) {
+    const ov = await pk.overview(path)
+    return withResolvedName(ov, registryNameOf(snap, path))
+  }
   async function boundWorkspace(workspacePath) {
     if (!workspacePath || typeof workspacePath !== 'string') throw new CrewError('workspace_required', '缺少项目工作区路径')
     const snap = await store.snapshot()
@@ -82,15 +119,22 @@ export function createProjectCoordinator(store, pk = new ProjectKnowledge(), rea
     for (const item of map.values()) {
       try {
         const ov = await pk.overview(item.workspacePath)
+        const name = ov.initialized
+          ? effectiveProjectName(ov.manifest.name, item.projectName, item.workspacePath)
+          : (String(item.projectName || '').trim() || basename(item.workspacePath))
         projects.push({
           id: item.projectId || item.workspacePath,
           projectId: item.projectId,
           workspacePath: item.workspacePath,
           path: item.workspacePath,
-          name: item.projectName || ov.manifest.name || basename(item.workspacePath),
+          name,
           description: ov.manifest.description || '',
+          notes: ov.manifest.notes || '',
           stack: ov.manifest.stack || [],
           initialized: ov.initialized,
+          templateVersion: normalizeProjectTemplateVersion(ov.manifest.templateVersion),
+          templateLatest: PROJECT_TEMPLATE_VERSION,
+          templateOutdated: Boolean(ov.initialized && normalizeProjectTemplateVersion(ov.manifest.templateVersion) < PROJECT_TEMPLATE_VERSION),
           counts: ov.counts,
           rooms: item.rooms,
         })
@@ -98,7 +142,7 @@ export function createProjectCoordinator(store, pk = new ProjectKnowledge(), rea
         projects.push({
           id: item.projectId || item.workspacePath, projectId: item.projectId,
           workspacePath: item.workspacePath, path: item.workspacePath,
-          name: item.projectName || basename(item.workspacePath), description: '', stack: [],
+          name: String(item.projectName || '').trim() || basename(item.workspacePath), description: '', stack: [],
           initialized: false, counts: { files: 0, features: 0, issues: 0, plans: 0, decisions: 0, tasks: 0 },
           rooms: item.rooms,
           error: { code: err instanceof CrewError ? err.code : 'project_error', message: String(err && err.message || err) },
@@ -112,12 +156,35 @@ export function createProjectCoordinator(store, pk = new ProjectKnowledge(), rea
     // Existing real directory only; realpath canonicalizes aliases so duplicate
     // registrations merge instead of creating parallel projects.
     const real = await pk.resolveWorkspace(workspacePath)
-    return store.command('project.register', { path: real, ...(name ? { name: String(name) } : {}) })
+    const cleanName = name == null ? '' : String(name).trim().slice(0, 120)
+    let previousManifest
+    if (cleanName) {
+      try {
+        const set = await pk.setManifestName(real, cleanName)
+        if (set && set.initialized && set.updated) previousManifest = set.previous
+      } catch (err) { throw err }
+    }
+    try {
+      return await store.command('project.register', { path: real, ...(cleanName ? { name: cleanName } : {}) })
+    } catch (err) {
+      if (previousManifest !== undefined) { try { await pk.setManifestName(real, previousManifest) } catch { /* best effort rollback */ } }
+      throw err
+    }
   }
   async function renameProject(workspacePath, name) {
     await waitReady
     const path = await boundWorkspace(workspacePath)
-    return store.command('project.rename', { path, name })
+    const cleanName = String(name || '').trim().slice(0, 120)
+    if (!cleanName) throw new CrewError('project_name_required', '请填写项目名称')
+    let previousManifest
+    const set = await pk.setManifestName(path, cleanName)
+    if (set && set.initialized && set.updated) previousManifest = set.previous
+    try {
+      return await store.command('project.rename', { path, name: cleanName })
+    } catch (err) {
+      if (previousManifest !== undefined) { try { await pk.setManifestName(path, previousManifest) } catch { /* best effort rollback */ } }
+      throw err
+    }
   }
   async function removeProject(workspacePath) {
     await waitReady
@@ -134,27 +201,99 @@ export function createProjectCoordinator(store, pk = new ProjectKnowledge(), rea
   async function getOverview(workspacePath) {
     await waitReady
     const path = await boundWorkspace(workspacePath)
-    return pk.overview(path)
+    const snap = await store.snapshot()
+    return resolveOverview(snap, path)
   }
   async function readFile(workspacePath, file) {
     await waitReady
     const path = await boundWorkspace(workspacePath)
     const f = await pk.readFile(path, file)
+    const snap = await store.snapshot()
     let overview = null
-    try { overview = await pk.overview(path) } catch { /* leave null */ }
+    try { overview = await resolveOverview(snap, path) } catch { /* leave null */ }
     return { file: f, overview }
+  }
+  async function previewOrganizeDocs(workspacePath, suggest) {
+    await waitReady
+    const path = await boundWorkspace(workspacePath)
+    const snap = await store.snapshot()
+    const registryName = registryNameOf(snap, path)
+    const inspect = await pk.inspectOrganizeDocs(path)
+    const oldReadme = String(inspect.rootReadme || '')
+    const existingNotes = String(inspect.notes || '')
+    let customContent = ''
+    let model = null
+    const differs = oldReadme.trim() !== PROJECT_README_TEMPLATE.trim()
+    if (oldReadme.trim() && differs) {
+      if (typeof suggest !== 'function') throw new CrewError('ai_unavailable', 'DSH 默认模型不可用，无法整理文档', 503)
+      const out = await suggest({ oldReadme, newTemplate: PROJECT_README_TEMPLATE, existingNotes })
+      customContent = String(out && out.suggestion && out.suggestion.customContent || '').trim()
+      model = out && out.model ? out.model : null
+    }
+    const notesNext = mergeProjectNotes(existingNotes, customContent)
+    const now = Date.now()
+    for (const [key, value] of organizePreviews) {
+      if (now - value.createdAt > 30 * 60 * 1000) organizePreviews.delete(key)
+    }
+    while (organizePreviews.size >= 30) organizePreviews.delete(organizePreviews.keys().next().value)
+    const previewId = randomUUID()
+    const displayName = inspect.name && effectiveProjectName(inspect.name, registryName, path) || inspect.name
+    organizePreviews.set(previewId, {
+      previewId, workspacePath: path, createdAt: now,
+      name: effectiveProjectName(inspect.name, registryName, path),
+      notes: notesNext, expectedHashes: inspect.hashes,
+    })
+    return {
+      previewId, workspacePath: path, name: displayName,
+      model,
+      templateVersion: inspect.templateVersion, templateLatest: inspect.templateLatest, templateOutdated: inspect.templateOutdated,
+      readmeCurrent: oldReadme, readmeNext: PROJECT_README_TEMPLATE,
+      notesCurrent: existingNotes, notesAdded: customContent, notesNext,
+      guides: inspect.guides,
+      legacyUserReadmes: Object.values(inspect.guides).filter(g => g && g.legacyUserFile).map(g => g.path),
+    }
+  }
+  async function applyOrganizeDocs(workspacePath, previewId) {
+    await waitReady
+    const path = await boundWorkspace(workspacePath)
+    const found = organizePreviews.get(String(previewId || ''))
+    if (!found || normalizeFsPath(found.workspacePath) !== normalizeFsPath(path)) {
+      throw new CrewError('organize_preview_not_found', '整理预览不存在或已失效，请重新点击「整理文档」生成预览', 404)
+    }
+    const out = await pk.applyOrganizedDocs(path, {
+      notes: found.notes, name: found.name, expectedHashes: found.expectedHashes,
+    })
+    organizePreviews.delete(String(previewId))
+    const snap = await store.snapshot()
+    let project = out.overview
+    try { project = withResolvedName(out.overview, registryNameOf(snap, path)) } catch { /* keep raw overview */ }
+    return {
+      result: {
+        backupDir: out.backupDir, movedLegacyFiles: out.movedLegacyFiles,
+        templateVersion: out.templateVersion, notes: out.notes,
+      },
+      project,
+    }
   }
   async function execute(command, payload = {}) {
     await waitReady
     const path = await boundWorkspace(payload.path)
-    if (command === 'project.overview') return { result: null, project: await pk.overview(path) }
-    const out = await pk.execute(command, { ...payload, path })
+    const snap = await store.snapshot()
+    const registryName = registryNameOf(snap, path)
+    let effectivePayload = { ...payload, path }
+    if (command === 'project.init' && effectivePayload.name === undefined && registryName) effectivePayload.name = registryName
+    if (command === 'project.overview') return { result: null, project: withResolvedName(await pk.overview(path), registryName) }
+    const out = await pk.execute(command, effectivePayload)
+    const overview = out.overview || await pk.overview(path)
     return {
       result: out.result !== undefined ? out.result : (out.file !== undefined ? out.file : null),
-      project: out.overview || await pk.overview(path),
+      project: withResolvedName(overview, registryName),
     }
   }
-  return { listProjects, getOverview, readFile, registerProject, renameProject, removeProject, revealProject, execute }
+  return {
+    listProjects, getOverview, readFile, registerProject, renameProject, removeProject, revealProject,
+    previewOrganizeDocs, applyOrganizeDocs, execute,
+  }
 }
 
 function sendJson(res, status, body) {
@@ -228,7 +367,7 @@ function skillDetailOf(skill, fallback = {}) {
   }
 }
 
-export function createApiHandler(store, { logger, projects, orchestrator, memory, skills, ai, employeeRoster } = {}) {
+export function createApiHandler(store, { logger, projects, orchestrator, memory, skills, ai, employeeRoster, projectOrganizeAi } = {}) {
   const skillService = () => {
     try { return typeof skills === 'function' ? skills() : (skills || null) } catch { return null }
   }
@@ -610,6 +749,26 @@ export function createApiHandler(store, { logger, projects, orchestrator, memory
         return sendJson(res, 200, { ok: true, mode: 'host', file: out.file, project: out.overview })
       }
 
+      if (pathname === `${API_PREFIX}/project/organize`) {
+        if (req.method !== 'POST') { res.setHeader('allow', 'POST'); return sendJson(res, 405, { ok: false, error: { code: 'method_not_allowed', message: '仅支持 POST' } }) }
+        if (!projects || typeof projects.previewOrganizeDocs !== 'function') return sendJson(res, 503, { ok: false, error: { code: 'projects_unavailable', message: '项目知识服务不可用' } })
+        const contentType = String(req.headers['content-type'] || '').toLowerCase()
+        if (!contentType.startsWith('application/json')) return sendJson(res, 415, { ok: false, error: { code: 'unsupported_media_type', message: 'Content-Type 必须是 application/json' } })
+        const body = await readJsonBody(req)
+        const preview = await projects.previewOrganizeDocs(String(body && body.path || ''), projectOrganizeAi)
+        return sendJson(res, 200, { ok: true, mode: 'host', preview })
+      }
+
+      if (pathname === `${API_PREFIX}/project/organize/apply`) {
+        if (req.method !== 'POST') { res.setHeader('allow', 'POST'); return sendJson(res, 405, { ok: false, error: { code: 'method_not_allowed', message: '仅支持 POST' } }) }
+        if (!projects || typeof projects.applyOrganizeDocs !== 'function') return sendJson(res, 503, { ok: false, error: { code: 'projects_unavailable', message: '项目知识服务不可用' } })
+        const contentType = String(req.headers['content-type'] || '').toLowerCase()
+        if (!contentType.startsWith('application/json')) return sendJson(res, 415, { ok: false, error: { code: 'unsupported_media_type', message: 'Content-Type 必须是 application/json' } })
+        const body = await readJsonBody(req)
+        const out = await projects.applyOrganizeDocs(String(body && body.path || ''), String(body && body.previewId || ''))
+        return sendJson(res, 200, { ok: true, mode: 'host', ...out })
+      }
+
       if (pathname === `${API_PREFIX}/session-trace`) {
         if (req.method !== 'GET') { res.setHeader('allow', 'GET'); return sendJson(res, 405, { ok: false, error: { code: 'method_not_allowed', message: '仅支持 GET' } }) }
         if (!orchestrator) return sendJson(res, 503, { ok: false, error: { code: 'agents_unavailable', message: '员工 Agent 服务不可用' } })
@@ -755,8 +914,13 @@ export function apply(ctx) {
           const ai = {
             status: () => resolvePersonaAiStatus(ctx),
             draft: (body, options = {}) => generatePersonaDraft({ ctx, body, signal: options.signal, logger: ctx.logger || child.logger }),
+            organizeProject: args => generateProjectOrganizeSuggestion({ ctx, ...args, logger: ctx.logger || child.logger }),
           }
-          const handler = createApiHandler(store, { logger: ctx.logger || child.logger, projects, orchestrator, memory: memoryStore, skills: getSkills, ai, employeeRoster: () => employeeSessions?.refresh() || [] })
+          const handler = createApiHandler(store, {
+            logger: ctx.logger || child.logger, projects, orchestrator, memory: memoryStore, skills: getSkills, ai,
+            projectOrganizeAi: args => ai.organizeProject(args),
+            employeeRoster: () => employeeSessions?.refresh() || [],
+          })
           const disposers = []
           try {
             disposers.push(child.webServer.register({ kind: 'exact', path: `${API_PREFIX}/state`, handler: (req, res) => handler(req, res) }))
@@ -765,6 +929,8 @@ export function apply(ctx) {
             disposers.push(child.webServer.register({ kind: 'exact', path: `${API_PREFIX}/projects`, handler: (req, res) => handler(req, res) }))
             disposers.push(child.webServer.register({ kind: 'exact', path: `${API_PREFIX}/project`, handler: (req, res) => handler(req, res) }))
             disposers.push(child.webServer.register({ kind: 'exact', path: `${API_PREFIX}/project/file`, handler: (req, res) => handler(req, res) }))
+            disposers.push(child.webServer.register({ kind: 'exact', path: `${API_PREFIX}/project/organize`, handler: (req, res) => handler(req, res) }))
+            disposers.push(child.webServer.register({ kind: 'exact', path: `${API_PREFIX}/project/organize/apply`, handler: (req, res) => handler(req, res) }))
             disposers.push(child.webServer.register({ kind: 'exact', path: `${API_PREFIX}/session-trace`, handler: (req, res) => handler(req, res) }))
             disposers.push(child.webServer.register({ kind: 'exact', path: `${API_PREFIX}/models`, handler: (req, res) => handler(req, res) }))
             disposers.push(child.webServer.register({ kind: 'exact', path: `${API_PREFIX}/skills`, handler: (req, res) => handler(req, res) }))

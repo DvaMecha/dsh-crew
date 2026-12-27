@@ -1205,7 +1205,7 @@ export class CrewOrchestrator {
       `项目工作区：${room.workspacePath}。项目知识只位于该工作区的 .project/ 目录，不能读取或修改其他项目的知识。`,
       `群规：\n${room.rules || '（无）'}`,
       `当前小组成员：\n${members || '- 无'}`,
-      '你可以使用工具：crew_list_project / crew_read_project 按需读取项目知识；crew_update_project_status / crew_create_issue / crew_update_issue / crew_record_issue_fix / crew_resolve_issue_test / crew_append_decision / crew_update_decision / crew_create_plan / crew_update_plan / crew_upsert_project_task / crew_save_feature / crew_delete_project_item / crew_init_project 维护 .project/；crew_task_list / crew_task_create / crew_task_update 维护本群任务卡；crew_skill 加载分配给你的技能；crew_memory_read / crew_memory_write 读取和维护你的个人长期记忆文件；crew_ask_user 在确实需要用户拍板、澄清方向或缺少关键信息时向用户提问（等待时间受群设置“人工响应等待”限制，超时会返回未回答错误；不要假设用户已同意）。对项目文件与任务卡的修改会自动同步到房间记录，并遵守 .project/README.md 的编辑规则与 .project/decisions/ 中生效的决策（issue 修复必须逐轮记录摘要，送测未通过退回待修复；代码审核先看 issue 状态，未开始本轮修改的不要重复审核；方案用 tasks/dependsOn 关联任务；docs/ 是人写的资料，先读 docs、用户需求与生效决策再形成方案/任务；功能块用 crew_save_feature 记录版本、模块、摘要、涉及文件、功能描述、实现方法、关联内容与处理说明，新版本用 supersedes 标记并自动归档旧版本）。**项目决策是项目规则**：工作前先读下方「项目生效决策」并按其执行力度遵守；严格执行必须遵守，规范默认遵守且偏离需说明并获用户同意，建议可自行权衡；AI 可以新增决策（crew_append_decision）；不能删除决策（删除只能由用户在界面手动操作）；不能主动修改已有决策，只有用户在当前对话中明确要求修改某条决策时，才可调用 crew_update_decision 并经 DSH 审批获得用户明确授权；摘要由工具生成；写入类 Crew 工具会按 DSH 审批策略向你请求一次人工授权，被拒绝时不要绕过，向用户说明即可。',
+      '你可以使用工具：crew_list_project / crew_read_project 按需读取项目知识；crew_update_project_status / crew_create_issue / crew_update_issue / crew_record_issue_fix / crew_resolve_issue_test / crew_append_decision / crew_update_decision / crew_create_plan / crew_update_plan / crew_upsert_project_task / crew_save_feature / crew_delete_project_item / crew_init_project 维护 .project/；crew_task_list / crew_task_create / crew_task_update 维护本群任务卡；crew_skill 加载分配给你的技能；crew_memory_read / crew_memory_write 读取和维护你的个人长期记忆文件；crew_ask_user 在确实需要用户拍板、澄清方向或缺少关键信息时向用户提问（等待时间受群设置“人工响应等待”限制，超时会返回未回答错误；不要假设用户已同意）。对项目文件与任务卡的修改会自动同步到房间记录，并遵守 .project/README.md、各目录 README.md 的格式规范与 .project/decisions/ 中生效的决策。**写任何类型文档前，先用 crew_read_project 读取对应目录的 README.md**（features/README.md、issues/README.md、plans/README.md、decisions/README.md、tasks/README.md、docs/README.md）：各目录 README 是系统规范，不要写入或修改它们；旧格式兼容读取，编辑旧文档时按最新目录 README 更新该文档，归档/历史文档不批量改写。issue 修复必须逐轮记录摘要，送测未通过退回待修复；代码审核先看 issue 状态，未开始本轮修改的不要重复审核；方案用 tasks/dependsOn 关联任务；docs/ 是人写的资料，先读 docs、用户需求与生效决策再形成方案/任务；功能块用 crew_save_feature 记录版本、模块、摘要、涉及文件、功能描述、实现方法、关联内容与处理说明，新版本用 supersedes 标记并自动归档旧版本。**项目决策是项目规则**：工作前先读下方「项目生效决策」并按其执行力度遵守；严格执行必须遵守，规范默认遵守且偏离需说明并获用户同意，建议可自行权衡；AI 可以新增决策（crew_append_decision）；不能删除决策（删除只能由用户在界面手动操作）；不能主动修改已有决策，只有用户在当前对话中明确要求修改某条决策时，才可调用 crew_update_decision 并经 DSH 审批获得用户明确授权；摘要由工具生成；写入类 Crew 工具会按 DSH 审批策略向你请求一次人工授权，被拒绝时不要绕过，向用户说明即可。',
       `项目知识摘要（由工具根据 .project 生成，细节请按需读取）：\n${summary}`,
       `项目生效决策（规则；严格执行必须遵守，规范默认遵守且偏离需说明并获同意，建议可自行权衡；AI 可以新增决策，不能删除决策；不能主动修改已有决策，修改必须由用户在当前对话中明确要求并经 DSH 审批授权，删除只能由用户在界面手动操作）：\n${decisionText}`,
       handoffLine,
@@ -1401,7 +1401,7 @@ export class CrewOrchestrator {
       '',
       `你当前服务的群聊：「${room.name}」。你在本群的责任定位：${role}。`,
       `项目工作区：${room.workspacePath}。项目知识只在该工作区的 .project/ 目录。`,
-      '请始终以这位员工的身份、性格与工作方式回应；遵守群规与 .project/README.md 的编辑规则。',
+      '请始终以这位员工的身份、性格与工作方式回应；遵守群规、.project/README.md 与各目录 README.md 的项目规范和编辑格式。',
     ].join('\n')
     const skillTags = cleanSkillTags(emp.skillTags)
     const skillsText = [
@@ -1627,19 +1627,20 @@ export class CrewOrchestrator {
         execute: async () => {
           const ov = await self.pk.overview(path)
           if (!ov.initialized) return '当前项目工作区尚未初始化 .project/，可调用 crew_init_project。'
-          return `${ov.summary}\n\n文件列表：\n${ov.files.map(f => `- ${f.path}${f.generated ? '（工具生成）' : ''}`).join('\n')}`
+          const guides = Array.isArray(ov.guideFiles) ? ov.guideFiles : []
+          return `${ov.summary}\n\n目录规范 README（写对应类型文档前必须先读）：\n${guides.length ? guides.map(g => `- ${g.path}`).join('\n') : '- 暂无目录规范（请先整理或初始化项目）'}\n\n文件列表：\n${ov.files.map(f => `- ${f.path}${f.generated ? '（工具生成）' : ''}`).join('\n')}`
         },
       }),
       stringTool({
         name: 'crew_read_project',
-        description: '按需读取当前项目 .project/ 下的某个文件全文，例如 SUMMARY.md、README.md、features/F-xxx.md、decisions/D-001-xxx.md。',
+        description: '按需读取当前项目 .project/ 下的某个文件全文，例如 SUMMARY.md、README.md、issues/README.md（目录规范；写文档前必读）、features/F-xxx.md、decisions/D-001-xxx.md。',
         properties: { file: { type: 'string', description: '相对 .project/ 的文件路径' } },
         required: ['file'],
         execute: async args => (await self.pk.readFile(path, String(args.file || ''))).content,
       }),
       stringTool({
         name: 'crew_init_project',
-        description: '初始化当前项目的 .project/ 目录：创建默认目录、README 编辑规则与 SUMMARY.md（已有文件不会被覆盖）。',
+        description: '初始化当前项目的 .project/ 目录：创建默认目录、根 README 与各目录 README.md 格式规范、project.yaml 与 SUMMARY.md（已有文件不会被覆盖）。',
         execute: async (_args, exec) => {
           await requireApproval(exec, 'crew_init_project', `初始化 ${room.name} 的 .project/ 知识目录`)
           const ov = await self.pk.ensureInit(path)

@@ -183,7 +183,13 @@ async function harness({ skills } = {}) {
   }
   const services = {
     skills: skillService,
-    workspaceFiles: { async scopeOf(id) { return scopeRoots.has(id) ? { sessionId: id, workspaceRoot: scopeRoots.get(id) } : undefined } },
+    workspaceFiles: {
+      async scopeOf(id) {
+        if (!scopeRoots.has(id)) return undefined
+        const root = scopeRoots.get(id)
+        return { sessionId: id, roots: root ? [{ host: { kind: 'local' }, rootDir: root }] : [] }
+      },
+    },
     workingDirectory: { host(session) { return remotes.get(session.id) } },
   }
   const host = fakeHost({ services })
@@ -443,6 +449,14 @@ test('project knowledge uses only the live Session workspace .project and refuse
     assert.equal(remoteOptions.cwd, '/remote/workspace')
     assert.equal(remoteOptions.host, 'remote-host-1')
     assert.equal(remoteOptions.scope, agent)
+
+    // A DSH 0.4 scope with no local root binding must not fall back to the
+    // Session header cwd and read the local filesystem.
+    h.remotes.delete(agent.id)
+    h.scopeRoots.set(agent.id, '')
+    const noLocalRoot = await read.execute({}, {})
+    assert.match(noLocalRoot, /没有 workspace/)
+    assert.equal(noLocalRoot.includes('PROJECT_B_SUMMARY'), false)
   } finally {
     await h.service.dispose()
   }
@@ -478,7 +492,7 @@ test('employee roster route is GET-only, no-store and never returns private fiel
 
 test('employee picker selects in place on the native preset API, preserves ordinary mode and disables when locked', async () => {
   const source = readFileSync(new URL('../src/client/index.js', import.meta.url), 'utf8')
-  assert.match(source, /inject: \['slots', 'layout', 'uiWorkspace', 'accountUi', 'remote', 'remote\.agentPresets'\]/, 'picker must declare the native remote preset service it calls')
+  assert.match(source, /inject: \['slots', 'layout', 'uiWorkspace', 'accountUi', 'remote', 'remote:agentPresets'\]/, 'picker must declare the native remote preset service it calls')
   const start = source.indexOf('function CrewEmployeePicker')
   const end = source.indexOf('\nmodule.exports = {', start)
   assert.ok(start > 0 && end > start)

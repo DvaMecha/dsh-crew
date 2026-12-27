@@ -118,3 +118,4 @@ dist
 .dev/
 node_modules/
 *.log
+.project/.backup/

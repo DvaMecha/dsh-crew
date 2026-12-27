@@ -5,7 +5,7 @@ function normalizePathKey(p) {
   return String(p || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
 }
 
-function HostProjectsView({ state = {}, projects, onProjectsChanged, notify, focusPath = '', focusSeq = 0, embeddedPath = '' }) {
+function HostProjectsView({ state = {}, projects, onProjectsChanged, notify, focusPath = '', focusSeq = 0, embeddedPath = '', onHostResult }) {
   const embedded = Boolean(embeddedPath);
   const list = Array.isArray(projects) ? projects : [];
   const initialWorkspace = embeddedPath || (list[0] ? list[0].workspacePath : '');
@@ -37,6 +37,10 @@ function HostProjectsView({ state = {}, projects, onProjectsChanged, notify, foc
   const [deletingProjectPath, setDeletingProjectPath] = useState('');
   const [decisionDeleting, setDecisionDeleting] = useState('');
   const [readmeModal, setReadmeModal] = useState({ open: false, loading: false, error: '', content: '', workspace: '' });
+  const [addProjectDraft, setAddProjectDraft] = useState(null);
+  const [metaEdit, setMetaEdit] = useState(null);
+  const [organizeAi, setOrganizeAi] = useState({ checked: false, available: false, reason: '', model: null });
+  const [organize, setOrganize] = useState({ open: false, loading: false, error: '', preview: null, applying: false });
   const [featureModuleFilter, setFeatureModuleFilter] = useState('');
   const [showInactiveFeatures, setShowInactiveFeatures] = useState(false);
   const [listCollapsed, setListCollapsed] = useState(() => {
@@ -159,9 +163,27 @@ function HostProjectsView({ state = {}, projects, onProjectsChanged, notify, foc
     if (selectedPath) loadOverview(selectedPath);
   }, [selectedPath]);
 
+  useEffect(() => {
+    if (embedded || !selectedPath) {
+      setOrganizeAi({ checked: true, available: false, reason: '请在项目页选择工作区后使用整理文档', model: null });
+      return;
+    }
+    let cancelled = false;
+    setOrganizeAi({ checked: false, available: false, reason: '', model: null });
+    hostGetPersonaAiStatus().then(res => {
+      if (cancelled) return;
+      setOrganizeAi({ checked: true, available: Boolean(res && res.available), reason: (res && res.reason) || '', model: (res && res.model) || null });
+    }).catch(() => {
+      if (!cancelled) setOrganizeAi({ checked: true, available: false, reason: '无法确认 DSH 默认模型是否可用', model: null });
+    });
+    return () => { cancelled = true; };
+  }, [selectedPath, embedded]);
+
   const selectProject = path => {
     if (!path || path === activeRef.current.workspace) return;
     setReadmeModal({ open: false, loading: false, error: '', content: '', workspace: '' });
+    setOrganize({ open: false, loading: false, error: '', preview: null, applying: false });
+    setMetaEdit(null);
     setFeatureModuleFilter(''); setShowInactiveFeatures(false);
     generation.current += 1;
     activeRef.current = { workspace: path, file: '' };
@@ -172,6 +194,8 @@ function HostProjectsView({ state = {}, projects, onProjectsChanged, notify, foc
   };
   const resetSelection = next => {
     setReadmeModal({ open: false, loading: false, error: '', content: '', workspace: '' });
+    setOrganize({ open: false, loading: false, error: '', preview: null, applying: false });
+    setMetaEdit(null);
     setFeatureModuleFilter(''); setShowInactiveFeatures(false);
     generation.current += 1;
     activeRef.current = { workspace: next, file: '' };
@@ -600,16 +624,111 @@ function HostProjectsView({ state = {}, projects, onProjectsChanged, notify, foc
     try {
       const picked = await pickCrewProjectDirectory();
       if (!picked) return;
-      const res = await hostProjectCommand('project.register', { path: picked });
-      const added = res.result && res.result.project;
-      if (!added || !added.workspacePath) throw new Error('Host 未返回已添加的项目工作区');
-      notify(res.result && res.result.created === false ? `已打开已有项目工作区「${added.name || added.workspacePath}」` : `已添加项目工作区「${added.name || added.workspacePath}」`, 'success');
-      try { window.dispatchEvent(new CustomEvent('crew-projects-changed')); } catch (e) { /* ignore */ }
-      selectProject(added.workspacePath);
-      refreshList();
+      const baseName = String(picked).replace(/[\\/]+$/, '').split(/[\\/]/).filter(Boolean).pop() || '未命名项目';
+      setAddProjectDraft({ path: picked, name: baseName, error: '' });
     } catch (e) {
       setAddProjectError((e && e.message) || '添加项目工作区失败');
     } finally { setAddProjectBusy(false); }
+  };
+
+  const confirmAddProject = async () => {
+    if (!addProjectDraft || addProjectBusy) return;
+    const name = String(addProjectDraft.name || '').trim();
+    if (!name) { setAddProjectDraft(prev => prev ? { ...prev, error: '请填写项目名称' } : prev); return; }
+    if (name.length > 120) { setAddProjectDraft(prev => prev ? { ...prev, error: '项目名称过长（最多 120 字）' } : prev); return; }
+    setAddProjectBusy(true);
+    setAddProjectDraft(prev => prev ? { ...prev, error: '' } : prev);
+    try {
+      const res = await hostProjectCommand('project.register', { path: addProjectDraft.path, name });
+      const added = res.result && res.result.project;
+      if (!added || !added.workspacePath) throw new Error('Host 未返回已添加的项目工作区');
+      if (res.state && typeof onHostResult === 'function') onHostResult(res);
+      notify(res.result && res.result.created === false ? `已打开已有项目工作区「${name}」` : `已添加项目工作区「${name}」`, 'success');
+      setAddProjectDraft(null);
+      try { window.dispatchEvent(new CustomEvent('crew-projects-changed')); } catch (e) { /* ignore */ }
+      if (activeRef.current.workspace === added.workspacePath) loadOverview(added.workspacePath);
+      else selectProject(added.workspacePath);
+      refreshList();
+    } catch (e) {
+      setAddProjectDraft(prev => prev ? { ...prev, error: (e && e.message) || '添加项目工作区失败' } : prev);
+    } finally { setAddProjectBusy(false); }
+  };
+
+  const openMetaEdit = mode => {
+    if (!overview || !overview.initialized) return;
+    const value = mode === 'rename'
+      ? String((overview.manifest && overview.manifest.name) || (project && project.name) || '')
+      : String((overview.manifest && overview.manifest.notes) || '');
+    setMetaEdit({ mode, value, error: '', busy: false });
+  };
+
+  const saveMetaEdit = async () => {
+    if (!metaEdit || metaEdit.busy || !selectedPath) return;
+    const value = metaEdit.mode === 'rename' ? String(metaEdit.value || '').trim() : String(metaEdit.value || '');
+    if (metaEdit.mode === 'rename' && !value) { setMetaEdit(prev => ({ ...prev, error: '请填写项目名称' })); return; }
+    if (metaEdit.mode === 'rename' && value.length > 120) { setMetaEdit(prev => ({ ...prev, error: '项目名称过长（最多 120 字）' })); return; }
+    if (metaEdit.mode === 'notes' && value.length > 60000) { setMetaEdit(prev => ({ ...prev, error: '项目笔记过长（最多 60000 字）' })); return; }
+    setMetaEdit(prev => ({ ...prev, busy: true, error: '' }));
+    try {
+      if (metaEdit.mode === 'rename') {
+        const res = await hostProjectCommand('project.rename', { path: selectedPath, name: value });
+        if (res && res.state && typeof onHostResult === 'function') onHostResult(res);
+        notify(`项目已重命名为「${value}」`, 'success');
+        setMetaEdit(null);
+        refreshList();
+        try { window.dispatchEvent(new CustomEvent('crew-projects-changed')); } catch (e) { /* ignore */ }
+        await loadOverview(selectedPath);
+      } else {
+        const res = await hostProjectCommand('project.setNotes', { path: selectedPath, notes: value });
+        if (res && res.project) setOverview(res.project);
+        notify('项目笔记已保存，并已写入摘要', 'success');
+        setMetaEdit(null);
+        refreshList();
+      }
+    } catch (e) {
+      setMetaEdit(prev => prev ? { ...prev, busy: false, error: (e && e.message) || '保存失败' } : prev);
+    }
+  };
+
+  const openOrganize = async () => {
+    if (!selectedPath || organize.loading || organize.applying) return;
+    if (!organizeAi.available) { notify(organizeAi.reason || 'DSH 默认模型不可用，无法整理文档', 'error'); return; }
+    const workspace = selectedPath;
+    setOrganize({ open: true, loading: true, error: '', preview: null, applying: false });
+    try {
+      const preview = await hostPreviewProjectOrganize(workspace);
+      if (activeRef.current.workspace !== workspace) return;
+      setOrganize({ open: true, loading: false, error: '', preview, applying: false });
+    } catch (e) {
+      if (activeRef.current.workspace !== workspace) return;
+      setOrganize({ open: true, loading: false, error: (e && e.message) || '整理预览失败', preview: null, applying: false });
+    }
+  };
+
+  const closeOrganize = () => {
+    if (organize.applying) return;
+    setOrganize({ open: false, loading: false, error: '', preview: null, applying: false });
+  };
+
+  const applyOrganize = async () => {
+    const preview = organize.preview;
+    if (!preview || organize.applying || !selectedPath) return;
+    const workspace = selectedPath;
+    setOrganize(prev => ({ ...prev, applying: true, error: '' }));
+    try {
+      const res = await hostApplyProjectOrganize(workspace, preview.previewId);
+      if (activeRef.current.workspace !== workspace) return;
+      if (res && res.project) setOverview(res.project);
+      const result = (res && res.result) || {};
+      notify(`项目文档已整理${result.backupDir ? `，旧文件备份在 ${result.backupDir}` : ''}`, 'success');
+      setOrganize({ open: false, loading: false, error: '', preview: null, applying: false });
+      refreshList();
+      try { window.dispatchEvent(new CustomEvent('crew-projects-changed')); } catch (e) { /* ignore */ }
+      await loadOverview(workspace);
+    } catch (e) {
+      if (activeRef.current.workspace !== workspace) return;
+      setOrganize(prev => ({ ...prev, applying: false, error: (e && e.message) || '整理文档失败' }));
+    }
   };
 
   const deleteProjectWorkspace = async project => {
@@ -1427,6 +1546,118 @@ function HostProjectsView({ state = {}, projects, onProjectsChanged, notify, foc
     );
   };
 
+  const renderAddProjectModal = () => {
+    if (!addProjectDraft) return null;
+    const close = () => { if (!addProjectBusy) setAddProjectDraft(null); };
+    return h(Modal, {
+      title: '添加项目工作区', subtitle: '给项目起一个名字 · 不重命名磁盘目录',
+      onClose: close, width: 560,
+      footer: h(React.Fragment, null,
+        h('button', { type: 'button', className: 'crew-btn', onClick: close, disabled: addProjectBusy }, '取消'),
+        h('button', { type: 'button', className: 'crew-btn crew-btn-primary', onClick: confirmAddProject, disabled: addProjectBusy }, addProjectBusy ? '添加中…' : '添加项目'),
+      ),
+    },
+      addProjectDraft.error ? h('div', { className: 'crew-warnbox error' }, h(Icon, { name: 'alert', size: 14 }), h('div', null, addProjectDraft.error)) : null,
+      h('div', { className: 'crew-field' },
+        h('label', { className: 'crew-field-label' }, '项目名称', h('small', null, '必填 · 最多 120 字')),
+        h('input', {
+          className: 'crew-input', value: addProjectDraft.name || '', autoFocus: true, maxLength: 120,
+          placeholder: '例如：DSH Crew', 'aria-label': '项目名称',
+          onChange: e => setAddProjectDraft(prev => prev ? { ...prev, name: e.target.value, error: '' } : prev),
+          onKeyDown: e => { if (e.key === 'Enter') { e.preventDefault(); confirmAddProject(); } },
+        }),
+      ),
+      h('div', { className: 'crew-helper' }, '默认使用工作区文件夹名，可随时重命名。同名项目允许，以工作区路径区分。只改变显示名称，不重命名磁盘目录，也不会移动文件。'),
+      h('div', { className: 'crew-project-pathline', style: { marginTop: '10px' } }, h(Icon, { name: 'folder', size: 12 }), addProjectDraft.path),
+    );
+  };
+
+  const renderMetaEditModal = () => {
+    if (!metaEdit) return null;
+    const isRename = metaEdit.mode === 'rename';
+    const close = () => { if (!metaEdit.busy) setMetaEdit(null); };
+    return h(Modal, {
+      title: isRename ? '重命名项目' : '编辑项目笔记',
+      subtitle: isRename ? '只改项目显示名称，不改磁盘文件夹名' : '保存在 .project/project.yaml · 原话保留并展示在 SUMMARY.md',
+      onClose: close, width: isRename ? 560 : 720,
+      footer: h(React.Fragment, null,
+        h('button', { type: 'button', className: 'crew-btn', onClick: close, disabled: metaEdit.busy }, '取消'),
+        h('button', { type: 'button', className: 'crew-btn crew-btn-primary', onClick: saveMetaEdit, disabled: metaEdit.busy }, metaEdit.busy ? '保存中…' : (isRename ? '保存名称' : '保存笔记')),
+      ),
+    },
+      metaEdit.error ? h('div', { className: 'crew-warnbox error' }, h(Icon, { name: 'alert', size: 14 }), h('div', null, metaEdit.error)) : null,
+      isRename
+        ? h('div', { className: 'crew-field' },
+            h('label', { className: 'crew-field-label' }, '项目名称', h('small', null, '必填 · 最多 120 字')),
+            h('input', {
+              className: 'crew-input', value: metaEdit.value || '', maxLength: 120, autoFocus: true, 'aria-label': '项目名称',
+              onChange: e => setMetaEdit(prev => prev ? { ...prev, value: e.target.value, error: '' } : prev),
+              onKeyDown: e => { if (e.key === 'Enter') { e.preventDefault(); saveMetaEdit(); } },
+            }),
+            h('div', { className: 'crew-helper' }, '项目名会写入 .project/project.yaml 的 name，并同步到项目列表、侧栏、群聊和对话的项目页；磁盘工作区文件夹名称保持不变。允许与其他项目重名。'),
+          )
+        : h('div', { className: 'crew-field' },
+            h('label', { className: 'crew-field-label' }, '项目笔记 / 说明', h('small', null, '原话保存 · 最多 60000 字')),
+            h('textarea', {
+              className: 'crew-textarea', value: metaEdit.value || '', rows: 12, style: { minHeight: '220px' },
+              placeholder: '记录这个项目自己的背景、约定、注意事项……', 'aria-label': '项目笔记',
+              onChange: e => setMetaEdit(prev => prev ? { ...prev, value: e.target.value, error: '' } : prev),
+            }),
+            h('div', { className: 'crew-helper' }, '项目笔记保存在 .project/project.yaml 的 notes 字段，生成 SUMMARY.md 时会原文展示；「整理文档」识别出的旧 README 自定义内容也会原话保存到这里。'),
+          ),
+    );
+  };
+
+  const renderOrganizeModal = () => {
+    if (!organize.open) return null;
+    const preview = organize.preview;
+    const modelLabel = preview && preview.model ? (preview.model.label || `${preview.model.provider || ''} / ${preview.model.model || ''}`) : (organizeAi.model && (organizeAi.model.label || organizeAi.model.model) || 'DSH 默认模型');
+    const footer = h(React.Fragment, null,
+      h('button', { type: 'button', className: 'crew-btn', onClick: closeOrganize, disabled: organize.applying }, '取消'),
+      preview && organize.error ? h('button', { type: 'button', className: 'crew-btn', onClick: openOrganize, disabled: organize.applying }, '重试') : null,
+      h('button', { type: 'button', className: 'crew-btn crew-btn-primary', onClick: applyOrganize, disabled: organize.loading || organize.applying || !preview }, organize.applying ? '正在整理…' : '确认整理'),
+    );
+    return h(Modal, {
+      title: '整理文档', subtitle: `.project/README.md · 使用 ${modelLabel}`,
+      onClose: closeOrganize, width: 820, footer,
+    },
+      organize.loading
+        ? h('div', { className: 'crew-boot', style: { padding: '30px 0' } }, h('span', { className: 'crew-spinner' }), h('span', null, '正在用 DSH 默认模型识别旧 README 中的项目自定义内容…'))
+        : organize.error
+          ? h('div', { className: 'crew-warnbox error' }, h(Icon, { name: 'alert', size: 14 }), h('div', null, organize.error))
+          : preview
+            ? h(React.Fragment, null,
+                h('div', { className: 'crew-row', style: { gap: '6px', flexWrap: 'wrap', marginBottom: '10px' } },
+                  h(Chip, { tone: preview.templateOutdated ? 'warn' : 'success' }, `模板 v${preview.templateVersion} → v${preview.templateLatest}`),
+                  h(Chip, { outline: true }, preview.templateOutdated ? '根 README 需要更新' : '根 README 已是当前模板'),
+                  h(Chip, { outline: true }, `将写入项目笔记 ${String(preview.notesNext || '').length} 字`),
+                ),
+                Array.isArray(preview.legacyUserReadmes) && preview.legacyUserReadmes.length
+                  ? h('div', { className: 'crew-warnbox' }, h(Icon, { name: 'alert', size: 14 }), h('div', null, `检测到同名的用户 README：${preview.legacyUserReadmes.join('、')}。确认整理时会先备份，再重命名为同目录下的 README-user-… 文件保留，不会覆盖原内容。`))
+                  : null,
+                h('div', { className: 'crew-field' },
+                  h('label', { className: 'crew-field-label' }, '将移入项目笔记（原话保留）'),
+                  preview.notesAdded
+                    ? h('pre', { className: 'crew-organize-pre' }, preview.notesAdded)
+                    : h('div', { className: 'crew-helper' }, '没有从旧 README 中识别到模板之外的自定义内容。'),
+                  preview.notesCurrent
+                    ? h('details', { className: 'crew-organize-details', style: { marginTop: '8px' } }, h('summary', null, '查看现有项目笔记（会原样保留）'), h('pre', { className: 'crew-organize-pre' }, preview.notesCurrent))
+                    : null,
+                ),
+                h('div', { className: 'crew-field' },
+                  h('label', { className: 'crew-field-label' }, '目录规范 README'),
+                  h('div', { className: 'crew-helper' }, '将更新根 README，并为各目录写入最新格式规范；目录 README 是系统规范，不会出现在列表、计数和摘要索引中。'),
+                ),
+                h('details', { className: 'crew-organize-details' },
+                  h('summary', null, '查看最新根 README 模板'),
+                  h('pre', { className: 'crew-readme-pre' }, preview.readmeNext || ''),
+                ),
+                h('div', { className: 'crew-helper', style: { marginTop: '8px' } }, '确认后先备份旧 README、project.yaml 与已有目录 README 到 .project/.backup/ 下，再更新模板版本并同步 SUMMARY.md。旧业务文档不会批量改写；之后 AI 编辑旧文档时会按最新格式更新该文档。'),
+              )
+            : null,
+    );
+  };
+
   const renderProjectKnowledgePanel = (includeEmbeddedInit = false) => {
     if (!overview) return null;
     return h('div', { className: 'crew-panel crew-project-knowledge' },
@@ -1621,13 +1852,29 @@ function HostProjectsView({ state = {}, projects, onProjectsChanged, notify, foc
                       h('div', { className: 'crew-panel-title', style: { margin: 0 } }, h(Icon, { name: 'folder', size: 15 }), (overview.manifest && overview.manifest.name) || (project && project.name) || selectedPath),
                       h('div', { className: 'crew-row', style: { gap: '5px', flexWrap: 'wrap' } },
                         ((overview.manifest && overview.manifest.stack) || []).map((s, i) => h(Chip, { key: i, outline: true }, s)),
+                        overview.initialized ? h(React.Fragment, null,
+                          h('button', { type: 'button', className: 'crew-btn crew-btn-sm crew-btn-ghost', title: '修改项目显示名称（不改磁盘文件夹名）', onClick: () => openMetaEdit('rename') }, h(Icon, { name: 'sparkle', size: 12 }), '重命名'),
+                          h('button', { type: 'button', className: 'crew-btn crew-btn-sm crew-btn-ghost', title: '编辑项目笔记（保存在 project.yaml.notes，SUMMARY 中展示）', onClick: () => openMetaEdit('notes') }, h(Icon, { name: 'file', size: 12 }), '编辑笔记'),
+                          h('button', {
+                            type: 'button', className: 'crew-btn crew-btn-sm', onClick: openOrganize,
+                            disabled: !organizeAi.available || organize.loading || organize.applying,
+                            title: organizeAi.available
+                              ? `用 DSH 默认模型${organizeAi.model && (organizeAi.model.label || organizeAi.model.model) ? `（${organizeAi.model.label || organizeAi.model.model}）` : ''}按最新模板整理文档`
+                              : (organizeAi.reason || 'DSH 默认模型不可用，无法整理文档；请先在 DSH 配置默认模型'),
+                          }, h(Icon, { name: 'rotate', size: 12 }), organizeAi.available ? '整理文档' : '整理文档（不可用）'),
+                        ) : null,
                       ),
                     ),
                     h('div', { className: 'crew-project-pathline', style: { marginTop: '10px' } }, h(Icon, { name: 'folder', size: 12 }), selectedPath),
                     overview.manifest && overview.manifest.description ? h('div', { className: 'crew-project-desc' }, overview.manifest.description) : null,
+                    overview.manifest && overview.manifest.notes ? h('div', { className: 'crew-project-notes' },
+                      h('div', { className: 'crew-project-notes-label' }, '项目笔记'),
+                      h('div', { className: 'crew-project-notes-body' }, overview.manifest.notes),
+                    ) : null,
                     h('div', { className: 'crew-row', style: { gap: '6px', flexWrap: 'wrap', marginTop: '10px' } },
                       h(Chip, { tone: 'success' }, '项目知识不外带'),
                       h(Chip, { tone: 'brand' }, '.project/ 真实读写'),
+                      overview.initialized ? h(Chip, { tone: overview.templateOutdated ? 'warn' : 'success', outline: !overview.templateOutdated, title: '项目知识模板版本（已随插件 1.1.9 升级）' }, overview.templateOutdated ? `模板 v${overview.templateVersion} → v${overview.templateLatest || 1}` : `模板 v${overview.templateVersion || 1}`) : null,
                       overview.initialized
                         ? h(React.Fragment, null,
                            ...CATEGORY_TABS.map(tab => h(Chip, { key: tab.id, outline: true }, `${tab.id} ${categoryCounts[tab.id] || 0}`)),
@@ -1636,7 +1883,7 @@ function HostProjectsView({ state = {}, projects, onProjectsChanged, notify, foc
                     ),
                     overview.initialized ? null : h('div', { className: 'crew-row', style: { marginTop: '12px' } },
                       h('button', { type: 'button', className: 'crew-btn crew-btn-primary', onClick: initProject }, h(Icon, { name: 'plus', size: 13 }), '初始化 .project'),
-                      h('span', { className: 'crew-helper' }, '将创建 features / issues / plans / decisions / tasks 目录、README.md 默认编辑规则与 SUMMARY.md 摘要。已有文件不会被覆盖。'),
+                      h('span', { className: 'crew-helper' }, '将创建 features / issues / plans / decisions / tasks / docs 目录、根 README.md 与各目录 README.md 格式规范、project.yaml 和 SUMMARY.md 摘要。已有文件不会被覆盖。'),
                     ),
                   ),
                   h('div', { className: 'crew-panel' },
@@ -1657,5 +1904,8 @@ function HostProjectsView({ state = {}, projects, onProjectsChanged, notify, foc
     ),
     renderCreateModal(),
     renderReadmeModal(),
+    renderAddProjectModal(),
+    renderMetaEditModal(),
+    renderOrganizeModal(),
   );
 }

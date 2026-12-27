@@ -598,10 +598,12 @@ test('native conversation project tab embeds the full project knowledge block fr
     files: [
       { path: 'README.md', kind: 'doc', size: 20, modTime: 1 },
       { path: 'SUMMARY.md', kind: 'doc', size: 20, modTime: 1 },
+      { path: 'project.yaml', kind: 'doc', size: 20, modTime: 1 },
+      { path: 'other-root-note.md', kind: 'doc', size: 20, modTime: 1 },
       { path: 'docs/guide.md', kind: 'docs', size: 20, modTime: 1 },
       { path: 'features/F-001-embed.md', kind: 'features', size: 20, modTime: 1 },
     ],
-    counts: { files: 4, features: 1, issues: 0, plans: 0, decisions: 0, tasks: 0, docs: 1 },
+    counts: { files: 6, features: 1, issues: 0, plans: 0, decisions: 0, tasks: 0, docs: 1 },
     items: { features: [feature], issues: [], plans: [], decisions: [], tasks: [], docs: [] },
     summary: '项目摘要正文',
   }
@@ -668,7 +670,7 @@ test('native conversation project tab embeds the full project knowledge block fr
   assert.match(text, /这是人写的项目文档。/)
   assert.match(text, /guide\.md/)
   assert.doesNotMatch(text, /必须遵守项目规则。/, 'root README is not shown in the docs tab')
-  assert.doesNotMatch(text, /README\.md|SUMMARY\.md/, 'root README/SUMMARY files are excluded from docs tree')
+  assert.doesNotMatch(text, /README\.md|SUMMARY\.md|project\.yaml|other-root-note\.md/, 'root metadata and loose root files are excluded from the embedded docs tree')
   assert.doesNotMatch(text, /项目工作区 ·/, 'only the knowledge block is shown, not the project workspace list')
   assert.doesNotMatch(text, /绑定这个工作区的群聊/, 'project header/related-rooms panels are hidden in the conversation tab')
   const featureTab = renderer.allHosts(n => n.type === 'button' && String(n.props.className || '').includes('crew-project-kind-tab') && renderer.textOf(n).includes('(feature)'))[0]
@@ -742,4 +744,102 @@ test('decision cards cap height at 250px, show a truncated summary, color-code e
   assert.match(modalText, /决策详情 · D-001/)
   assert.match(modalText, /任务里不要加真人点击、上传部署等任务项/)
   assert.ok(modalText.includes(longTail), 'detail modal shows the full rule text')
+})
+
+test('v1.1.9 project header can rename, edit notes, and organize docs with a default-model preview before apply', async () => {
+  const commands = []
+  let currentOverview = JSON.parse(JSON.stringify(overview))
+  currentOverview.manifest = { ...currentOverview.manifest, templateVersion: 0, notes: '已有项目笔记' }
+  currentOverview.templateVersion = 0
+  currentOverview.templateLatest = 1
+  currentOverview.templateOutdated = true
+  let aiCalls = 0
+  const notices = []
+  const hostResults = []
+  const { renderer, client } = loadClient(async (url, options = {}) => {
+    const path = String(url)
+    if (path.includes('/ai/persona-draft')) {
+      return jsonResponse({ ok: true, available: true, reason: '', model: { label: 'Fake / Default', provider: 'fake', model: 'default' } })
+    }
+    if (path.includes('/project/organize/apply')) {
+      currentOverview = { ...currentOverview, templateOutdated: false, templateVersion: 1, templateLatest: 1 }
+      currentOverview.manifest = { ...currentOverview.manifest, templateVersion: 1, notes: '已有项目笔记\n\n旧 README 新增原话' }
+      return jsonResponse({ ok: true, project: currentOverview, result: { backupDir: '.project/.backup/organize-test', movedLegacyFiles: [], notes: currentOverview.manifest.notes } })
+    }
+    if (path.includes('/project/organize')) {
+      aiCalls += 1
+      return jsonResponse({ ok: true, preview: {
+        previewId: 'preview-1', workspacePath: workspace, name: '演示项目', model: { label: 'Fake / Default', provider: 'fake', model: 'default' },
+        templateVersion: 0, templateLatest: 1, templateOutdated: true,
+        notesCurrent: '已有项目笔记', notesAdded: '旧 README 新增原话', notesNext: '已有项目笔记\n\n旧 README 新增原话',
+        readmeNext: '# .project 项目知识规范\n\n新模板正文', guides: {}, legacyUserReadmes: [],
+      } })
+    }
+    if (path.includes('/project/file')) return jsonResponse({ ok: true, file: { content: '# README', size: 8, modTime: 1 }, overview: currentOverview })
+    if (path.includes('/project?')) return jsonResponse({ ok: true, project: currentOverview })
+    if (path.includes('/command')) {
+      const body = JSON.parse(options.body || '{}')
+      commands.push(body)
+      if (body.command === 'project.rename') {
+        const name = body.payload.name
+        currentOverview = { ...currentOverview, manifest: { ...currentOverview.manifest, name } }
+        return jsonResponse({ ok: true, state: { projects: [{ workspacePath: workspace, name }] }, result: { project: { name } }, project: currentOverview })
+      }
+      if (body.command === 'project.setNotes') {
+        const notes = body.payload.notes
+        currentOverview = { ...currentOverview, manifest: { ...currentOverview.manifest, notes } }
+        return jsonResponse({ ok: true, result: { notes }, project: currentOverview })
+      }
+       return jsonResponse({ ok: true, result: {}, project: currentOverview })
+    }
+    return jsonResponse({ ok: true })
+  })
+  renderer.mount(renderer.React.createElement(client.HostProjectsView, {
+    state: { rooms: [] },
+    projects: [{ workspacePath: workspace, name: '演示项目', initialized: true, rooms: [] }],
+    notify: (msg, tone) => notices.push({ msg, tone }),
+    onHostResult: res => hostResults.push(res),
+  }))
+  await tick(); await tick(); await tick()
+  let text = renderer.textOf(renderer.root())
+  assert.match(text, /重命名/)
+  assert.match(text, /编辑笔记/)
+  assert.match(text, /整理文档/)
+  assert.match(text, /模板 v0 → v1/)
+  assert.match(text, /已有项目笔记/)
+  assert.equal(renderer.button('整理文档').props.disabled, false)
+
+  // Rename: project page action updates state via Host result and reloads overview.
+  await renderer.click(renderer.button('重命名'))
+  let input = renderer.input('项目名称')
+  renderer.change(input, '改名后的项目')
+  await renderer.click(renderer.button('保存名称'))
+  await tick(); await tick()
+  assert.ok(commands.some(c => c.command === 'project.rename' && c.payload.path === workspace && c.payload.name === '改名后的项目'))
+  assert.equal(hostResults.length, 1)
+  assert.match(renderer.textOf(renderer.root()), /改名后的项目/)
+
+  // Notes: persisted through project.setNotes and reflected in the header.
+  await renderer.click(renderer.button('编辑笔记'))
+  let textarea = renderer.input('项目笔记')
+  renderer.change(textarea, '修改后的项目笔记原文')
+  await renderer.click(renderer.button('保存笔记'))
+  await tick(); await tick()
+  assert.ok(commands.some(c => c.command === 'project.setNotes' && c.payload.notes === '修改后的项目笔记原文'))
+  assert.match(renderer.textOf(renderer.root()), /修改后的项目笔记原文/)
+
+  // Organize: preview modal requires confirmation, then apply posts the previewId.
+  await renderer.click(renderer.button('整理文档'))
+  await tick(); await tick()
+  assert.equal(aiCalls, 1)
+  text = renderer.textOf(renderer.root())
+  assert.match(text, /将移入项目笔记（原话保留）/)
+  assert.match(text, /旧 README 新增原话/)
+  assert.match(text, /确认整理/)
+  const applyBtn = renderer.button('确认整理')
+  await renderer.click(applyBtn)
+  await tick(); await tick(); await tick()
+  assert.ok(notices.some(n => /项目文档已整理/.test(n.msg) && /backup/.test(n.msg)))
+  assert.match(renderer.textOf(renderer.root()), /模板 v1/)
+  assert.ok(renderer.textOf(renderer.root()).includes('旧 README 新增原话'))
 })

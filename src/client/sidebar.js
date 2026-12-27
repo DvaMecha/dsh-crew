@@ -436,7 +436,17 @@ function initCrewSidebar(ctx) {
         try {
           const picked = await pickCrewProjectDirectory();
           if (!picked) return;
-          const res = await hostCommand('project.register', { path: picked });
+          const folderName = String(picked).replace(/[\\/]+$/, '').split(/[\\/]/).filter(Boolean).pop() || '团队项目';
+          let projectName = folderName;
+          // The full Projects page uses its own modal; the native sidebar is
+          // plain DOM, so use a one-line prompt there. Blank falls back to the
+          // folder name; cancel after picking aborts the add.
+          if (typeof window.prompt === 'function') {
+            const entered = window.prompt('给这个项目起个名字（只改显示名称，不重命名磁盘目录；可与其他项目重名）', folderName);
+            if (entered === null) return;
+            projectName = String(entered || '').trim().slice(0, 120) || folderName;
+          }
+          const res = await hostCommand('project.register', { path: picked, name: projectName });
           const project = res && res.result && res.result.project;
           const created = res && res.result && res.result.created === true;
           const label = project && project.name || String(picked).replace(/[\\/]+$/, '').split(/[\\/]/).pop() || '团队项目';

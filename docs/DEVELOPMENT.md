@@ -258,7 +258,7 @@ lib/                      构建产物（必须与 src 同步；npm test 会检�
 - **RS 原始数据不随发布**：仓库只包含合成夹具 `fixtures/rs-legacy-sample`；本地测试数据不进仓库、发布包或日常 profile；正式导入真实 RS 数据仍是需用户确认的单独动作。
 - **state.json 体积**：头像以 data URL 存在 state，批量导入大图会让 state 变大（4MB 命令体限制）；工业级应改为文件引用/压缩，当前原型接受。
 - **UI 真实模式验证依赖本机模型凭据**：单元/结构测试使用 fake agent 不耗模型；真实模型测试在 `.dev/e*-home` 隔离凭据下进行，外部审核环境若无可用的 DSH 模型路由，请只跑 `npm test`（不应为审查去配置/泄露真实凭据）。
-- **Dsh 版本耦合**：依赖 `dsh 0.3.0-rc.4` 的 Cordis 服务名/事件/Agent API（未 import DSH npm 包，均为运行时 ctx 调用）；升级 DSH 后重点回归 `agents.create/resume`、`approval/request`、`user-questions/request`、`permissionPresets`、`workspaceRegistry`、`webServer.register` 契约。
+- **Dsh 版本耦合**：1.1.9 起声明兼容 `dsh ^0.4.0-rc.1`（当前运行 0.4.0-rc.1）。依赖运行时 `ctx` 服务/事件/Agent API 而非 import DSH npm 包；升级 DSH 后重点回归 `agents.create/resume`、`approval/request`、`user-questions/request`、`permissionPresets`、`workspaceRegistry`、`workspaceFiles.scopeOf`（0.4 的 `roots` 结构）、Client `remote:agentPresets`、`webServer.register` 契约。历史 0.3.x 的兼容记录见 §27。
 
 ## 8. 审查清单（建议按此逐项打勾）
 
@@ -531,3 +531,67 @@ lib/                      构建产物（必须与 src 同步；npm test 会检�
   - Prompt/帮助文案：`#buildPrompt`、`context.js handoffPolicyText`、Room 设置 helper、聊天头部自动接棒 chip、domain 系统事件/校验文案统一改为「人工消息之后 AI 之间最多 N 次；一次 @ 多人算 1 次」，标签由「上限（轮）」改为「上限（次）」，系统事件 `自动接棒上限已改为 N 次`。
 - **回归**：`tests/e6.test.mjs` 移除 depth 常量断言、改系统事件文案；`tests/agents.test.mjs` 更新 E6 场景：允许同一员工在预算内再次自动接棒（优菈→阿澈→优菈）、limit=2 允许 2 次 AI 传递并在第 3 次拦截、depth 5 可运行（limit=12）、R12 并发两条初始回复在 limit=1 下只允许 1 次接棒（初始 2 个 @ 不占次数），并新增「一条回复 @ 阿澈 + 小满 算 1 次并同时唤醒两人，后续第 2 次传递被 limit=1 拦截」测试；`tests/rooms-ui.test.mjs` 新增默认 6 与设置文案断言（无深度/同员工限制旧文案）。
 - **验证**：`node scripts/build.mjs` 成功（client bundle 551607 chars）；`npm test` **211/211 通过**。版本保持 1.1.8。
+
+## 25. 版本 1.1.9：项目命名、项目笔记、模板化目录规范与「整理文档」（2026-12-27）
+
+- **版本**：`package.json` / README 版本徽标升到 `1.1.9`；项目知识模板独立版本为 `templateVersion: 1`（`src/host/project-templates.js` 的 `PROJECT_TEMPLATE_VERSION`，并记录引入插件版本 `1.1.9`）。
+- **项目命名**：
+  - `project.yaml` 的 `manifest.name` 是已初始化项目的名称真相源；`state.projects[].name` 为同步镜像。`project.register`（带名称）、`project.rename`、`project.init` 都同步写 manifest：`ProjectKnowledge.setManifestName` 只改 `.project/project.yaml` 的顶层 `name` 字段（保留其他字段与注释），由工作区锁串行化；rename 在 state 命令失败时回滚 manifest。未初始化项目只保存登记名，`project.init` 时传入并写入 manifest。历史侧栏改名但 manifest 仍为文件夹名的项目以登记名兜底显示（`effectiveProjectName`），之后整理或保存时会写回。
+  - 不改磁盘文件夹名、允许重名。`HostProjectsView` 添加工作区改为弹出命名模态框（默认文件夹名，确认才 `project.register`），项目页标题旁新增「重命名」「编辑笔记」「整理文档」操作；项目列表、侧栏、原生对话项目页读取统一名称。`HostProjectsView` 新增可选 `onHostResult` 以在改名后同步 App 状态并派发 `crew-projects-changed`。
+- **项目笔记**：`project.yaml` 新增持久化 `notes` 字符串；`ProjectKnowledge.setProjectNotes` 写 manifest 并同步 SUMMARY；`renderSummary` 在项目信息后插入 `## 项目笔记` 原文（不摘要、不改写）。项目页提供「编辑笔记」模态框（最多 60000 字）直接编辑；`project.setNotes` 命令在协调器校验绑定后可用。`formatYamlScalar` 对换行/制表符使用 JSON 引号，保证多行笔记在 YAML subset 中可往返。
+- **模板化 README**：
+  - 新增 `src/host/project-templates.js`：根 `PROJECT_README_TEMPLATE`（目录定位、强制先读目录 README、通用规则、流程、模板版本与整理说明）；六个目录 `FOLDER_README_TEMPLATES`（features/issues/plans/decisions/tasks/docs 的字段、枚举、示例、修改权限与归档规则）。根 README 与目录 README 带模板/规范标记，默认 `project.yaml` 增加 `templateVersion`、`notes`。
+  - `ensureInit` 创建根 README、六个目录 README、`project.yaml` 与 SUMMARY；对已有文件仅缺失时创建。`#allKindFiles` 跳过任意目录内 `README.md`，`#scan` 将其归入 `guideFiles` 而非 `files`/items/counts（界面列表、计数、文件树、SUMMARY 索引均不显示）；`#resolveSafe` 路径仍可按需读取，`crew_list_project` 返回目录规范路径，`crew_read_project` 可读；普通 `project.write`/条目编辑/删除对这些规范文件返回 `reserved_file`。
+- **整理文档（DSH 默认模型）**：
+  - 新增 `src/host/project-ai.js`：复用 `resolvePersonaAiStatus` 获取 DSH 实时默认模型，`generateProjectOrganizeSuggestion` 以流式调用提取旧 README 中不属于模板的用户原话；解析 JSON `{"customContent":"..."}`，**校验内容必须是旧 README 的逐字子串**，否则返回 `ai_invalid_response`，不可用/超时/失败分别报错；无硬编码或回退模型。
+  - `ProjectKnowledge.inspectOrganizeDocs` / `applyOrganizedDocs`：预览只读；应用前按 `README.md`、`project.yaml`、六个目录 README 的 sha256 检查预览后文件是否变化（`organize_preview_stale`）；先把旧文件备份到 `.project/.backup/organize-<stamp>/`，旧的非系统目录 README 先重命名为同目录 `README-user-<stamp>.md` 保留，再写入最新模板；更新 `project.yaml.templateVersion/notes/name` 并同步 SUMMARY。旧业务文档不做批量改写。协调器 `previewOrganizeDocs` / `applyOrganizeDocs` 用一次性 `previewId`（内存，30 分钟过期，最多 30 个）并要求工作区已绑定；应用后消费预览。合并已有 notes 时保留已有原话并追加新识别原话（避免重复）。
+  - Host 新增 `POST /dsh-crew/api/project/organize`（预览，调用 `projectOrganizeAi`）与 `POST /dsh-crew/api/project/organize/apply`（确认应用），在 `apply()` 接入 `generateProjectOrganizeSuggestion` 并注册路由；`createApiHandler` 新增 `projectOrganizeAi` 选项。Client `hostPreviewProjectOrganize` / `hostApplyProjectOrganize` 超时 130s/30s。
+  - `HostProjectsView` 使用 `hostGetPersonaAiStatus`（与员工职责 AI 辅助共享默认模型可用性）；默认模型不可用时「整理文档（不可用）」按钮禁用并显示原因。点击后弹预览框，展示新识别原话、现有笔记、模板版本、同名用户 README 提示与最新根 README；确认才写入，成功后提示备份位置并刷新项目。
+- **员工提示词/工具**：`crew-agents.js` 的群聊工具说明与固定约定新增「写任何文档前先用 `crew_read_project` 读取对应目录 README.md」、目录规范不可写、旧文档编辑时按最新格式更新、归档不批量迁移；`crew_list_project` 单独列出 `guideFiles`；`crew_read_project` / `crew_init_project` 描述同步。
+- **本仓库 dogfood**：通过新整理逻辑将 `.project/README.md` 升级为模板 v1，生成六个目录 README，`project.yaml` 写入 `templateVersion: 1` 和 `notes: ""`（旧模板备份在 `.project/.backup/`）。
+- **回归**：新增 `tests/project-v119.test.mjs` 覆盖初始化模板/隐藏规范/原话笔记、命名 manifest 与状态同步/重名/未初始化初始化命名、整理预览不改盘/应用备份/迁移用户 README/保留旧任务/替换过期保护、notes 合并、默认模型调用与逐字校验/不可用、HTTP 预览与应用端点；`tests/project-view-render.test.mjs` 新增项目页改名、编辑笔记、整理文档预览确认流程；`tests/project.test.mjs` / `tests/review-batch2.test.mjs` 适配新模板和目录内 README 不计入 issue 文件。README 项目知识与使用小贴士同步更新。
+- **验证**：`node scripts/build.mjs` 成功（client bundle 569964 chars，Host 20 个文件含 `project-templates.js` / `project-ai.js`）；`npm test` **218/218 通过**。12741 隔离实例已重启，真实默认模型（DeepSeek Account / DeepSeek-V4.1-Flash）对临时旧项目完成「预览识别原话 → 应用备份 → 用户 docs/README 重命名保留 → SUMMARY 展示笔记」端到端冒烟，临时项目与登记已清理。
+
+## 26. v1.1.9 代码审查修复：整理文档路径安全、精确预览哈希与文档分类回归（2026-12-27）
+
+- **审查问题来源**：`.project/issues/2026-12-27-latest-review-*.md` 三份（High 路径逃逸/非事务、Medium 预览哈希不完整、Medium 原生项目页签 docs 混入根元文件）。
+- **整理文档路径安全与事务回滚（High）**：
+  - `ProjectKnowledge.applyOrganizedDocs` 在创建备份或写任何文件前先安全预检：`README.md`、`project.yaml`、六个目录 README、旧 README 重命名目标和 `SUMMARY.md` 均通过 `#resolveSafe` 验证全部已存在祖先并拒绝最终符号链接；`.backup` 基目录与 `organize-*` 备份目录安全创建后用 `realpath` 再次确认仍位于真实 `.project` 内；备份文件路径也逐个 `#resolveSafe` 后用 `#writeAtomic` 写入，不再使用裸 `join`/`rename` 写目标。
+  - 增加回滚日志：移动/写入前快照原文件内容与存在性；任一步骤（备份、移动旧 README、写六个目录 README、根 README、project.yaml、同步 SUMMARY）失败时恢复所有原文件、删除新建文件与已移动目标，并移除本次创建的备份目录；回滚自身失败会记录到 `err.rollbackFailures`，不静默吞掉。
+  - 回归：`tests/project-v119.test.mjs` 新增 `.project/.backup` 与 `features` 目录为真实 Windows junction 的测试（均 `symlink_not_allowed`、外部目录为空、项目文件未改），以及注入最终 `project.yaml` 写入失败的测试（所有已改文件与移动的 docs README 恢复、无备份/改名遗留、原 preview 仍可重试成功）。
+- **预览哈希完整性（Medium）**：`expectedHashes` 必须为非数组对象，键集合须与 `collectOrganizeState().hashes` 排序后完全相等（缺失/多余键 `organize_preview_invalid`），每个值必须为字符串且等于当前 SHA-256；数组/缺失返回 `organize_preview_required`。新增 `{}`、缺少单个 guide hash、多余 key、数组、缺失对象的回归测试，确认非法请求不写入、不建备份、不消费有效 preview。
+- **原生项目页签 docs 分类（Medium）**：复核当前产品代码已经是 `categoryFiles = files.filter(f => f.kind === activeKind)`（docs 分类只显示 `kind === 'docs'`），`loadOverview` 只优先选择 `kind === 'docs'` 的文件，根 README/SUMMARY/project.yaml/loose root 为 `doc` 不会进入 docs，目录规范 README 在 `guideFiles`。原问题在当前工作树未复现，产品代码无需改动；加强 `tests/project-view-render.test.mjs` 嵌入项目页签 fixture 与断言，明确加入 `project.yaml`、`other-root-note.md` 并验证 docs 仅显示 `docs/guide.md`，不请求根元文件。已将审查 issue 记录为 fixed 并写复核证据。
+- **验证**：`node scripts/build.mjs` 成功（client bundle 569964 chars，Host 20 个文件）；`npm test` **221/221 通过**（含新增 3 条整理安全/回滚/哈希回归用例与嵌入 docs 断言加强）。
+
+### 26.1 复核遗留：初始化目录规范路径与临时文件清理（2026-12-27）
+
+- **问题**：代码审查复核又发现同一安全边界存在于新增的 `ensureInit`：六个目录 README 使用裸 `join(pdir, name)` 写入，若 `.project/<kind>` 已被替换为 junction/symlink，初始化会写到外部目录。另 `#writeAtomic` 只在 rename 失败时清理临时文件；`fsp.writeFile` 失败（如磁盘满）可能留下 `.tmp-*`。
+- **修复**：`ensureInit` 先对全部 `ITEM_KINDS` 经 `#resolveSafe` 预检并拒绝符号链接/junction、校验 realpath，全部通过后才创建缺失目录；根 README、`project.yaml`、目录 README 均通过 `#resolveSafe` 得到目标并用 `lstat` 拒绝最终链接再写。`#writeAtomic` 将 `writeFile` + `rename` 一起放进失败清理 try/catch，任何失败都会 unlink 临时文件。
+- **回归**：`tests/project-v119.test.mjs` 新增 junctioned `features` 初始化拒绝（外部目录为空，未写根 README / project.yaml / 其他目录 guide）与注入 `project.yaml.tmp-*` 的 `writeFile` 写入后失败（原文不变、无 `.tmp-*` 残留）测试；全量 `npm test` **222/222 通过**，构建成功（client bundle 569964 chars）。
+
+## 27. 版本 1.1.9：适配 DSH 0.4.0-rc.1（2026-12-27，随 1.1.9 合并发布）
+
+- **版本与兼容范围**：运行中的 DSH 从 `Runtime.getVersion` 读得 **0.4.0-rc.1**；`@deepseek-ai/dsh` 安装包版本同为 0.4.0-rc.1。插件版本保持 **1.1.9**（1.1.9 尚未发布，不另起版本号；DSH 0.4 适配与前述 1.1.9 功能合并发布），`engines.dsh` 从 `^0.3.0-rc.4` 改为 `^0.4.0-rc.1`（0.4.x 范围，旧 0.3.x 不再匹配）。桌面 profile 里旧安装的 1.1.8 因旧范围被 `incompatible-version` 拒绝，需要用 1.1.9 重新安装/发布；隔离开发 profile 已用本地 link 重启验证。
+- **依据的升级指南**（安装版 `docs/upgrade-guide/README.md`，自旧声明基线 v0.3.0-rc.4 至 v0.4.0-rc.1 筛选与本插件有关项）：读取并核对了 `v0.3.0-rc.4/agent-factory-start`、`session-directory-readers`、`v0.4.0-alpha.1/cordis-associate-colon`、`cordis-event-options`、`workspace-environment`、`workspace-identity-by-id`、`workspace-client-environments`、`auxiliary-models`、`v0.4.0-alpha.2/explicit-hostid-workspace-files`、`conversation-scroll-marks`、`transcript-width-variables`、`v0.4.0-alpha.3/llm-type-map-declarations`。其余指南项（Compaction、SSH、CUA、Forge、Worktree、Session 搜索、Subagent、Schedule/Webhook、PTC、Office、定时任务等）经本插件源码检索未使用对应 surface 而未改。
+- **代码适配**：
+  - **Client 关联服务键**：`src/client/index.js` 的 `module.exports.inject` 将旧 `remote.agentPresets` 改为 `remote:agentPresets`（属性访问 `ctx.remote.agentPresets.list/select` 按指南保持点号不变）；其余 inject 键 `slots`/`layout`/`uiWorkspace`/`accountUi`/`remote` 在 0.4.0-rc.1 仍有效。
+  - **workspaceFiles.scopeOf 新结构**：`src/host/employee-session.js` 不再读取已移除的 `scope.workspaceRoot`，改为从 `scope.roots` 中查找 `{ host: { kind: 'local' }, rootDir: <绝对路径> }` 的本地绑定，只返回本地 `rootDir` 给普通 DSH 会话的项目读取工具；若 scope 存在但没有本地绑定（远程执行主机）则返回空而不回退 Session header.cwd，避免越权读取本地路径。`workingDirectory.host(session)` 远程判断仍保留；scope 缺失时保持原 cwd 兜底。
+  - 核对未受影响：`ctx.agents.create/resume`（已不是 `agentLoop.create`）、`agent/assistant-stream`、`agent/created`、`agent/disposed`、`agent-preset/selected`、`agent/pre-step`、`session/event`、`approval/request`、`user-questions/request` 仍存在；`ctx.on` 第三个参数均已使用 EventOptions 对象（`{ prepend: true }` / `{ global: true }`），无布尔简写；`workspaceRegistry.list/delete` 与 Workspace `title/sessionIds/detachSession` 仍可用（未使用被移除的 `Workspace.path`/`status()`）；`uiWorkspace.pickDirectory()`、`accountUi`、`conversation.view`、`conversation.hero.options`、`sidebar.panellist`、`main` 仍存在；未使用 `agentCarrier`、`parentAgentOptionsForDelegation`、`session/page`、`session/search`、`workspace/session-stop`、`renameWorkspace`；样式未引用两个被重置的 Conversation 宽度变量。`llm` 类型声明变更仅影响 TypeScript 类型但本插件无 TS 源码/未 import 根入口，无需改。
+- **测试更新**：`tests/employee-session.test.mjs` 的 `workspaceFiles.scopeOf` 测试替身改为 `{ sessionId, roots: [{ host: { kind: 'local' }, rootDir }] }`，并新增「scope 无本地 root 时不回退 header.cwd」断言；`tests/bundle.test.mjs` 与 `tests/employee-session.test.mjs` 的 inject 断言更新为 `remote:agentPresets`，manifest 断言改为 `engines.dsh === '^0.4.0-rc.1'`。
+- **验证**：`node scripts/build.mjs` 成功（client bundle 569964 chars，版本注入 1.1.9）；`npm test` **222/222 通过**（一次并发测试 flake 后复跑全绿）。隔离开发实例已重启到 DSH 0.4.0-rc.1，`dsh web` 启动无报错，`/dsh-crew/api/state`、`/projects`、`/employee-sessions`、`/ai/persona-draft` 均返回 200，Host 插件正常加载、默认模型可用；未发布 npm、未改动日常 desktop profile 的已安装 1.1.8（需发布 1.1.9 后由用户更新安装或授权安装）。
+
+## 28. v1.1.9 复核修复：扫描 / project.yaml 路径边界与预览存在性指纹（2026-12-27）
+
+- **问题来源**：新审查 issue `2026-12-27-review-scan-and-manifest-junction-escape` 与复核补充：`project.yaml` 读写绕过安全解析；`#allKindFiles`/`#scan.walk` 依赖 Dirent/lstat 对 junction 的识别；junction 错误码在不同环境出现 `path_escape` 与 `symlink_not_allowed` 差异；预览指纹未包含文件存在性（缺失与空文件同哈希）。
+- **统一路径边界**：`#resolveSafe` 的 realpath containment 失败统一抛 `symlink_not_allowed`（`normalizeRel` 的 `../`、绝对路径等词法越界仍为 `path_escape`）；`ensureInit` 与 `applyOrganizedDocs` 的目录 realpath 越界也统一为 `symlink_not_allowed`。新增 `#resolveKindDirectory`：进入顶层 kind 目录前统一经 `#resolveSafe`、`lstat` 拒绝链接、realpath containment；`#scan` 在读取 manifest 与 walk 前先预检全部 kind 目录，`#allKindFiles` 只使用通过校验的目录；`#scan.walk` 对每个子目录额外 `lstat` + realpath containment，Dirent 误报 junction 时拒绝且不递归/不读取外部内容。
+- **project.yaml 安全读写**：`#readFixedOptional` 对最终对象拒绝符号链接、非普通文件，并保留读取上限；`#scan` 使用该 helper 读 manifest；`setProjectNotes`、`setManifestName` 写盘前 `#resolveSafe(rootReal, 'project.yaml')`，不再裸 `join(projectDir, 'project.yaml')`。内部 `#collectOrganizeState` 读取的 `project.yaml`、README 与目录 README 同样走安全 helper。
+- **存在性指纹**：`#collectOrganizeState.hashes` 使用 `file\0` / `missing\0` 哨兵加内容 SHA-256，缺失→空文件会变化并使 apply 返回 `organize_preview_stale`。
+- **回归**：`tests/project-v119.test.mjs` 新增 `#scan` overview 的 features junction 拒绝、organize 预览的 junction 拒绝且不调用 AI/不建备份/外部目录不改、project.yaml junction 目录时 overview/setProjectNotes/setManifestName 均拒绝且外部 sentinel 不变；新增“预览缺失→写入空文件→哈希不同→apply stale”测试。`node --test tests/project-v119.test.mjs` **12/12**；全量 `npm test` **224/224 通过**，`node scripts/build.mjs` 成功（client bundle 569964 chars，version 1.1.9）。
+- **审查 issue 状态**：三份 review issue 与新增 scan/manifest issue 均在 `.project/issues/` 追加修复轮次并标为 `fixed`；旧 review 文档保留原描述与各轮记录。
+
+## 29. v1.1.9 复核修复：统一拒绝项目内部/外部 junction（含 .backup 别名）（2026-12-27）
+
+- **复核意见**：`2026-12-27-review-internal-junction-not-rejected`：此前主要依赖 `realpath` 是否越出 `.project`；指向项目内真实 kind 目录的 junction（如 `.project/features` → `.project/docs`、`.project/.backup` → `.project/docs`）在 realpath 仍允许时会通过，`.backup` 存在别名写入风险；要求 overview、organize、init、backup 都拒绝内部与外部 junction 并补齐回归。
+- **统一检测**：新增 `isLinkOrReparsePoint(abs)`（`lstat().isSymbolicLink()` + `readlink()` 探测，未知 readlink 错误 fail-closed，口径同 `scripts/fs-safety.mjs`）与 `sameCanonicalPath(realpath, 目标路径)` 复核。`#resolveSafe` 对每个路径段（含最终对象）拒绝所有 link；`#requireProjectDir` 对 `.project` 本身同时检查 link 与 canonical realpath（继续返回 `invalid_project_dir`）；`#resolveKindDirectory` 同样检查。`#scan` 在读取前预检 kind 目录与 `.backup`，walk 对每个可见条目做 link 检测与 realpath canonical 比较而不是跳过链接；`#allKindFiles` 拒绝条目中的任意 link；`#readFixedOptional` 拒绝最终链接；`setProjectNotes`/`setManifestName`/`#syncSummaryUnlocked` 目标路径均经安全解析。
+- **初始化与整理**：`ensureInit` 在写任何文件前预检 `.project`、`.backup`、全部 kind 目录、根 README/project.yaml/六个目录 README 和 SUMMARY，任一 junction/链接即返回 `symlink_not_allowed`；`applyOrganizedDocs` 的 `resolveTarget`、`.backup` 基目录/候选/备份路径与 rollback `remember` 统一拒绝所有 link。
+- **回归**：`tests/project-v119.test.mjs` 新增内部 junction 测试：`features` → 同项目 `docs` 时 overview/ensureInit/organize 预览均返回 `symlink_not_allowed` 且不调用 AI、不读写别名；`.backup` → 同项目 `docs` 时 overview/ensureInit/新 organize 预览/应用既有 preview 均拒绝，docs 内容与目录保持不变。该文件 **13/13 通过**；全量 `npm test` **225/225 通过**；`node scripts/build.mjs` 成功（版本 1.1.9，client bundle 569964 chars）。审查 issue 已追加修复记录并标为 `fixed`。

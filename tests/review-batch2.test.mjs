@@ -98,7 +98,7 @@ test('R02: concurrent structured creates across two service instances get distin
   const ids = results.map(r => r.id)
   assert.equal(new Set(ids).size, ids.length, `IDs must be unique: ${ids.join(',')}`)
   assert.deepEqual([...ids].sort(), ['I-001', 'I-002', 'I-003', 'I-004', 'I-005', 'I-006'])
-  const files = readdirSync(join(dir, '.project', 'issues')).filter(n => n.endsWith('.md'))
+  const files = readdirSync(join(dir, '.project', 'issues')).filter(n => n.endsWith('.md') && n.toLowerCase() !== 'readme.md')
   assert.equal(files.length, 6, 'six distinct issue files; no filename collisions/overwrites')
   const summary = readFileSync(join(dir, '.project', 'SUMMARY.md'), 'utf8')
   for (const title of titles) assert.match(summary, new RegExp(title))
@@ -279,7 +279,7 @@ test('R02 re-review: explicit IDs normalize before lookup; separate child proces
     const ids = parsed.map(p => p.id)
     assert.equal(new Set(ids).size, tags.length, `cross-process IDs must be globally unique in round ${round}: ${ids.join(',')}`)
     assert.deepEqual([...ids].sort(), ['I-001', 'I-002', 'I-003'])
-    const issueFiles = readdirSync(join(ws, '.project', 'issues')).filter(n => n.endsWith('.md'))
+    const issueFiles = readdirSync(join(ws, '.project', 'issues')).filter(n => n.endsWith('.md') && n.toLowerCase() !== 'readme.md')
     assert.equal(issueFiles.length, tags.length)
     const summary = readFileSync(join(ws, '.project', 'SUMMARY.md'), 'utf8')
     for (const [idx, p] of parsed.entries()) {

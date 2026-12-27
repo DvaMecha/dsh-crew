@@ -752,4 +752,10 @@ a.crew-msg-role:hover { border-color: var(--crew-macaron-blue); color: var(--dsw
 .crew-msg-thinking > summary::before { content: '▸'; font-size: 10px; line-height: 1; }
 .crew-msg-thinking[open] > summary::before { content: '▾'; }
 .crew-msg-thinking-text { margin: 6px 0 0; padding: 9px 11px; max-height: 220px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; border-radius: 9px; border: 1px solid var(--dsw-alias-border-l1); background: var(--dsw-alias-bg-layer-2); color: var(--dsw-alias-label-secondary); font: inherit; font-size: 11.5px; line-height: 1.65; }
+.crew-project-notes { margin-top: 10px; padding: 10px 12px; border: 1px solid var(--dsw-alias-border-l1); border-left: 3px solid var(--dsw-alias-brand-primary); border-radius: 9px; background: color-mix(in srgb, var(--dsw-alias-brand-primary) 5%, var(--dsw-alias-bg-layer-1)); }
+.crew-project-notes-label { font-size: 11.5px; font-weight: 600; color: var(--dsw-alias-label-secondary); margin-bottom: 4px; }
+.crew-project-notes-body { font-size: 12.5px; line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--dsw-alias-label-primary); }
+.crew-organize-pre { margin: 0; padding: 11px 13px; border: 1px solid var(--dsw-alias-border-l1); border-radius: 9px; background: var(--dsw-alias-bg-base); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 230px; overflow: auto; font-size: 12px; line-height: 1.7; }
+.crew-organize-details { margin-top: 10px; }
+.crew-organize-details > summary { cursor: pointer; font-size: 12px; color: var(--dsw-alias-label-secondary); margin-bottom: 6px; }
 `;

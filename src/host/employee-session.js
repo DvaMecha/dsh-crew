@@ -87,8 +87,17 @@ export function setupEmployeeSession({ ctx, store, pk, registry }) {
       const svc = ctx.get('workspaceFiles')
       if (svc && typeof svc.scopeOf === 'function') {
         try {
-          const scoped = (await svc.scopeOf(agent.id))?.workspaceRoot
-          if (typeof scoped === 'string' && isAbsolute(scoped)) return scoped
+          const scoped = await svc.scopeOf(agent.id)
+          if (scoped) {
+            const roots = Array.isArray(scoped.roots) ? scoped.roots : []
+            // DSH 0.4: WorkspaceFileScope exposes authorized `roots`
+            // ({ host, rootDir }) instead of `workspaceRoot`. Only a local
+            // binding is readable by this Host's Node filesystem.
+            const local = roots.find(root => root && root.host
+              && root.host.kind === 'local'
+              && typeof root.rootDir === 'string' && isAbsolute(root.rootDir))
+            return local ? local.rootDir : ''
+          }
         } catch (error) { log(error) }
       }
       return cwd
