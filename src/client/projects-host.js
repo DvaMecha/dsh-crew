@@ -128,11 +128,18 @@ function HostProjectsView({ state = {}, projects, onProjectsChanged, notify, foc
       if (reqId !== generation.current || activeRef.current.workspace !== path) return null;
       setOverview(ov);
       const files = (ov && ov.files) || [];
-      const wanted = preferredFile && files.some(f => f.path === preferredFile) ? preferredFile
-        : (files.some(f => f.path === 'README.md') ? 'README.md' : (files.some(f => f.path === 'SUMMARY.md') ? 'SUMMARY.md' : (files[0] ? files[0].path : '')));
+      // The docs category only exposes files under .project/docs/. Root files
+      // such as README.md / SUMMARY.md / project.yaml are not docs-tab files;
+      // README has its own read-only viewer and SUMMARY is shown by the
+      // structured knowledge views. Prefer an explicit preferred category file
+      // or the first docs-folder file instead of selecting a root file.
+      const categoryKinds = ['features', 'issues', 'plans', 'decisions', 'tasks', 'docs'];
+      const preferred = preferredFile ? files.find(f => f.path === preferredFile && categoryKinds.includes(f.kind)) : null;
+      const wantedFile = preferred || files.find(f => f.kind === 'docs');
+      const wanted = wantedFile ? wantedFile.path : '';
       if (wanted) {
-        const kind = files.find(f => f.path === wanted)?.kind;
-        if (kind) setActiveKind(kind === 'doc' ? 'docs' : kind);
+        const kind = wantedFile.kind;
+        setActiveKind(kind);
         activeRef.current = { workspace: path, file: wanted };
         setFilePath(wanted);
         await loadFileContent(path, wanted, reqId);
@@ -527,14 +534,16 @@ function HostProjectsView({ state = {}, projects, onProjectsChanged, notify, foc
     { id: 'tasks', label: '任务', code: 'task' },
   ];
   const activeTab = CATEGORY_TABS.find(t => t.id === activeKind) || CATEGORY_TABS[0];
-  const categoryFiles = files.filter(f => f.kind === activeKind || (activeKind === 'docs' && f.kind === 'doc'));
+  // docs shows ONLY .project/docs/ files (scan marks them kind 'docs'); root
+  // README/SUMMARY/other loose files are kind 'doc' and must not leak into it.
+  const categoryFiles = files.filter(f => f.kind === activeKind);
   const categoryCounts = Object.fromEntries(CATEGORY_TABS.map(tab => [
     tab.id,
     ['issues', 'plans', 'tasks', 'decisions'].includes(tab.id)
       ? (items[tab.id] || []).length
       : tab.id === 'features'
         ? features.filter(f => projectFeatureCurrent(f)).length
-        : files.filter(f => f.kind === tab.id || (tab.id === 'docs' && f.kind === 'doc')).length,
+        : files.filter(f => f.kind === tab.id).length,
   ]));
   const treeScope = `${normalizePathKey(selectedPath)}|${activeKind}`;
   const treeKey = path => `${treeScope}|${path}`;

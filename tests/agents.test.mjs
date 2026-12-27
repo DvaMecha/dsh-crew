@@ -275,6 +275,78 @@ test('live catalog, model availability and runtime fault gray/retry recovery', a
   assert.equal(afterRetry.availability['emp-eula'].ok, true)
 })
 
+test('live assistant-stream reasoning and tool activity stream into the status liveLog; completed reply trace keeps reasoning for collapsed UI', async () => {
+  const h = makeHarness()
+  const orch = h.makeOrchestrator()
+  h.fake.behaviors.push('slow')
+  orch.enqueueTurn({ roomId: 'room-general', employeeId: 'emp-eula', userText: '请展示思考和执行过程' })
+  let run = null
+  const deadline = Date.now() + 5000
+  while (Date.now() < deadline) {
+    run = [...orch.active.values()].find(r => r.agent && r.agent.status === 'running' && r.statusId) || null
+    if (run) break
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
+  assert.ok(run && run.statusId && run.agent && run.agent.session.id, 'slow turn started with a live status')
+  const agent = run.agent
+  const emitLiveEvent = (type, data) => {
+    agent._emit(type, data)
+    orch.onSessionEvent(agent.session, agent.session.events.at(-1))
+  }
+  const waitStatus = async (predicate, label) => {
+    let status = null
+    const waitUntil = Date.now() + 4000
+    while (Date.now() < waitUntil) {
+      const snap = await h.store.snapshot()
+      status = snap.state.messages.find(m => m.id === run.statusId) || null
+      if (status && predicate(status)) return status
+      await new Promise(resolve => setTimeout(resolve, 20))
+    }
+    throw new Error(`status did not reach ${label}: ${JSON.stringify(status)}`)
+  }
+
+  // Real DSH emits agent/assistant-stream ({ agent, frame }); host/index.js forwards frame here.
+  orch.onAssistantStream(agent, { type: 'chunk', attemptId: 'a1', revision: 1, index: 0, chunk: { type: 'reasoning-delta', index: 0, text: '先检查项目规则。' } })
+  orch.onAssistantStream(agent, { type: 'chunk', attemptId: 'a1', revision: 2, index: 1, chunk: { type: 'reasoning-delta', index: 0, text: '然后查看任务列表。' } })
+  let live = await waitStatus(s => Array.isArray(s.liveLog) && s.liveLog.some(e => e.kind === 'reasoning' && /然后查看任务列表/.test(e.text)), 'streamed reasoning')
+  assert.equal(live.liveLog.filter(e => e.kind === 'reasoning').length, 1, 'consecutive reasoning deltas coalesce into one thinking block')
+  assert.match(live.liveLog[0].text, /先检查项目规则。然后查看任务列表。/)
+  assert.equal(live.statusKind, 'thinking')
+
+  emitLiveEvent('tool/call', { turn: 1, step: 1, callId: 'call-live', name: 'crew_list_project', arguments: '{"path":"."}' })
+  live = await waitStatus(s => s.liveLog.some(e => e.kind === 'tool' && e.name === 'crew_list_project'), 'tool call in live log')
+  const toolEntry = live.liveLog.find(e => e.kind === 'tool' && e.name === 'crew_list_project')
+  assert.equal(toolEntry.done, false)
+  assert.match(toolEntry.detail, /path/)
+  assert.equal(live.statusKind, 'tool')
+  assert.match(live.liveLog.map(e => e.kind).join(','), /reasoning,tool/, 'thinking and tool call stay in chronological order')
+
+  emitLiveEvent('tool/result', { turn: 1, step: 1, message: { role: 'tool', toolCallId: 'call-live', content: [{ type: 'text', text: '{"ok":true}' }] } })
+  live = await waitStatus(s => s.liveLog.some(e => e.kind === 'tool' && e.done === true), 'tool completion in live log')
+  assert.equal(live.liveLog.find(e => e.kind === 'tool').done, true)
+
+  orch.onAssistantStream(agent, { type: 'chunk', attemptId: 'a1', revision: 3, index: 2, chunk: { type: 'text-delta', index: 1, text: '正在生成最终结果…' } })
+  live = await waitStatus(s => s.liveLog.some(e => e.kind === 'text' && /正在生成最终结果/.test(e.text)), 'streaming reply text')
+  assert.equal(live.liveLog.filter(e => e.kind === 'tool').length, 1)
+
+  emitLiveEvent('assistant/message', {
+    turn: 1, step: 1, usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+    message: { role: 'assistant', content: [
+      { type: 'reasoning', text: '先检查项目规则。\n然后查看任务列表。' },
+      { type: 'text', text: '最终结果：任务列表已查看。' },
+    ] },
+  })
+  emitLiveEvent('turn/end', { turn: 1, reason: { kind: 'completed' } })
+  agent._finish()
+  await waitIdle(orch)
+  const snap = await h.store.snapshot()
+  assert.equal(snap.state.messages.some(m => m.id === run.statusId), false, 'live status is removed after completion')
+  const reply = snap.state.messages.filter(m => m.type === 'assistant' && !m.demo).at(-1)
+  assert.equal(reply.content, '最终结果：任务列表已查看。')
+  assert.match(reply.trace.reasoning, /先检查项目规则。[\s\S]*然后查看任务列表。/)
+  assert.equal(reply.trace.tools[0].name, 'crew_list_project')
+})
+
 test('per-employee persona, skill scope and crew tools are composed into the agent scope', async () => {
   const h = makeHarness()
   const orch = h.makeOrchestrator()
@@ -503,7 +575,7 @@ test('E5 memory is one capacity-limited file per employee maintained by the empl
   assert.match(readFileSync(eulaFile, 'utf8'), new RegExp('^' + exact), 'eula memory file intact')
 })
 
-test('E6 auto handoff relays through employee replies, prevents loops and records usage stats', async () => {
+test('E6 auto handoff relays through employee replies within the room limit and records usage stats', async () => {
   const h = makeHarness()
   const orch = h.makeOrchestrator()
   h.fake.behaviors.push('text:我已梳理完，@阿澈 请接手技术方案。', 'text:方案已给出，@优菈 请确认一下。')
@@ -511,28 +583,29 @@ test('E6 auto handoff relays through employee replies, prevents loops and record
   await waitIdle(orch)
   const snap = await h.store.snapshot()
   const replies = snap.state.messages.filter(m => m.type === 'assistant' && !m.demo)
-  assert.deepEqual(replies.map(m => m.senderId), ['emp-eula', 'emp-test-arch'], '优菈 reply mentions 阿澈 who gets auto-woken; 阿澈 mentioning 优菈 does not loop')
+  assert.deepEqual(replies.map(m => m.senderId), ['emp-eula', 'emp-test-arch', 'emp-eula'], '优菈 → 阿澈 → 优菈 is allowed within the configured limit; the third reply has no mention so the chain ends')
   assert.match(replies[1].content, /请确认一下/)
-  assert.ok(snap.state.messages.some(m => m.type === 'system' && m.content.includes('自动接棒：优菈 → 阿澈') && m.content.includes('第 2/6 轮') && m.content.includes('深度 1')))
-  assert.ok(snap.state.messages.some(m => m.type === 'system' && m.content.includes('防循环') && m.content.includes('@优菈') && m.content.includes('未重复唤起')))
+  assert.ok(snap.state.messages.some(m => m.type === 'system' && m.content.includes('自动接棒：优菈 → 阿澈') && m.content.includes('第 1/6 次') && m.content.includes('深度 1')))
+  assert.ok(snap.state.messages.some(m => m.type === 'system' && m.content.includes('自动接棒：阿澈 → 优菈') && m.content.includes('第 2/6 次') && m.content.includes('深度 2')))
+  assert.ok(!snap.state.messages.some(m => m.type === 'system' && m.content.includes('防循环')), 'same colleagues may hand off again while the handoff budget remains')
   // First employee prompt advertises the E6 auto-handoff rule.
   const eulaSessionId = replies[0].sessionId
   const prompt = h.fake.logs.get(eulaSessionId).filter(e => e.type === 'user/message').at(-1).data.content.map(b => b.text).join('')
-  assert.ok(prompt.includes('自动接棒：已开启') && prompt.includes('不要 @all') && prompt.includes('深度最多 4 次'))
+  assert.ok(prompt.includes('自动接棒：已开启') && prompt.includes('不要 @all') && prompt.includes('自动接棒上限为 6 次') && prompt.includes('只算 1 次'))
   // Usage statistics aggregated from real assistant/message usage events.
-  assert.equal(snap.state.usage.totals.runs, 2)
-  assert.equal(snap.state.usage.totals.inputTokens, 20)
-  assert.equal(snap.state.usage.totals.outputTokens, 10)
-  assert.equal(snap.state.usage.totals.totalTokens, 30)
-  assert.equal(snap.state.usage.byEmployee['emp-eula'].runs, 1)
+  assert.equal(snap.state.usage.totals.runs, 3)
+  assert.equal(snap.state.usage.totals.inputTokens, 30)
+  assert.equal(snap.state.usage.totals.outputTokens, 15)
+  assert.equal(snap.state.usage.totals.totalTokens, 45)
+  assert.equal(snap.state.usage.byEmployee['emp-eula'].runs, 2)
   assert.equal(snap.state.usage.byEmployee['emp-test-arch'].totalTokens, 15)
-  assert.equal(snap.state.usage.byRoom['room-general'].runs, 2)
+  assert.equal(snap.state.usage.byRoom['room-general'].runs, 3)
   assert.equal(orch.chains.size, 0, 'finished chain is cleaned up')
   // Trace on reply carries the usage snapshot too.
   assert.equal(replies[0].trace.usage.totalTokens, 15)
 })
 
-test('E6 auto handoff respects room switch, turn limit, depth limit, quotes and @all', async () => {
+test('E6 auto handoff respects room switch, room handoff limit, quotes and @all without a fixed depth cap', async () => {
   // 1) switched off: no auto wake, quoted mention and @all never trigger anything.
   let h = makeHarness()
   let orch = h.makeOrchestrator()
@@ -547,19 +620,22 @@ test('E6 auto handoff respects room switch, turn limit, depth limit, quotes and 
   let prompt = h.fake.logs.get(snap.state.messages.filter(m => m.type === 'assistant' && !m.demo)[0].sessionId).filter(e => e.type === 'user/message').at(-1).data.content.map(b => b.text).join('')
   assert.ok(prompt.includes('自动接棒：已关闭'))
 
-  // 2) turn limit: limit=2 allows 优菈 + one relay to 阿澈, then blocks 小满.
+  // 2) handoff limit: limit=2 allows two AI-to-AI relays after the human
+  // message (优菈 → 阿澈 → 小满); a third attempt to 优菈 is blocked.
   h = makeHarness()
   orch = h.makeOrchestrator()
   await h.store.command('room.update', { roomId: 'room-general', patch: { autoHandoff: true, handoffLimit: 2 } })
-  h.fake.behaviors.push('text:交给 @阿澈', 'text:再交给 @小满')
+  h.fake.behaviors.push('text:交给 @阿澈', 'text:再交给 @小满', 'text:再交回 @优菈')
   await orch.handleUserMessage('room-general', '@优菈 开始', { targets: [{ id: 'emp-eula', name: '优菈' }], messageId: 'human-limit' })
   await waitIdle(orch)
   snap = await h.store.snapshot()
-  assert.deepEqual(snap.state.messages.filter(m => m.type === 'assistant' && !m.demo).map(m => m.senderId), ['emp-eula', 'emp-test-arch'])
-  assert.ok(snap.state.messages.some(m => m.type === 'system' && m.content.includes('已达自动接棒上限（2 轮）') && m.content.includes('@小满')))
-  assert.equal(snap.state.messages.filter(m => m.type === 'assistant' && !m.demo && m.senderId === 'emp-test-writer').length, 0)
+  assert.deepEqual(snap.state.messages.filter(m => m.type === 'assistant' && !m.demo).map(m => m.senderId), ['emp-eula', 'emp-test-arch', 'emp-test-writer'])
+  assert.ok(snap.state.messages.some(m => m.type === 'system' && m.content.includes('已达自动接棒上限（2 次）') && m.content.includes('@优菈')))
+  assert.equal(snap.state.messages.filter(m => m.type === 'assistant' && !m.demo && m.senderId === 'emp-eula').length, 1, 'the human-invoked 优菈 runs once; a third handoff back to 优菈 is blocked by the limit')
+  assert.ok(snap.state.messages.some(m => m.type === 'system' && m.content.includes('自动接棒：阿澈 → 小满') && m.content.includes('第 2/2 次')))
 
-  // 3) depth limit: five distinct employees run at depth 0..4; sixth would be depth 5 -> blocked.
+  // 3) no fixed depth/visited cap: handoffLimit=12 lets five consecutive
+  // AI-to-AI relays run (深度 5), unlike the old hard depth cap of 4.
   h = makeHarness()
   orch = h.makeOrchestrator()
   const extraIds = []
@@ -576,9 +652,10 @@ test('E6 auto handoff respects room switch, turn limit, depth limit, quotes and 
   await waitIdle(orch)
   snap = await h.store.snapshot()
   const echoes = snap.state.messages.filter(m => m.type === 'assistant' && !m.demo)
-  assert.deepEqual(echoes.map(m => m.senderId), ['emp-eula', 'emp-test-arch', 'emp-test-writer', extraIds[0], extraIds[1]])
-  assert.ok(snap.state.messages.some(m => m.type === 'system' && m.content.includes('已达自动接棒深度上限（最多 4 次接棒）') && m.content.includes('@丙')))
-  assert.equal(snap.state.messages.filter(m => m.type === 'assistant' && !m.demo && m.senderId === extraIds[2]).length, 0)
+  assert.deepEqual(echoes.map(m => m.senderId), ['emp-eula', 'emp-test-arch', 'emp-test-writer', extraIds[0], extraIds[1], extraIds[2]])
+  assert.ok(snap.state.messages.some(m => m.type === 'system' && m.content.includes('自动接棒：乙 → 丙') && m.content.includes('第 5/12 次') && m.content.includes('深度 5')))
+  assert.ok(!snap.state.messages.some(m => m.type === 'system' && m.content.includes('深度上限')))
+  assert.equal(snap.state.messages.filter(m => m.type === 'assistant' && !m.demo && m.senderId === extraIds[2]).length, 1)
   assert.equal(orch.chains.size, 0)
 })
 
@@ -1268,12 +1345,12 @@ test('R10 Crew tools registration failure fails closed on new and resume paths w
   assert.equal(reply.sessionId, sid)
 })
 
-test('R12 parallel handoff replies cannot exceed the turn budget or wake the same employee twice', async () => {
+test('R12 parallel handoff replies cannot exceed the room handoff budget (initial human mentions do not count)', async () => {
   const h = makeHarness()
   const orch = h.makeOrchestrator()
   const snap = await h.store.snapshot()
   const members = [{ employeeId: 'emp-eula', role: '前端' }, { employeeId: 'emp-test-arch', role: '架构' }, { employeeId: 'emp-test-writer', role: '内容' }]
-  await h.store.command('room.update', { roomId: 'room-general', patch: { autoHandoff: true, handoffLimit: 3, members } })
+  await h.store.command('room.update', { roomId: 'room-general', patch: { autoHandoff: true, handoffLimit: 1, members } })
   const eula = snap.state.employees.find(e => e.id === 'emp-eula')
   const writer = snap.state.employees.find(e => e.id === 'emp-test-writer')
   h.fake.behaviors.push('text:@阿澈 请接手', 'text:@阿澈 请接手', 'text:阿澈接手完成')
@@ -1282,14 +1359,40 @@ test('R12 parallel handoff replies cannot exceed the turn budget or wake the sam
   const finalSnap = await h.store.snapshot()
   const agents = [...h.fake.handles.values()].map(r => r.agent).filter(Boolean)
   const totalFollowups = agents.reduce((n, a) => n + followupCountOf(a), 0)
-  assert.equal(totalFollowups, 3, 'two initial turns + exactly one handoff = limit 3 (never 4)')
+  assert.equal(totalFollowups, 3, 'two initial human-mentioned turns do not count; exactly one AI-to-AI handoff is allowed when handoffLimit=1 (never 4)')
   const handoffPrompts = agents.flatMap(a => a.session.events.filter(e => e.type === 'user/message').map(e => (e.data.content || []).map(c => c.text || '').join(''))).filter(t => t.includes('在回复中提到了你'))
   assert.equal(handoffPrompts.length, 1, 'third employee is woken by handoff exactly once')
   assert.equal(h.fake.behaviors.length, 0)
   const systemTexts = finalSnap.state.messages.filter(m => m.type === 'system').map(m => m.content)
   assert.ok(!systemTexts.some(t => /4\/3/.test(t)), 'no turn may be labelled 4/3')
-  assert.ok(systemTexts.some(t => /已达自动接棒上限|防循环/.test(t)))
+  assert.ok(systemTexts.some(t => /已达自动接棒上限（1 次）/.test(t)))
+  assert.ok(systemTexts.some(t => /自动接棒：.+第 1\/1 次/.test(t)))
   assert.equal(finalSnap.state.usage.totals.runs, 3, 'exactly three model runs recorded')
+})
+
+test('one AI reply mentioning several colleagues counts as one handoff and wakes every mentioned colleague within the limit', async () => {
+  const h = makeHarness()
+  const orch = h.makeOrchestrator()
+  await h.store.command('room.update', { roomId: 'room-general', patch: { autoHandoff: true, handoffLimit: 1 } })
+  h.fake.behaviors.push(
+    'text:交给 @阿澈 和 @小满 一起看看。',
+    'text:我已看，@优菈 请确认。',
+    'text:我也补充，@阿澈 请合并。',
+  )
+  await orch.handleUserMessage('room-general', '@优菈 发起协作', { targets: [{ id: 'emp-eula', name: '优菈' }], messageId: 'human-multi-mention' })
+  await waitIdle(orch)
+  const snap = await h.store.snapshot()
+  const replies = snap.state.messages.filter(m => m.type === 'assistant' && !m.demo)
+  assert.deepEqual(replies.map(m => m.senderId).sort(), ['emp-eula', 'emp-test-arch', 'emp-test-writer'], '优菈 can wake both 阿澈 and 小满 in one handoff; follow-up handoff attempts are blocked')
+  const systemTexts = snap.state.messages.filter(m => m.type === 'system').map(m => m.content)
+  const handoffNotice = systemTexts.find(t => t.includes('自动接棒：优菈 → 阿澈'))
+  assert.ok(handoffNotice && handoffNotice.includes('自动接棒：优菈 → 小满'), 'both colleagues are recorded in the same handoff notice')
+  assert.match(handoffNotice, /第 1\/1 次/)
+  assert.ok(systemTexts.some(t => /已达自动接棒上限（1 次）/.test(t)), 'the second attempted handoff is refused because one reply already used the single allowed handoff')
+  const agents = [...h.fake.handles.values()].map(r => r.agent).filter(Boolean)
+  const handoffPrompts = agents.flatMap(a => a.session.events.filter(e => e.type === 'user/message').map(e => (e.data.content || []).map(c => c.text || '').join(''))).filter(t => t.includes('在回复中提到了你'))
+  assert.equal(handoffPrompts.length, 2, 'both mentioned colleagues are woken by the single counted handoff')
+  assert.equal(snap.state.usage.totals.runs, 3)
 })
 
 test('R14 non-completed turns are labelled incomplete, never clear faults or trigger handoff; usage still recorded', async () => {

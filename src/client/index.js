@@ -13,7 +13,9 @@ function App({ mode = 'demo', initialState = null, initialRev = 0, capabilities 
   CREW_RUNTIME_FAULTS = (state && state.runtimeFaults) || {};
   const [toasts, setToasts] = useState([]);
   const [traceModal, setTraceModal] = useState({ open: false, sessionId: '', trace: null, loading: false, error: '' });
-  const [projectFocus, setProjectFocus] = useState({ path: '', seq: 0 });
+  const [projectFocus, setProjectFocus] = useState(() => (
+    initialState && initialState.activeView === 'projects' ? activeRoomProjectFocus(initialState, null) : null
+  ) || { path: '', seq: 0 });
   const [composeRequest, setComposeRequest] = useState(null);
   const [accountProfile, setAccountProfile] = useState(() => ({ avatarUrl: '', name: '' }));
   const [projectApi, setProjectApi] = useState(() => isHost ? { available: false, list: [] } : { available: false, list: DEMO_PROJECTS });
@@ -307,6 +309,11 @@ function App({ mode = 'demo', initialState = null, initialRev = 0, capabilities 
   }, [refreshProjects]);
 
   const setView = view => {
+    if (view === 'projects') {
+      // Whenever entering the Projects view, focus the project workspace of the
+      // currently selected group chat (rather than keeping an older project).
+      setProjectFocus(prev => activeRoomProjectFocus(state, prev) || prev);
+    }
     if (isHost) { hostCommand('view.set', { view }).then(applyHostResult).catch(() => {}); return; }
     setState(prev => ({ ...prev, activeView: view }));
   };

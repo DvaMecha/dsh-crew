@@ -219,16 +219,35 @@ test('project workspace list exposes a delete button; bound workspaces are refus
   assert.ok(notices.some(n => n.tone === 'success' && /已删除项目工作区/.test(n.msg)), 'success notice mentions the workspace was removed from Crew only')
 })
 
-test('task board hint row has a README button that opens a read-only viewer for .project/README.md', async () => {
+test('docs tab only lists .project/docs files (excluding README/SUMMARY/other root files); README opens read-only from the task board', async () => {
   const requests = []
   const readmeText = '# .project\n\n1. 规则一：送测之后才能审核。\n2. 规则二：决策是规则，AI 不能主动修改。\n'
+  const docsGuideText = '# 项目背景\n\n用户文档：项目背景与目标。'
+  const docsRequirementsText = '需求清单：仅位于 .project/docs 子目录。'
+  const docsOverview = {
+    ...overview,
+    files: [
+      { path: 'README.md', size: 20, modTime: 1, kind: 'doc' },
+      { path: 'SUMMARY.md', size: 20, modTime: 1, kind: 'doc', generated: true },
+      { path: 'project.yaml', size: 20, modTime: 1, kind: 'doc' },
+      { path: 'other-notes.md', size: 20, modTime: 1, kind: 'doc' },
+      { path: 'foo/bar.md', size: 20, modTime: 1, kind: 'doc' },
+      { path: 'docs/guide.md', size: 20, modTime: 1, kind: 'docs' },
+      { path: 'docs/sub/requirements.txt', size: 20, modTime: 1, kind: 'docs' },
+    ],
+    counts: { ...overview.counts, files: 7, docs: 2 },
+  }
   const { renderer, client } = loadClient(async (url, options = {}) => {
     const u = String(url)
     requests.push({ url: u, method: options.method || 'GET' })
     if (u.includes('/project/file?')) {
-      return jsonResponse({ ok: true, file: { content: readmeText, size: readmeText.length, modTime: 1 }, overview })
+      const file = new URLSearchParams(u.split('?')[1] || '').get('file')
+      if (file === 'README.md') return jsonResponse({ ok: true, file: { content: readmeText, size: readmeText.length, modTime: 1 }, overview: docsOverview })
+      if (file === 'docs/guide.md') return jsonResponse({ ok: true, file: { content: docsGuideText, size: docsGuideText.length, modTime: 1 }, overview: docsOverview })
+      if (file === 'docs/sub/requirements.txt') return jsonResponse({ ok: true, file: { content: docsRequirementsText, size: docsRequirementsText.length, modTime: 1 }, overview: docsOverview })
+      return jsonResponse({ ok: true, file: { content: '', size: 0, modTime: 1 }, overview: docsOverview })
     }
-    if (u.includes('/project?')) return jsonResponse({ ok: true, project: overview })
+    if (u.includes('/project?')) return jsonResponse({ ok: true, project: docsOverview })
     return jsonResponse({ ok: true, result: {} })
   })
   renderer.mount(renderer.React.createElement(client.HostProjectsView, {
@@ -238,9 +257,20 @@ test('task board hint row has a README button that opens a read-only viewer for 
   }))
   await tick(); await tick(); await tick()
   let text = renderer.textOf(renderer.root())
-  assert.match(text, /规则一：送测之后才能审核/, 'docs file view shows README.md content')
-  assert.match(text, /规则说明 · 只读/)
-  assert.equal(renderer.allHosts(n => n.type === 'button' && /^(编辑|保存)$/.test(renderer.textOf(n).trim())).length, 0, 'README.md is read-only in the docs file view')
+  assert.match(text, /用户文档：项目背景与目标。/)
+  assert.match(text, /guide\.md/)
+  assert.match(text, /requirements\.txt/)
+  assert.match(text, /2 个文件/)
+  assert.match(text, /docs\/guide\.md/)
+  const knowledgeBody = renderer.find(n => n.props && String(n.props.className || '').split(/\s+/).includes('crew-project-knowledge-body'))
+  assert.ok(knowledgeBody, 'project knowledge body exists')
+  const docsBodyText = renderer.textOf(knowledgeBody)
+  assert.match(docsBodyText, /guide\.md/)
+  assert.match(docsBodyText, /requirements\.txt/)
+  assert.doesNotMatch(docsBodyText, /README\.md|SUMMARY\.md|project\.yaml|other-notes\.md|foo\/bar\.md/, 'root files and unrelated dirs are excluded from the docs tab')
+  assert.doesNotMatch(text, /规则一：送测之后才能审核/, 'README is not loaded as a docs-tab file')
+  assert.ok(!requests.some(r => r.url.includes('file=README.md')), 'the docs tab does not fetch README.md')
+  assert.equal(renderer.allHosts(n => n.type === 'button' && /^(编辑|保存)$/.test(renderer.textOf(n).trim())).length, 1, 'docs-folder markdown file remains editable')
   const taskTab = renderer.allHosts(n => n.type === 'button' && renderer.textOf(n).includes('(task)'))[0]
   assert.ok(taskTab, 'task tab exists')
   await renderer.click(taskTab)
@@ -635,8 +665,10 @@ test('native conversation project tab embeds the full project knowledge block fr
   assert.match(text, /\(decision\)/)
   assert.match(text, /\(task\)/)
   assert.match(text, /同步摘要/)
-  assert.match(text, /必须遵守项目规则。/)
+  assert.match(text, /这是人写的项目文档。/)
   assert.match(text, /guide\.md/)
+  assert.doesNotMatch(text, /必须遵守项目规则。/, 'root README is not shown in the docs tab')
+  assert.doesNotMatch(text, /README\.md|SUMMARY\.md/, 'root README/SUMMARY files are excluded from docs tree')
   assert.doesNotMatch(text, /项目工作区 ·/, 'only the knowledge block is shown, not the project workspace list')
   assert.doesNotMatch(text, /绑定这个工作区的群聊/, 'project header/related-rooms panels are hidden in the conversation tab')
   const featureTab = renderer.allHosts(n => n.type === 'button' && String(n.props.className || '').includes('crew-project-kind-tab') && renderer.textOf(n).includes('(feature)'))[0]
@@ -652,9 +684,10 @@ test('native conversation project tab embeds the full project knowledge block fr
 test('decision cards cap height at 250px, show a truncated summary, color-code enforcement levels, and expose a full-text detail modal', async () => {
   const stylesSource = readFileSync(join(rootDir, 'src', 'client', 'styles.js'), 'utf8')
   assert.match(stylesSource, /\.crew-decision-card \{[^}]*max-height: 250px[^}]*overflow: hidden/)
-  assert.match(stylesSource, /\.crew-decision-card\.level-strict \{[^}]*--crew-decision-accent: var\(--dsw-alias-state-error-primary\)/)
-  assert.match(stylesSource, /\.crew-decision-card\.level-standard \{[^}]*--crew-decision-accent: var\(--dsw-alias-brand-primary\)/)
-  assert.match(stylesSource, /\.crew-decision-card\.level-advisory \{[^}]*--crew-decision-accent: var\(--dsw-alias-state-warn-primary\)/)
+  assert.match(stylesSource, /\.crew-decision-card\.level-strict \{[^}]*--crew-decision-accent: #ef8f9b[^}]*--crew-decision-card-bg: #ffe0e3/)
+  assert.match(stylesSource, /\.crew-decision-card\.level-standard \{[^}]*--crew-decision-accent: #e8c25b[^}]*--crew-decision-card-bg: #fff1c5/)
+  assert.match(stylesSource, /\.crew-decision-card\.level-advisory \{[^}]*--crew-decision-accent: #80b5e8[^}]*--crew-decision-card-bg: #dcefff/)
+  assert.match(stylesSource, /\.crew-decision-card \{ [^}]*background: var\(--crew-decision-card-bg\); color: var\(--crew-decision-ink\);/)
 
   const longTail = '仅详情可见的尾部规则标记'
   const longBody = '任务里不要加真人点击、上传部署等任务项，只写开发内容；测试任务本身不进开发任务。' + '附加规则：'.repeat(70) + longTail
@@ -692,6 +725,9 @@ test('decision cards cap height at 250px, show a truncated summary, color-code e
   assert.equal(cards.length, 2)
   assert.ok(cards.some(c => String(c.props.className).includes('level-strict')))
   assert.ok(cards.some(c => String(c.props.className).includes('level-advisory')))
+  const levelBadges = renderer.allHosts(n => n.props && String(n.props.className || '').split(/\s+/).includes('crew-decision-level'))
+  assert.ok(levelBadges.some(n => renderer.textOf(n).includes('严格执行') && String(n.props.className).includes('tone-danger')), 'strict level badge uses the red tone')
+  assert.ok(levelBadges.some(n => renderer.textOf(n).includes('建议') && String(n.props.className).includes('tone-brand')), 'advisory level badge uses the blue tone')
   const bodies = renderer.allHosts(n => n.props && String(n.props.className || '').split(/\s+/).includes('crew-decision-body'))
   assert.equal(bodies.length, 2)
   const truncated = bodies.map(b => renderer.textOf(b)).find(t => t.startsWith('任务里不要加真人点击'))

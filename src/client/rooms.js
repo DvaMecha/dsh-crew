@@ -119,7 +119,7 @@ function MemberRail({ room, employees, messages, onOpenAdd, onRemoveMember }) {
   );
 }
 
-function MessageRow({ msg, employees, onOpenTrace }) {
+function MessageRow({ msg, employees, onOpenTrace, mode = 'standard' }) {
   if (msg.type === 'system' || msg.type === 'receipt') {
     const receipt = msg.type === 'receipt';
     return h('div', { className: 'crew-event' + (receipt ? ' tone-brand' : (msg.tone === 'danger' ? ' tone-danger' : '')) },
@@ -131,6 +131,7 @@ function MessageRow({ msg, employees, onOpenTrace }) {
   const emp = isUser ? null : employees.find(e => e.id === msg.senderId);
   const off = !isUser && emp ? !modelAvailable(emp) : false;
   const userName = DSH_USER_PROFILE.name || '你';
+  const thinking = !isUser && mode !== 'concise' && msg.trace && typeof msg.trace.reasoning === 'string' ? msg.trace.reasoning.trim() : '';
   return h('div', { className: 'crew-msg' + (isUser ? ' crew-msg-user' : '') },
     h('div', { className: 'crew-msg-body' },
       h('div', { className: 'crew-msg-meta' },
@@ -147,18 +148,72 @@ function MessageRow({ msg, employees, onOpenTrace }) {
           : null,
         h('span', { className: 'crew-msg-time' }, formatTime(msg.time)),
       ),
+      thinking ? h('details', { className: 'crew-msg-thinking', 'data-crew-thinking': 'collapsed' },
+        h('summary', { className: 'crew-msg-thinking-summary' }, h(Icon, { name: 'clock', size: 11 }), '思考过程'),
+        h('pre', { className: 'crew-msg-thinking-text' }, thinking),
+      ) : null,
       h('div', { className: 'crew-bubble' }, h(RichText, { text: msg.content })),
     ),
   );
 }
 
 function StatusRow({ msg, mode }) {
+  const log = Array.isArray(msg.liveLog)
+    ? msg.liveLog.filter(entry => entry && ['reasoning', 'text', 'tool', 'note'].includes(entry.kind))
+    : [];
+  const logRef = useRef(null);
+  const logSig = log.map(entry => `${entry.kind}:${entry.done ? 1 : 0}:${entry.text ? entry.text.length : 0}:${entry.name || ''}:${entry.detail || ''}:${entry.error ? 1 : 0}`).join('|');
+  useEffect(() => {
+    const el = logRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [logSig, mode]);
+  if (msg.statusKind === 'approval') {
+    return h('div', { className: 'crew-status' }, h(Icon, { name: 'shield', size: 13 }),
+      h('span', null, '等待审批（演示）：', h('strong', null, msg.approvalText || '写入项目文件')));
+  }
+  const runningTool = [...log].reverse().find(entry => entry.kind === 'tool' && !entry.done);
+  const latest = log.length ? log[log.length - 1] : null;
+  if (mode === 'detailed' && log.length) {
+    const title = runningTool
+      ? `正在调用工具 ${runningTool.name || 'tool'}…`
+      : latest && latest.kind === 'text' ? '正在生成回复…' : '正在思考…';
+    return h('div', { className: 'crew-status crew-status-live' },
+      h('div', { className: 'crew-status-live-head' }, h('span', { className: 'crew-spinner' }), h('span', null, title)),
+      h('div', {
+        className: 'crew-live-log', ref: logRef, role: 'log', 'aria-label': '员工思考与执行日志',
+        'aria-live': 'polite', tabIndex: 0,
+      },
+        log.map((entry, index) => {
+          if (entry.kind === 'reasoning') {
+            return h('div', { key: index, className: 'crew-live-log-item reasoning' },
+              h('span', { className: 'crew-live-log-label' }, '思考'),
+              h('div', { className: 'crew-live-log-text' }, entry.text || ''));
+          }
+          if (entry.kind === 'text') {
+            return h('div', { key: index, className: 'crew-live-log-item text' },
+              h('span', { className: 'crew-live-log-label' }, '回复'),
+              h('div', { className: 'crew-live-log-text' }, entry.text || ''));
+          }
+          if (entry.kind === 'tool') {
+            return h('div', {
+              key: index,
+              className: 'crew-live-log-item tool' + (entry.done ? ' done' : '') + (entry.error ? ' error' : ''),
+            },
+              h('span', { className: 'crew-live-log-label' }, '工具'),
+              h(Icon, { name: entry.done ? 'check' : 'tool', size: 12 }),
+              h('code', null, entry.name || 'tool'),
+              entry.detail ? h('span', { className: 'crew-live-log-detail' }, entry.detail) : null,
+              h('span', { className: 'crew-live-log-state' }, entry.error ? '失败' : entry.done ? '已完成' : '调用中'));
+          }
+          return h('div', { key: index, className: 'crew-live-log-item note' },
+            h('div', { className: 'crew-live-log-text' }, entry.text || ''));
+        }),
+      ),
+    );
+  }
   let icon = h('span', { className: 'crew-spinner' });
   let body = null;
-  if (msg.statusKind === 'approval') {
-    icon = h(Icon, { name: 'shield', size: 13 });
-    body = h('span', null, '等待审批（演示）：', h('strong', null, msg.approvalText || '写入项目文件'));
-  } else if (msg.statusKind === 'tool') {
+  if (msg.statusKind === 'tool') {
     body = mode === 'detailed'
       ? h('span', null, '正在调用工具 ', h('code', null, msg.toolName || 'tool'), msg.toolDetail ? h('span', null, ' · ', h('code', null, msg.toolDetail)) : null, '…')
       : h('span', null, '正在调用工具…');
@@ -296,7 +351,7 @@ function ChatRoom({ room, employees, messages, onSend, onNewTask, onEditTask, on
   // minimum rank is rendered (concise = 0 hides all statuses).
   const visible = messages.filter(m => (m.minRank || 0) <= rank);
   const pending = messages.filter(m => m.type === 'status');
-  const tick = messages.map(m => `${m.id}:${m.type}:${m.statusKind || ''}:${(m.content || '').length}`).join('|');
+  const tick = messages.map(m => `${m.id}:${m.type}:${m.statusKind || ''}:${(m.content || '').length}:${m.liveLog ? JSON.stringify(m.liveLog).length : 0}`).join('|');
 
   useEffect(() => {
     const el = listRef.current;
@@ -394,7 +449,7 @@ function ChatRoom({ room, employees, messages, onSend, onNewTask, onEditTask, on
         h('div', { className: 'crew-chat-title-row' },
           h('span', { className: 'crew-chat-title' }, room.name),
           h(Chip, { tone: 'brand' }, `${MODE_NAME[mode]}模式`),
-          autoHandoffOf(room) ? h(Chip, { outline: true, title: `AI 互相 @ 自动接棒已开启：每条用户消息最多 ${handoffLimitOf(room)} 轮，深度上限 4 次接棒，同一位同事同一链路只接棒一次` }, `自动接棒 · ${handoffLimitOf(room)} 轮`) : null,
+          autoHandoffOf(room) ? h(Chip, { outline: true, title: `AI 互相 @ 自动接棒已开启：人工消息之后，AI 之间最多自动接棒 ${handoffLimitOf(room)} 次；一次 @ 多位同事算 1 次` }, `自动接棒 · ${handoffLimitOf(room)} 次`) : null,
         ),
         h('div', { className: 'crew-chat-topic', title: room.topic }, room.topic || '（未填写主题）'),
         h('div', { className: 'crew-chat-head-meta' },
@@ -423,7 +478,7 @@ function ChatRoom({ room, employees, messages, onSend, onNewTask, onEditTask, on
         ? h(EmptyState, { icon: 'chat', title: '这个群聊还很安静' }, '在下方输入框 @ 员工，开始第一次协作；用 @all 一次唤起所有可用成员。')
         : visible.map(m => {
           if (m.type === 'status') return h(StatusRow, { key: m.id, msg: m, mode });
-          return h(MessageRow, { key: m.id, msg: m, employees, onOpenTrace });
+          return h(MessageRow, { key: m.id, msg: m, employees, onOpenTrace, mode });
         }),
       mode === 'concise' && pending.length > 0
         ? h('div', { className: 'crew-typing' },
@@ -673,22 +728,22 @@ function RoomSettingsPanel({ room, employees, onSaveRoom, notify, projects = [] 
       ),
     ),
     h('div', { className: 'crew-field' },
-      h('label', { className: 'crew-field-label' }, 'AI 自动接棒', h('small', null, '第二版 · 员工回复 @同事 自动继续')),
+      h('label', { className: 'crew-field-label' }, 'AI 自动接棒', h('small', null, '人工消息之后 · AI 回复 @同事 自动继续')),
       h('label', { className: 'crew-row', style: { gap: 8, alignItems: 'center', fontSize: '12.5px', cursor: 'pointer' } },
         h('input', { type: 'checkbox', checked: draft.autoHandoff !== false, onChange: e => set('autoHandoff', e.target.checked), 'aria-label': '允许 AI 自动接棒' }),
-        h('span', null, '允许 AI 员工互相 @ 自动接棒（同一同事同一链路只接一次，防循环）'),
+        h('span', null, '允许 AI 员工互相 @ 自动接棒（人工消息后按下方上限计数）'),
       ),
       h('div', { className: 'crew-form-grid' },
         h('div', { className: 'crew-field', style: { marginTop: 0 } },
-          h('label', { className: 'crew-field-label' }, '自动接棒上限（轮）'),
+          h('label', { className: 'crew-field-label' }, '自动接棒上限（次）'),
           h('input', {
             type: 'number', className: 'crew-input', min: 1, max: 12, step: 1,
             value: draft.handoffLimit,
             onChange: e => set('handoffLimit', e.target.value === '' ? '' : Number(e.target.value)),
-            'aria-label': '自动接棒上限（轮）',
+            'aria-label': '自动接棒上限（次）', title: '人工回复一次后，AI 之间最多自动传递的次数（默认 6，1–12）',
           }),
         ),
-        h('div', { className: 'crew-helper', style: { alignSelf: 'end', paddingBottom: 8 } }, `自动接棒上限 ${handoffLimitOf({ handoffLimit: draft.handoffLimit })} 轮（含最初点名）；若一条消息显式点名更多人，则以显式人数为准，保证所有被点名者执行。深度上限 4 次接棒；达到上限会停止并提示。`),
+        h('div', { className: 'crew-helper', style: { alignSelf: 'end', paddingBottom: 8 } }, `自动接棒上限 ${handoffLimitOf({ handoffLimit: draft.handoffLimit })} 次：人工回复一次后，AI 之间最多互相接棒 ${handoffLimitOf({ handoffLimit: draft.handoffLimit })} 次；一次回复 @ 多位同事只算 1 次。人工消息最初点名的员工不占次数；达到上限会停止并提示。`),
       ),
     ),
     h('div', { className: 'crew-field' },

@@ -1,7 +1,7 @@
 // E6: deterministic room-context formatting and compression. Compression only
 // affects the model-facing delta prompt; the full ordered room log remains
 // persisted in state. No extra model call is made to summarize.
-import { DEFAULT_HANDOFF_LIMIT, MAX_HANDOFF_DEPTH, normalizeHandoffLimit } from './handoff.js'
+import { DEFAULT_HANDOFF_LIMIT, normalizeHandoffLimit } from './handoff.js'
 
 export const CONTEXT_BUDGET = {
   maxMessages: 24,
@@ -152,6 +152,6 @@ export function handoffPolicyText(room) {
   const enabled = room ? room.autoHandoff !== false : true
   const limit = normalizeHandoffLimit(room && room.handoffLimit, DEFAULT_HANDOFF_LIMIT)
   return enabled
-    ? `已开启（每条用户消息链路的自动接棒上限为 ${limit} 轮、含最初点名；若显式点名更多人则以显式人数为准。深度最多 ${MAX_HANDOFF_DEPTH} 次接棒，同一同事同一链路只自动接棒一次）`
+    ? `已开启（人工消息之后，AI 之间最多自动接棒 ${limit} 次；人工消息最初点名不占次数，一次回复 @ 多位同事算 1 次）`
     : '已关闭（回复中的 @同事不会自动唤醒对方）'
 }

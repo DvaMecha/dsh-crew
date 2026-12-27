@@ -9,7 +9,7 @@ import { applyCommand, CrewError } from '../src/host/domain.js'
 import { createTestSeedState as createSeedState } from './support/test-seed.mjs'
 import { CrewStore } from '../src/host/store.js'
 import { buildRoomDeltaContext, CONTEXT_BUDGET, formatContextLine } from '../src/host/context.js'
-import { MAX_HANDOFF_DEPTH, normalizeHandoffLimit, parseHandoffMentions, roomAutoHandoff } from '../src/host/handoff.js'
+import { DEFAULT_HANDOFF_LIMIT, normalizeHandoffLimit, parseHandoffMentions, roomAutoHandoff } from '../src/host/handoff.js'
 
 test('E6 handoff mention parsing ignores quotes/@all and matches names or member ids', () => {
   const state = createSeedState()
@@ -24,7 +24,7 @@ test('E6 handoff mention parsing ignores quotes/@all and matches names or member
   assert.equal(normalizeHandoffLimit(99), 6, 'invalid falls back')
   assert.equal(roomAutoHandoff(undefined), true)
   assert.equal(roomAutoHandoff({ autoHandoff: false }), false)
-  assert.equal(MAX_HANDOFF_DEPTH, 4)
+  assert.equal(DEFAULT_HANDOFF_LIMIT, 6)
 })
 
 test('E6 context compression keeps recent messages verbatim and summarizes older ones within budget', () => {
@@ -72,7 +72,7 @@ test('E6 room settings domain validates auto-handoff fields and records system e
   assert.equal(room.autoHandoff, false)
   assert.equal(room.handoffLimit, 3)
   assert.ok(state.messages.some(m => m.type === 'system' && m.content.includes('AI 自动接棒已关闭')))
-  assert.ok(state.messages.some(m => m.type === 'system' && m.content.includes('自动接棒上限已改为 3 轮')))
+  assert.ok(state.messages.some(m => m.type === 'system' && m.content.includes('自动接棒上限已改为 3 次')))
   assert.throws(() => applyCommand(state, 'room.update', { roomId: 'room-general', patch: { handoffLimit: 99 } }), err => err instanceof CrewError && err.code === 'invalid_handoff_limit')
   assert.throws(() => applyCommand(state, 'room.update', { roomId: 'room-general', patch: { handoffLimit: 0 } }), err => err.code === 'invalid_handoff_limit')
   assert.throws(() => applyCommand(state, 'room.create', { draft: { name: '新群', members: [{ employeeId: 'emp-eula', role: '成员' }], handoffLimit: 1.5 } }), err => err.code === 'invalid_handoff_limit')

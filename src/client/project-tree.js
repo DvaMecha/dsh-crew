@@ -136,7 +136,8 @@ function projectDecisionLevelLabel(level) {
 }
 function projectDecisionLevelTone(level) {
   const v = String(level || 'standard');
-  return v === 'strict' ? 'danger' : v === 'advisory' ? 'warn' : 'brand';
+  // 执行力度颜色：严格执行=马卡龙红、规范=马卡龙黄、建议=马卡龙蓝。
+  return v === 'strict' ? 'danger' : v === 'advisory' ? 'brand' : 'warn';
 }
 function projectDecisionScopeLabel(scope) {
   return PROJECT_DECISION_SCOPE_LABELS[String(scope || 'global')] || '全局';
