@@ -74,6 +74,22 @@ test('commands: status lifecycle and reply; room/task system events', () => {
   assert.equal(s.messages.find(m => m.id === id).statusKind, 'thinking')
   run(s, 'message.status.patch', { id, patch: { statusKind: 'tool', toolName: 'read_file', toolDetail: '.project/README.md', minRank: 1 } })
   assert.equal(s.messages.find(m => m.id === id).statusKind, 'tool')
+  run(s, 'message.status.patch', { id, patch: { liveLog: [
+    { kind: 'reasoning', text: '先检查规则。', extra: 'drop me' },
+    { kind: 'tool', name: 'read_file', detail: '.project/README.md', callId: 'c1', done: false },
+    { kind: 'unknown-kind', text: '按备注处理' },
+    { kind: 'tool', name: 'crew_task_list', detail: '', callId: 'c2', done: true, error: true },
+  ] } })
+  const live = s.messages.find(m => m.id === id)
+  assert.deepEqual(live.liveLog.map(e => e.kind), ['reasoning', 'tool', 'note', 'tool'])
+  assert.equal(live.liveLog[0].text, '先检查规则。')
+  assert.equal('extra' in live.liveLog[0], false)
+  assert.equal(live.liveLog[1].done, false)
+  assert.equal(live.liveLog[3].done, true)
+  assert.equal(live.liveLog[3].error, true)
+  run(s, 'message.status.patch', { id, patch: { liveLog: Array.from({ length: 100 }, (_, i) => ({ kind: 'reasoning', text: `思考 ${i}` })) } })
+  assert.equal(s.messages.find(m => m.id === id).liveLog.length, 80, 'live log is capped to the latest 80 entries')
+  assert.match(s.messages.find(m => m.id === id).liveLog.at(-1).text, /思考 99/)
   let replied = run(s, 'message.reply', { roomId: 'room-general', statusId: id, senderId: 'emp-eula', content: '脚本回复', demo: true })
   assert.equal(s.messages.some(m => m.id === id), false)
   const reply = s.messages.find(m => m.id === replied.result.id)

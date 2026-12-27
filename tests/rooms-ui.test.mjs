@@ -30,7 +30,7 @@ function loadClient() {
   vm.createContext(sandbox)
   const code = readFileSync(bundlePath, 'utf8').replace(
     /\nreturn module\.exports;\}\}\);?\s*$/,
-    '\nreturn { applyLiveCatalog, ChatRoom, RoomsView, RoomSettingsPanel, permissionPresetLabel, permissionRiskCopy, mentionTokenAt, buildMentionCandidates, App, crewSidebarBusyRoomIds, __crewHandoff: { get() { return { room: crewPendingRoomOpen, project: crewPendingProjectOpen, newRoom: crewPendingNewRoom }; }, set(room, project, newRoom) { crewPendingRoomOpen = room; crewPendingProjectOpen = project; crewPendingNewRoom = newRoom; } } };}});',
+    '\nreturn { applyLiveCatalog, ChatRoom, RoomsView, RoomSettingsPanel, permissionPresetLabel, permissionRiskCopy, mentionTokenAt, buildMentionCandidates, App, crewSidebarBusyRoomIds, activeRoomProjectPath, activeRoomProjectFocus, handoffLimitOf, __crewHandoff: { get() { return { room: crewPendingRoomOpen, project: crewPendingProjectOpen, newRoom: crewPendingNewRoom }; }, set(room, project, newRoom) { crewPendingRoomOpen = room; crewPendingProjectOpen = project; crewPendingNewRoom = newRoom; } } };}});',
   )
   vm.runInContext(code, sandbox, { filename: 'client.rooms.test.bundle.js' })
   assert.ok(definition, 'bundle did not register')
@@ -232,6 +232,118 @@ test('sidebar group-chat rows show a circular loading indicator while any member
   assert.match(sidebar, /window\.addEventListener\('crew-state-changed', onCrewStateChanged\)/)
   assert.match(sidebar, /busy: \[\.\.\.busyRoomIds\]\.sort\(\)/)
   assert.match(index, /window\.dispatchEvent\(new CustomEvent\('crew-state-changed'\)\)/, 'host state updates refresh the sidebar loading indicator')
+})
+
+test('switching to the Projects view focuses the workspace of the currently selected group chat', () => {
+  const { client } = loadClient()
+  const state = {
+    activeRoomId: 'room-b',
+    rooms: [
+      { id: 'room-a', workspacePath: 'C:/work/a' },
+      { id: 'room-b', workspacePath: ' C:/work/b ' },
+      { id: 'room-c', workspacePath: '' },
+    ],
+  }
+  assert.equal(client.activeRoomProjectPath(state), 'C:/work/b')
+  const focus = client.activeRoomProjectFocus(state, { path: 'C:/work/a', seq: 4 })
+  assert.equal(focus.path, 'C:/work/b')
+  assert.equal(focus.seq, 5)
+  assert.equal(client.activeRoomProjectFocus({ activeRoomId: 'room-c', rooms: state.rooms }, { path: 'C:/work/a', seq: 4 }), null)
+  assert.equal(client.activeRoomProjectFocus({ activeRoomId: 'missing', rooms: state.rooms }, { path: 'C:/work/a', seq: 4 }), null)
+  assert.equal(client.activeRoomProjectPath(null), '')
+
+  const index = readFileSync(join(rootDir, 'src', 'client', 'index.js'), 'utf8')
+  assert.match(index, /if \(view === 'projects'\) \{[\s\S]{0,260}activeRoomProjectFocus\(state, prev\) \|\| prev/, 'entering Projects updates the focus to the active room workspace')
+  assert.match(index, /initialState && initialState\.activeView === 'projects' \? activeRoomProjectFocus\(initialState, null\)/, 'boot on the Projects view also matches the active group chat')
+  const host = readFileSync(join(rootDir, 'src', 'client', 'projects-host.js'), 'utf8')
+  assert.match(host, /if \(!embedded && focusPath && focusSeq\) \{[\s\S]{0,120}selectProject\(focusPath\)/)
+})
+
+test('chat handoff settings expose a default-6 count limit with count-once multiple mentions (no depth/visited caps)', () => {
+  const { client } = loadClient()
+  assert.equal(client.handoffLimitOf({}), 6, 'default handoff limit is 6')
+  assert.equal(client.handoffLimitOf({ handoffLimit: 3 }), 3)
+  assert.equal(client.handoffLimitOf({ handoffLimit: 99 }), 6)
+  const source = readFileSync(join(rootDir, 'src', 'client', 'rooms.js'), 'utf8')
+  assert.match(source, /'自动接棒上限（次）'/)
+  assert.match(source, /人工回复一次后，AI 之间最多互相接棒/)
+  assert.match(source, /一次回复 @ 多位同事只算 1 次/)
+  assert.match(source, /`自动接棒 · \$\{handoffLimitOf\(room\)\} 次`/)
+  assert.doesNotMatch(source, /深度上限 4 次|同一同事同一链路只接一次|自动接棒上限（轮）/)
+})
+
+test('detailed chat shows a scrollable live thinking/tool log; completed replies collapse reasoning and keep only the result visible', async () => {
+  const { renderer, client } = loadClient()
+  seedCatalog(client)
+  const props = {
+    employees: [employee], onSend: async () => true, onNewTask() {}, onEditTask() {}, onCancel() {}, onOpenTrace() {},
+    pendingRequests: [], onAnswerHitl() {}, executionMode: 'demo', scriptedReplies: true, sideCollapsed: false,
+    onToggleSide() {}, onOpenSettings() {},
+  }
+  const liveStatus = {
+    id: 'st-1', roomId: 'room-1', type: 'status', senderId: 'emp-1', statusKind: 'thinking', minRank: 1, time: Date.now(),
+    liveLog: [
+      { kind: 'reasoning', text: '先读项目规则，再决定是否调用工具。' },
+      { kind: 'text', text: '正在组织回复…' },
+      { kind: 'tool', name: 'crew_list_project', detail: 'path=C:/demo', callId: 'c1', done: false },
+    ],
+  }
+  renderer.mount(renderer.React.createElement(client.ChatRoom, {
+    ...props, room: { ...room, displayMode: 'detailed' }, messages: [liveStatus],
+  }))
+  await new Promise(resolve => setTimeout(resolve, 0))
+  let text = renderer.textOf(renderer.root())
+  const log = renderer.find(n => n.props && n.props.role === 'log')
+  assert.ok(log, 'detailed mode renders a live log region')
+  assert.match(String(log.props.className), /crew-live-log/)
+  const logText = renderer.textOf(log)
+  assert.match(logText, /先读项目规则，再决定是否调用工具。/, 'reasoning deltas are visible while thinking')
+  assert.match(logText, /正在组织回复…/, 'streaming reply text is visible')
+  assert.match(logText, /crew_list_project/, 'tool call is logged in order')
+  assert.match(logText, /path=C:\/demo/)
+  assert.match(logText, /调用中/)
+  assert.match(text, /正在调用工具 crew_list_project…/)
+  const styles = readFileSync(join(rootDir, 'src', 'client', 'styles.js'), 'utf8')
+  assert.match(styles, /\.crew-live-log \{[^}]*max-height: 210px;[^}]*overflow-y: auto/)
+  assert.match(styles, /\.crew-live-log-item\.tool\.done svg[^{]*\{[^}]*state-success-primary/)
+  assert.match(styles, /\.crew-msg-thinking > summary \{[^}]*cursor: pointer/)
+
+  const doneStatus = {
+    ...liveStatus,
+    liveLog: [
+      { kind: 'reasoning', text: '思考完成。' },
+      { kind: 'tool', name: 'crew_list_project', detail: 'path=C:/demo', callId: 'c1', done: true },
+    ],
+  }
+  renderer.mount(renderer.React.createElement(client.ChatRoom, {
+    ...props, room: { ...room, displayMode: 'detailed' }, messages: [doneStatus],
+  }))
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert.match(renderer.textOf(renderer.root()), /已完成/)
+
+  const finalMsg = {
+    id: 'msg-1', roomId: 'room-1', type: 'assistant', senderId: 'emp-1', content: '这是最终结果。', time: Date.now(), minRank: 0,
+    trace: { reasoning: '完整思考：先核对规则，再执行。', tools: [{ name: 'crew_list_project', argsPreview: 'path=C:/demo' }] },
+  }
+  renderer.mount(renderer.React.createElement(client.ChatRoom, {
+    ...props, room: { ...room, displayMode: 'detailed' }, messages: [finalMsg],
+  }))
+  await new Promise(resolve => setTimeout(resolve, 0))
+  const details = renderer.find(n => n.type === 'details' && String(n.props && n.props.className || '').includes('crew-msg-thinking'))
+  assert.ok(details, 'completed reply includes collapsible thinking')
+  assert.notEqual(details.props.open, true, 'thinking is collapsed by default')
+  const detailsText = renderer.textOf(details)
+  assert.match(detailsText, /思考过程/)
+  assert.match(detailsText, /完整思考：先核对规则，再执行。/)
+  const bubble = renderer.find(n => n.props && String(n.props.className || '').split(/\s+/).includes('crew-bubble'))
+  assert.equal(renderer.textOf(bubble), '这是最终结果。', 'result content remains visible')
+
+  renderer.mount(renderer.React.createElement(client.ChatRoom, {
+    ...props, room: { ...room, displayMode: 'standard' }, messages: [liveStatus],
+  }))
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert.equal(renderer.find(n => n.props && n.props.role === 'log'), null, 'standard mode stays compact')
+  assert.ok(renderer.find(n => n.props && String(n.props.className || '').split(/\s+/).includes('crew-status')))
 })
 
 test('a live sidebar event invalidates older pending room/project/new-room markers so a remount cannot replay them', async () => {

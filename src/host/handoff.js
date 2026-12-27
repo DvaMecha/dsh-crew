@@ -4,7 +4,6 @@
 export const DEFAULT_HANDOFF_LIMIT = 6
 export const MIN_HANDOFF_LIMIT = 1
 export const MAX_HANDOFF_LIMIT = 12
-export const MAX_HANDOFF_DEPTH = 4
 
 export function normalizeHandoffLimit(value, fallback = DEFAULT_HANDOFF_LIMIT) {
   const n = Number(value)

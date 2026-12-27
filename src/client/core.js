@@ -112,7 +112,7 @@ const SKILL_CATALOG = [
 const DISPLAY_MODES = [
   { id: 'concise', name: '简洁', desc: '只显示最终回复；状态收成一个「正在输入」提示。' },
   { id: 'standard', name: '标准', desc: '显示思考/调用工具状态、最终回复与任务卡变更。' },
-  { id: 'detailed', name: '详细', desc: '额外显示工具调用摘要与等待审批提示；完整轨迹仍看 DSH Session。' },
+  { id: 'detailed', name: '详细', desc: '在群聊内滚动显示实时思考与工具执行 log、等待审批提示；完成后思考折叠，只显示结果。' },
 ];
 const MODE_RANK = { concise: 0, standard: 1, detailed: 2 };
 const MODE_NAME = { concise: '简洁', standard: '标准', detailed: '详细' };
@@ -518,6 +518,19 @@ function modelBadgeText(emp) {
 
 function displayModeOf(room) {
   return room && MODE_NAME[room.displayMode] ? room.displayMode : 'standard';
+}
+
+function activeRoomProjectPath(state) {
+  const rooms = state && Array.isArray(state.rooms) ? state.rooms : [];
+  const active = rooms.find(room => room && room.id === (state && state.activeRoomId));
+  return active && typeof active.workspacePath === 'string' ? active.workspacePath.trim() : '';
+}
+
+function activeRoomProjectFocus(state, previousFocus) {
+  const path = activeRoomProjectPath(state);
+  if (!path) return null;
+  const seq = previousFocus && Number.isFinite(Number(previousFocus.seq)) ? Number(previousFocus.seq) : 0;
+  return { path, seq: seq + 1 };
 }
 
 function autoHandoffOf(room) {

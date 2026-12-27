@@ -12,7 +12,7 @@ import { MODEL_CATALOG } from './catalog.js'
 import { CrewError } from './domain.js'
 import { SKILL_LIBRARY, cleanSkillTags, searchSkillEntries } from './skills.js'
 import { DEFAULT_MEMORY_CAPACITY, memoryCharCount, normalizeMemoryText } from './memory.js'
-import { DEFAULT_HANDOFF_LIMIT, MAX_HANDOFF_DEPTH, normalizeHandoffLimit, parseHandoffMentions, roomAutoHandoff } from './handoff.js'
+import { DEFAULT_HANDOFF_LIMIT, normalizeHandoffLimit, parseHandoffMentions, roomAutoHandoff } from './handoff.js'
 import { buildRoomDeltaContext } from './context.js'
 import { DEFAULT_HITL_TIMEOUT_SEC, normalizeHitlTimeoutSec, normalizeQuestionAnswers, sanitizeHitlQuestions } from './hitl.js'
 import { DECISION_LEVEL_LABELS, normalizeDecisionStatus } from './project-format.js'
@@ -57,6 +57,11 @@ function labelForEndReason(reason) {
 function messageText(message) {
   const blocks = message && Array.isArray(message.content) ? message.content : []
   return blocks.filter(b => b && b.type === 'text' && typeof b.text === 'string').map(b => b.text).join('').trim()
+}
+
+function messageReasoning(message) {
+  const blocks = message && Array.isArray(message.content) ? message.content : []
+  return blocks.filter(b => b && b.type === 'reasoning' && typeof b.text === 'string').map(b => b.text).join('\n\n').trim()
 }
 
 function summarizeArgs(raw) {
@@ -288,18 +293,15 @@ export class CrewOrchestrator {
     const snap = await this.store.snapshot()
     const room = snap.state.rooms.find(r => r.id === roomId)
     const configured = normalizeHandoffLimit(room && room.handoffLimit, DEFAULT_HANDOFF_LIMIT)
-    // Human-explicit mentions always run; the configured limit applies to how
-    // many total turns this human message chain may consume, including initial
-    // targets and automatic handoffs.
+    // Human-explicit mentions always run and do not consume the handoff budget.
+    // `handoffs` counts AI-to-AI transfer events after this human message; one
+    // reply that mentions several colleagues counts once for that reply.
     const chain = {
-      id: randomUUID(), roomId, limit: Math.max(configured, targets.length), turns: 0,
-      visited: new Set(), active: 0, createdAt: Date.now(),
+      id: randomUUID(), roomId, limit: configured, handoffs: 0, active: 0, createdAt: Date.now(),
     }
     this.chains.set(chain.id, chain)
     const started = []
     for (const target of targets) {
-      chain.turns += 1
-      chain.visited.add(target.id)
       this.enqueueTurn({
         roomId, employeeId: target.id, employeeName: target.name,
         userText: text, userMessageId: result.messageId || null, depth: 0, via: 'human',
@@ -318,8 +320,8 @@ export class CrewOrchestrator {
       // Direct enqueue (tests / single-turn callers): one ad-hoc chain that
       // still allows bounded auto handoff from this employee's reply.
       chain = {
-        id: randomUUID(), roomId: task.roomId, limit: DEFAULT_HANDOFF_LIMIT, turns: 1,
-        visited: new Set([task.employeeId]), active: 0, createdAt: Date.now(),
+        id: randomUUID(), roomId: task.roomId, limit: DEFAULT_HANDOFF_LIMIT, handoffs: 0,
+        active: 0, createdAt: Date.now(),
       }
       this.chains.set(chain.id, chain)
     }
@@ -757,7 +759,84 @@ export class CrewOrchestrator {
     return { sessionId, items }
   }
 
-  // ── live progress via session/event ───────────────────────────────────────
+  // ── live progress via session/event + agent/assistant-stream ──────────────
+  onAssistantStream(agent, frame) {
+    try {
+      const sessionId = agent && agent.session && agent.session.id
+      if (!sessionId) return
+      const run = this.runsBySession.get(sessionId)
+      if (!run || run.finished || run.turnEnded || this.#isObsolete(run)) return
+      if (!frame || frame.type !== 'chunk') return
+      this.#appendLiveChunk(run, frame.chunk)
+    } catch (err) { this.#warn(`assistant stream handling failed: ${formatError(err)}`) }
+  }
+
+  #trimLiveLog(run) {
+    if (run.liveLog.length > 80) run.liveLog.splice(0, run.liveLog.length - 80)
+  }
+
+  #liveLogSnapshot(run) {
+    return run.liveLog.map(entry => {
+      const copy = { kind: entry.kind }
+      if (entry.text !== undefined) copy.text = entry.text
+      if (entry.name !== undefined) copy.name = entry.name
+      if (entry.detail !== undefined) copy.detail = entry.detail
+      if (entry.callId !== undefined) copy.callId = entry.callId
+      if (entry.kind === 'tool') copy.done = entry.done === true
+      if (entry.error) copy.error = true
+      return copy
+    })
+  }
+
+  #appendLiveChunk(run, chunk) {
+    if (!chunk || typeof chunk !== 'object') return
+    if (chunk.type === 'reasoning-delta') {
+      const text = typeof chunk.text === 'string' ? chunk.text : ''
+      if (!text) return
+      const last = run.liveLog[run.liveLog.length - 1]
+      if (last && last.kind === 'reasoning') last.text = truncate((last.text || '') + text, 14000)
+      else {
+        run.liveLog.push({ kind: 'reasoning', text: truncate(text, 14000) })
+        this.#trimLiveLog(run)
+      }
+      run.reasoningText = truncate((run.reasoningText || '') + text, 32000)
+      this.#scheduleStatusPatch(run, { statusKind: 'thinking', liveLog: this.#liveLogSnapshot(run) }, 80)
+    } else if (chunk.type === 'text-delta') {
+      const text = typeof chunk.text === 'string' ? chunk.text : ''
+      if (!text) return
+      const last = run.liveLog[run.liveLog.length - 1]
+      if (last && last.kind === 'text') last.text = truncate((last.text || '') + text, 14000)
+      else {
+        run.liveLog.push({ kind: 'text', text: truncate(text, 14000) })
+        this.#trimLiveLog(run)
+      }
+      this.#scheduleStatusPatch(run, { statusKind: 'thinking', liveLog: this.#liveLogSnapshot(run) }, 80)
+    }
+  }
+
+  #scheduleStatusPatch(run, patch, delayMs = 80) {
+    if (!run || !run.statusId || run.finished || this.#isObsolete(run)) return
+    run.pendingPatch = Object.assign({}, run.pendingPatch || {}, patch)
+    if (delayMs > 0) {
+      if (run.patchTimer) return
+      run.patchTimer = setTimeout(() => {
+        run.patchTimer = null
+        this.#flushStatusPatch(run)
+      }, delayMs)
+      if (typeof run.patchTimer.unref === 'function') run.patchTimer.unref()
+      return
+    }
+    if (run.patchTimer) { clearTimeout(run.patchTimer); run.patchTimer = null }
+    this.#flushStatusPatch(run)
+  }
+
+  #flushStatusPatch(run) {
+    const patch = run.pendingPatch
+    run.pendingPatch = null
+    if (!patch || !run.statusId || run.finished || this.#isObsolete(run)) return
+    this.#patchStatus(run, patch)
+  }
+
   onSessionEvent(session, event) {
     try {
       const run = this.runsBySession.get(session.id)
@@ -768,14 +847,41 @@ export class CrewOrchestrator {
       // back to the group chat.
       if (event.type === 'turn/end') { run.turnEnded = true; return }
       if (run.turnEnded) return
-      if (event.type === 'tool/call') {
+      if (event.type === 'assistant/chunk' || event.type === 'assistant/live-chunk') {
+        this.#appendLiveChunk(run, event.data && event.data.chunk)
+      } else if (event.type === 'tool/call') {
         const name = event.data && event.data.name ? String(event.data.name) : 'tool'
         const detail = summarizeArgs(event.data && event.data.arguments)
+        const callId = event.data && event.data.callId ? String(event.data.callId) : ''
         run.toolEvents.push({ name, argsPreview: truncate(detail, 140) })
-        this.#patchStatus(run, { statusKind: 'tool', toolName: name, toolDetail: detail, minRank: 1 })
+        const entry = { kind: 'tool', name, detail, callId, done: false }
+        run.liveLog.push(entry)
+        this.#trimLiveLog(run)
+        if (callId) run.liveTools.set(callId, entry)
+        this.#scheduleStatusPatch(run, { statusKind: 'tool', toolName: name, toolDetail: detail, minRank: 1, liveLog: this.#liveLogSnapshot(run) }, 0)
+      } else if (event.type === 'tool/result') {
+        const message = event.data && event.data.message
+        const callId = message && message.toolCallId ? String(message.toolCallId) : ''
+        let entry = callId ? run.liveTools.get(callId) : null
+        if (!entry) {
+          for (let i = run.liveLog.length - 1; i >= 0; i--) {
+            if (run.liveLog[i].kind === 'tool' && !run.liveLog[i].done) { entry = run.liveLog[i]; break }
+          }
+        }
+        if (entry) {
+          entry.done = true
+          if (message && message.isError) entry.error = true
+          if (callId) run.liveTools.delete(callId)
+          this.#scheduleStatusPatch(run, { statusKind: 'thinking', liveLog: this.#liveLogSnapshot(run) }, 0)
+        }
       } else if (event.type === 'assistant/message') {
-        const text = messageText(event.data && event.data.message)
+        const message = event.data && event.data.message
+        const text = messageText(message)
         if (text) run.lastText = text
+        if (!run.reasoningText) {
+          const reasoning = messageReasoning(message)
+          if (reasoning) run.reasoningText = truncate(reasoning, 32000)
+        }
       }
     } catch (err) { this.#warn(`session event handling failed: ${formatError(err)}`) }
   }
@@ -802,7 +908,8 @@ export class CrewOrchestrator {
     const key = this.#key(task.roomId, task.employeeId)
     const run = {
       ...task, key, statusId: null, finished: false, cancelled: false, agent: null, sessionId: null,
-      toolEvents: [], startedAt: Date.now(), lastText: '', epoch: this.epoch, abandoned: false,
+      toolEvents: [], liveLog: [], liveTools: new Map(), pendingPatch: null, patchTimer: null, reasoningText: '',
+      startedAt: Date.now(), lastText: '', epoch: this.epoch, abandoned: false,
       turnEnded: false,
     }
     this.active.set(key, run)
@@ -905,16 +1012,21 @@ export class CrewOrchestrator {
       let reason = null
       let errorText = ''
       const tools = []
+      const reasoningParts = []
       for (const ev of events) {
         if (ev.type === 'tool/call') tools.push({ name: ev.data.name, argsPreview: summarizeArgs(ev.data.arguments) })
         else if (ev.type === 'assistant/message') {
-          const text = messageText(ev.data && ev.data.message)
+          const message = ev.data && ev.data.message
+          const reasoning = messageReasoning(message)
+          if (reasoning) reasoningParts.push(reasoning)
+          const text = messageText(message)
           if (text) lastText = text
         } else if (ev.type === 'turn/end') {
           reason = ev.data && ev.data.reason
           if (reason && reason.kind === 'error') errorText = formatError(reason.error)
         }
       }
+      const reasoning = truncate(reasoningParts.join('\n\n').trim() || run.reasoningText || '', 32000)
       const usage = collectUsage(events)
       await recordUsage(usage)
       if (this.#isObsolete(run)) return
@@ -940,6 +1052,7 @@ export class CrewOrchestrator {
         const partialTrace = {
           sessionId: ensured.sessionId, tools: tools.slice(0, 40), durationMs: Date.now() - run.startedAt,
           usage, incomplete: true, endReason: reason && reason.kind ? String(reason.kind) : 'missing',
+          ...(reasoning ? { reasoning } : {}),
         }
         await this.store.command('message.reply', {
           roomId: room.id, statusId: run.statusId, senderId: emp.id,
@@ -959,6 +1072,7 @@ export class CrewOrchestrator {
         tools: tools.slice(0, 40),
         durationMs: Date.now() - run.startedAt,
         usage,
+        ...(reasoning ? { reasoning } : {}),
         ...(canFinalize ? {} : { incomplete: true, endReason: reason && reason.kind ? String(reason.kind) : 'missing' }),
       }
       await this.store.command('message.reply', {
@@ -988,6 +1102,9 @@ export class CrewOrchestrator {
       } catch (err2) { this.#warn(`turn failure cleanup failed: ${formatError(err2)}`) }
     } finally {
       run.finished = true
+      if (run.patchTimer) { try { clearTimeout(run.patchTimer) } catch { /* ignore */ } run.patchTimer = null }
+      run.pendingPatch = null
+      run.liveTools.clear()
       if (this.active.get(key) === run) this.active.delete(key)
       if (run.sessionId && this.runsBySession.get(run.sessionId) === run) this.runsBySession.delete(run.sessionId)
       this.#releaseChain(run)
@@ -1009,44 +1126,38 @@ export class CrewOrchestrator {
     const mentioned = parseHandoffMentions(text, room, state.employees).filter(x => x.id !== emp.id)
     if (mentioned.length === 0) return
     const nextDepth = (run.depth || 0) + 1
-    // R12: resolve the async catalog BEFORE the reservation loop. The loop
-    // below has no awaits: checking visited/turns/limit/model availability,
-    // reserving the budget/visited slot and enqueueing happen atomically in one
-    // event-loop turn, so parallel replies cannot oversubscribe the chain or
-    // wake the same employee twice.
-    let catalog = null
-    if (mentioned.some(t => !chain.visited.has(t.id))) {
-      catalog = await this.getCatalog()
-      if (this.#isObsolete(run) || this.chains.get(run.chainId) !== chain) return
-    }
+    // Resolve the async catalog BEFORE the reservation block. Everything below
+    // has no awaits, so parallel replies cannot oversubscribe the handoff
+    // budget. There is no fixed depth cap or per-employee visited restriction:
+    // the room's handoffLimit is the single limit (default 6).
+    const catalog = await this.getCatalog()
+    if (this.#isObsolete(run) || this.chains.get(run.chainId) !== chain) return
     const notices = []
     const pushNotice = text => { if (!notices.includes(text)) notices.push(text) }
+    if (chain.handoffs >= chain.limit) {
+      for (const target of mentioned) pushNotice(`已达自动接棒上限（${chain.limit} 次），未继续唤起 @${target.name}`)
+      if (notices.length && !this.#isObsolete(run) && this.chains.get(run.chainId) === chain) await this.#addSystem(room.id, notices.join('；'), 'info')
+      return
+    }
+    const eligible = []
     for (const target of mentioned) {
-      if (chain.visited.has(target.id)) {
-        pushNotice(`防循环：@${target.name} 在本轮已自动接棒过，未重复唤起`)
-        continue
-      }
-      if (chain.turns >= chain.limit) {
-        pushNotice(`已达自动接棒上限（${chain.limit} 轮），未继续唤起 @${target.name}`)
-        continue
-      }
-      if (nextDepth > MAX_HANDOFF_DEPTH) {
-        pushNotice(`已达自动接棒深度上限（最多 ${MAX_HANDOFF_DEPTH} 次接棒），未继续唤起 @${target.name}`)
-        continue
-      }
       if (!catalog || !this.#modelEntry(catalog, target.model)) {
         pushNotice(`@${target.name} 当前模型不可用，未自动接棒`)
         continue
       }
-      // Atomic reservation (no await between checks above and updates below).
-      chain.turns += 1
-      chain.visited.add(target.id)
-      this.enqueueTurn({
-        roomId: room.id, employeeId: target.id, employeeName: target.name,
-        userText: `自动接棒：${emp.name} 在回复中提到了你（@${target.name}），请阅读房间上下文并接手下一步。`,
-        userMessageId: run.userMessageId, depth: nextDepth, via: 'handoff', fromEmployeeId: emp.id,
-      }, chain)
-      pushNotice(`自动接棒：${emp.name} → ${target.name}（第 ${chain.turns}/${chain.limit} 轮，深度 ${nextDepth}）`)
+      eligible.push(target)
+    }
+    if (eligible.length) {
+      // One AI reply mentioning one or several colleagues is one handoff.
+      chain.handoffs += 1
+      for (const target of eligible) {
+        this.enqueueTurn({
+          roomId: room.id, employeeId: target.id, employeeName: target.name,
+          userText: `自动接棒：${emp.name} 在回复中提到了你（@${target.name}），请阅读房间上下文并接手下一步。`,
+          userMessageId: run.userMessageId, depth: nextDepth, via: 'handoff', fromEmployeeId: emp.id,
+        }, chain)
+        pushNotice(`自动接棒：${emp.name} → ${target.name}（第 ${chain.handoffs}/${chain.limit} 次，深度 ${nextDepth}）`)
+      }
     }
     if (notices.length && !this.#isObsolete(run) && this.chains.get(run.chainId) === chain) await this.#addSystem(room.id, notices.join('；'), 'info')
   }
@@ -1081,7 +1192,7 @@ export class CrewOrchestrator {
     const autoOn = roomAutoHandoff(room)
     const handoffLimit = normalizeHandoffLimit(room.handoffLimit, DEFAULT_HANDOFF_LIMIT)
     const handoffLine = autoOn
-      ? `自动接棒：已开启。每条用户消息链路的自动接棒上限为 ${handoffLimit} 轮（含最初点名；若用户一条消息显式点名更多人，则以显式人数为准），自动接棒深度最多 ${MAX_HANDOFF_DEPTH} 次，同一位同事在同一链路只自动接棒一次。只在确实需要某位同事行动时，在最终回复正文里直接 @对方姓名 或 @成员id；系统会自动把接力棒交给对方，不要 @all，不要客套式 @。`
+      ? `自动接棒：已开启。人工消息之后的 AI 之间自动接棒上限为 ${handoffLimit} 次（人工消息最初点名的人不占次数；一次 AI 回复无论 @ 一位还是多位同事都只算 1 次）。只在确实需要某位同事行动时，在最终回复正文里直接 @对方姓名 或 @成员id；系统会自动把接力棒交给对方，不要 @all，不要客套式 @。`
       : '自动接棒：已关闭。你可以在回复里 @同事，但系统不会自动唤醒对方，由用户决定下一步。'
     const deltaTitle = deltaContext.compressed
       ? `房间新动态（自你上次同步以来；更早内容已自动压缩为摘要，完整记录仍在房间日志与 .project/）：`
@@ -1100,7 +1211,7 @@ export class CrewOrchestrator {
       handoffLine,
       `${deltaTitle}\n${deltaText || '（暂无）'}`,
       `本轮用户消息：${userText || '（见上方最新消息）'}`,
-      `回复要求：你是群聊中的这位 AI 员工。先用工具完成必要的工作（如读取项目知识、更新状态/任务卡），然后用简洁自然的中文给出最终回复，直接面向群里的同事和用户。不要输出工具调用 JSON。${autoOn ? '需要同事接手时请在最终回复正文里明确 @同事姓名或 @成员id（系统会自动接棒，有轮数/深度/防循环上限）。' : '本群自动接棒已关闭，@同事不会自动唤醒对方。'}`,
+      `回复要求：你是群聊中的这位 AI 员工。先用工具完成必要的工作（如读取项目知识、更新状态/任务卡），然后用简洁自然的中文给出最终回复，直接面向群里的同事和用户。不要输出工具调用 JSON。${autoOn ? `需要同事接手时请在最终回复正文里明确 @同事姓名或 @成员id（系统会自动接棒；人工消息后 AI 之间最多 ${handoffLimit} 次，一次 @ 多位同事算 1 次）。` : '本群自动接棒已关闭，@同事不会自动唤醒对方。'}`,
     ].join('\n\n')
   }
 

@@ -486,3 +486,48 @@ lib/                      构建产物（必须与 src 同步；npm test 会检�
 - **`CrewConversationProjectView` 重写**：通过 `useSessions(selector)` 取当前会话 `cwd`，以 `key: cwd` 渲染 `<HostProjectsView embeddedPath={cwd} projects={[]} notify={toast} />`，不再调用 `hostGetProject`/`hostReadProjectFile` 自拼文档视图；组件包裹 `.crew-root.crew-conversation-project-root` 并注入同一份 `CSS`（Crew 主面板未挂载时主题变量/知识块样式仍生效），通知用局部 toast 代替 Crew App notify。`styles.js` 增加嵌入根容器高度/滚动覆盖规则与 toast 样式，移除旧的 `CREW_CONVERSATION_PROJECT_CSS` 文档专用样式。
 - **回归**：`tests/project-view-render.test.mjs` 的原生对话项目测试改为断言嵌入 `.crew-panel.crew-project-knowledge`、没有 `.crew-project-list`/项目头/绑定群聊、未登记工作区自动 `project.register`、未初始化点击 `project.init`、初始化后展示分类 tabs（feature/issue/plan/decision/task）、README 文档内容与文件树、点击功能 tab 渲染功能卡片（确认不是 docs-only reader）。`tests/bundle.test.mjs` 同步断言 `HostProjectsView` 复用、`embeddedPath: cwd` 与嵌入注册逻辑；删除旧 `CREW_CONVERSATION_PROJECT_CSS` 断言。
 - **验证**：`node scripts/build.mjs` 成功（client bundle 542092 chars，版本仍为 1.1.7）；`npm test` **206/206 通过**。
+
+## 21. 版本 1.1.8：docs 分类仅显示 `.project/docs/` 内容（2026-12-26）
+
+- **版本**：`package.json` 版本升到 `1.1.8`，README 版本徽标同步；`node scripts/build.mjs` 重建 `lib/client.js`（542571 chars），bundle header 注入 `1.1.8`。
+- **docs 分类过滤**：`src/client/projects-host.js` 的 `categoryFiles` 从 `f.kind === activeKind || (docs && f.kind === 'doc')` 改为 `f.kind === activeKind`；`categoryCounts` 的 docs 计数同样只统计 `kind === 'docs'` 文件，与 Host `overview.items.docs` 对齐。Host 扫描把 `.project/docs/**` 标记为 `kind: 'docs'`，根目录 `README.md`/`SUMMARY.md`/`project.yaml` 及其他目录文件标记为 `kind: 'doc'`，因此不再进入文档树和计数；`README.md` 仍可从任务看板 README 入口打开只读弹窗。
+- **默认选中文件**：`loadOverview` 不再默认加载根目录 README/SUMMARY：仅当 `preferredFile` 属于六个知识分类（features/issues/plans/decisions/tasks/docs）时才优先加载，否则优先选择第一个 `kind === 'docs'` 文件；若 docs 文件夹为空则不加载文件（文档分类显示空态），避免文件树与预览出现文档分类外的根文件。`initProject` 仍调用 `loadOverview(workspace, 'README.md')`，但专用 README 不入分类，所以初始化后只展示 docs 文件夹内容（为空则空 docs 树），README 通过 README 入口查看。
+- **回归**：`tests/project-view-render.test.mjs` 的 README 测试改名为 docs 分类测试，fixture 同时包含 README/SUMMARY/project.yaml/其他根文件/`foo/bar.md` 与 `docs/guide.md`、`docs/sub/requirements.txt`：断言正文只显示 `docs/guide.md` 内容、文档树计数 `2 个文件`、根文件均未出现且未请求 `file=README.md`，随后切任务页签通过 README 按钮仍能只读打开 README；原生对话项目测试也断言初始化后只显示 docs 文件夹文件、不显示 README/SUMMARY。`tests/project-ui.test.mjs`、`tests/bundle.test.mjs` 随新版本构建通过。
+- **验证**：`node scripts/build.mjs` 成功；`npm test` **206/206 通过**。独立测试实例此前由用户取消，本轮未自动重启。
+
+## 22. 策略卡片马卡龙分级配色与群聊实时思考 log（2026-12-26）
+
+- **版本**：保持 `1.1.8`，按本轮需求未再递增版本号。
+- **决策（策略）卡片**：`.crew-decision-card` 改为整张卡片使用显式马卡龙色系背景、同色系边框/4px 左强调边和深色文字，不再依赖容易随主题变黑的半透明 DSW token 混合：
+  - `strict` 严格执行 = 马卡龙红：卡片 `#ffe0e3`，强调 `#ef8f9b`，边框 `#f2a9b2`，正文底 `#fff1f2`，文字 `#62212b`。
+  - `standard` 规范 = 马卡龙黄：卡片 `#fff1c5`，强调 `#e8c25b`，边框 `#ecd58d`，正文底 `#fff9e2`，文字 `#5b460d`。
+  - `advisory` 建议 = 马卡龙蓝：卡片 `#dcefff`，强调 `#80b5e8`，边框 `#a4ccf0`，正文底 `#f0f8ff`，文字 `#1d4269`。
+  - `projectDecisionLevelTone` 同步为 strict→danger(红)、standard→warn(黄)、advisory→brand(蓝)。卡片内的 level/status/scope badge、正文、文件路径、日期与按钮均使用该卡片的深色墨水/辅色，保证浅色马卡龙底在深色主题下也可读；详情弹窗的 `.crew-decision-body` 保留 DSW 回退变量。
+- **实时思考与执行 log（Host）**：
+  - `CrewOrchestrator` 新增监听入口 `onAssistantStream(agent, frame)`；`host/index.js` 在 `ctx.on('session/event', …)` 之外注册 `ctx.on('agent/assistant-stream', ({agent, frame}) => … , { global: true })`（并在 ctx.effect 中注销），只处理当前 Crew run 的 `frame.type === 'chunk'`。同时 `onSessionEvent` 兼容 `assistant/chunk` / `assistant/live-chunk`。
+  - run 内累积 `liveLog`：`reasoning-delta` 合并进相邻 `{kind:'reasoning',text}`（单条截断 14000 字，run 内 `reasoningText` 截断 32000 字作最终回退），`text-delta` 进入 `{kind:'text',text}`，`tool/call` 追加 `{kind:'tool',name,detail,callId,done:false}`，`tool/result` 按 callId 将该条标为 `done`（失败标 `error`）。日志最多保留 80 条；状态补丁 80ms 节流合并，工具事件立即 flush 以免旧 thinking 覆盖；run 结束清理 timer。
+  - `domain.js` 的 `statusPatch` 新增 `liveLog` 字段和 `sanitizeLiveLog`（只允许 reasoning/text/tool/note，限长、裁到末尾 80 条）；status 只在内存不落盘。
+  - 最终 `assistant/message` 收集 content 中的 `reasoning` blocks（`messageReasoning`）；完成与部分回复的 `trace.reasoning` 写入折叠数据（没有 blocks 时回退 run.reasoningText 流式累积）。
+- **群聊 UI（Client）**：
+  - `StatusRow` 在详细模式且存在 `liveLog` 时渲染 `.crew-status.crew-status-live`：标题显示正在思考 / 调用工具 / 生成回复，下面是 `.crew-live-log` 可滚动区域（`max-height:210px; overflow-y:auto`，role=log，aria-live=polite，可聚焦），按时间顺序显示“思考”文本、“回复”流式文本、工具调用名称/参数摘要/调用中·已完成·失败状态；每次更新自动滚到底部。标准模式保持紧凑状态，简洁模式照旧隐藏状态。
+  - 最终 `MessageRow` 在非简洁模式下读取 `msg.trace.reasoning`，渲染默认关闭的 `<details class="crew-msg-thinking">`，summary「思考过程」，展开可看 `pre.crew-msg-thinking-text`（最大高度 220px 独立滚动）；结果气泡 `.crew-bubble` 始终可见。简洁模式不显示思考折叠块。
+  - `ChatRoom` 的外层滚动 turn 依赖加入 `liveLog` 序列化长度，随流式日志增长自动滚到最新；`DISPLAY_MODES` 详细档说明同步更新。
+- **回归**：`tests/host.test.mjs` 覆盖 `liveLog` 清洗/80 条上限/字段白名单；`tests/agents.test.mjs` 新增慢回合测试（`onAssistantStream` 推理 delta 合并、工具 call/result 顺序与状态、`text-delta`、最终 `trace.reasoning` 和 `trace.tools`、完成后删除 status）；`tests/rooms-ui.test.mjs` 新增详细模式滚动日志渲染、工具完成状态、完成回复 details 默认折叠只显结果、标准模式不展开日志测试；`tests/project-view-render.test.mjs` 更新决策卡马卡龙 CSS 与 badge tone 断言。
+- **验证**：`node scripts/build.mjs` 成功（client bundle 550535 chars）；`npm test` **208/208 通过**。
+
+## 23. 切到项目界面自动匹配当前选中群聊的项目（2026-12-27）
+
+- **行为**：在 AI 团队顶部点击「项目」标签时，读取 `state.activeRoomId` 对应群聊的 `workspacePath`，更新 `projectFocus = {path, seq+1}` 再切换视图；`HostProjectsView` 现有 `focusPath/focusSeq` effect 会 `selectProject(focusPath)`，选中该群聊所在项目并加载其 `.project` 知识（不会停留在旧项目或列表第一个项目）。若群聊未绑定/工作区为空则保留原焦点；显式从原生侧栏点击某个项目标题仍然使用该显式路径。
+- **初始化/回归**：`projectFocus` 的 `useState` 初始化增加一次判断：若启动时 `initialState.activeView === 'projects'`，立即按当前选中群聊工作区设置焦点（`seq:1`），覆盖刷新后仍在项目页的情况。`core.js` 新增纯函数 `activeRoomProjectPath(state)`（trim 群聊 workspacePath）与 `activeRoomProjectFocus(state, previousFocus)`（返回 path + 递增 seq，无有效路径返回 null）；`setView('projects')` 调用 `setProjectFocus(prev => activeRoomProjectFocus(state, prev) || prev)`。
+- **回归**：`tests/rooms-ui.test.mjs` 新增 `activeRoomProjectPath` / `activeRoomProjectFocus` 纯函数测试（选中群聊匹配、空白路径/不存在房间回退、seq 递增），并断言 `setView('projects')` 代码路径和启动初始化路径会设置 focus、`HostProjectsView` 的 focus effect 会调用 `selectProject(focusPath)`。
+- **验证**：`node scripts/build.mjs` 成功（client bundle 551503 chars）；`npm test` **209/209 通过**。版本保持 1.1.8。
+
+## 24. 自动接棒改为按群聊设置上限计数（2026-12-27）
+
+- **需求**：之前自动接棒同时受「含最初点名的轮数」「固定深度 4」「同一员工只接一次」限制；现在只按群聊设置里的 `handoffLimit` 限制（默认 6，范围 1–12），含义是**人工回复一次之后，AI 之间最多再传递 handoffLimit 次**；一次 AI 回复 `@` 多位同事只算 1 次。人工消息最初点名的人不占次数，也不再限制固定深度或同员工重复接力。
+- **Host 编排（`crew-agents.js`/`handoff.js`）**：
+  - chain 状态简化为 `{id, roomId, limit, handoffs, active, createdAt}`：`limit = normalizeHandoffLimit(room.handoffLimit, 6)`；`handleUserMessage` 对每条人工消息的每个 `@` 目标只入队（不增加 `handoffs`）；直接 `enqueueTurn` 的 ad-hoc chain 为 `handoffs: 0, limit: 6`。删除 `MAX_HANDOFF_DEPTH` 常量/import 及 `chain.turns`/`chain.visited`。
+  - `#scheduleHandoff`：收集回复里 @ 的成员（仍忽略引用和 `@all`、跳过自己）；若 `chain.handoffs >= chain.limit` 则写「已达自动接棒上限（N 次）」并停止。否则按实时模型可用性过滤，若有可唤醒目标，则**整批只让 `chain.handoffs += 1`**，再为全部可用目标 `enqueueTurn`（`via:'handoff'`, depth+1），每个目标写「自动接棒：A → B（第 n/limit 次，深度 d）」；整批操作在同一同步块中完成，并行回复不能超额；多个目标同一次只消耗 1 次。全部目标模型不可用则不消耗次数。`depth` 仅作追踪展示，不再作为限制。
+  - Prompt/帮助文案：`#buildPrompt`、`context.js handoffPolicyText`、Room 设置 helper、聊天头部自动接棒 chip、domain 系统事件/校验文案统一改为「人工消息之后 AI 之间最多 N 次；一次 @ 多人算 1 次」，标签由「上限（轮）」改为「上限（次）」，系统事件 `自动接棒上限已改为 N 次`。
+- **回归**：`tests/e6.test.mjs` 移除 depth 常量断言、改系统事件文案；`tests/agents.test.mjs` 更新 E6 场景：允许同一员工在预算内再次自动接棒（优菈→阿澈→优菈）、limit=2 允许 2 次 AI 传递并在第 3 次拦截、depth 5 可运行（limit=12）、R12 并发两条初始回复在 limit=1 下只允许 1 次接棒（初始 2 个 @ 不占次数），并新增「一条回复 @ 阿澈 + 小满 算 1 次并同时唤醒两人，后续第 2 次传递被 limit=1 拦截」测试；`tests/rooms-ui.test.mjs` 新增默认 6 与设置文案断言（无深度/同员工限制旧文案）。
+- **验证**：`node scripts/build.mjs` 成功（client bundle 551607 chars）；`npm test` **211/211 通过**。版本保持 1.1.8。
