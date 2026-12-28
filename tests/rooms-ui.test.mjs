@@ -166,6 +166,89 @@ test('room permission settings use native Chinese labels and full-access risk co
   assert.equal(saved.at(-1).patch.permissionPreset, 'danger-full-access')
 })
 
+test('room summary model settings preserve and save the selected reasoning effort', async () => {
+  const { renderer, client } = loadClient()
+  const permissions = {
+    defaultPreset: 'workspace-write',
+    options: [{ value: 'workspace-write', name: 'Workspace Write', description: 'Workspace write' }],
+  }
+  client.applyLiveCatalog({
+    source: 'dsh', agents: true, permissions,
+    groups: [{ id: 'p', name: 'P', models: [{ id: 'm', name: 'M', reasoning: { efforts: [{ id: 'low', name: '低' }, { id: 'high', name: '高' }] } }] }],
+  })
+  const saved = []
+  renderer.mount(renderer.React.createElement(client.RoomSettingsPanel, {
+    room: { ...room, summaryModel: null }, employees: [employee], projects: [], notify() {},
+    onSaveRoom: async (id, patch) => { saved.push({ id, patch }); return true },
+  }))
+  const modelSelect = () => renderer.find(n => n.type === 'select' && n.props['aria-label'] === '群聊总结模型')
+  renderer.change(modelSelect(), 'p\u001fm')
+  const effortSelect = () => renderer.find(n => n.type === 'select' && n.props['aria-label'] === '群聊总结推理强度')
+  assert.ok(effortSelect(), 'reasoning effort selector appears for a fixed summary model with efforts')
+  renderer.change(effortSelect(), 'high')
+  await renderer.click(renderer.button('保存设置'))
+  assert.equal(saved.length, 1)
+  assert.deepEqual(JSON.parse(JSON.stringify(saved[0].patch.summaryModel)), { provider: 'p', model: 'm', reasoningEffort: 'high' })
+
+  // Switching to another fixed model clears the previous effort instead of
+  // carrying an unsupported value into the save payload.
+  client.applyLiveCatalog({
+    source: 'dsh', agents: true, permissions,
+    groups: [{ id: 'p', name: 'P', models: [
+      { id: 'm', name: 'M', reasoning: { efforts: [{ id: 'low', name: '低' }, { id: 'high', name: '高' }] } },
+      { id: 'n', name: 'N' },
+    ] }],
+  })
+  renderer.mount(renderer.React.createElement(client.RoomSettingsPanel, {
+    room: { ...room, summaryModel: { provider: 'p', model: 'm', reasoningEffort: 'high' } }, employees: [employee], projects: [], notify() {},
+    onSaveRoom: async (id, patch) => { saved.push({ id, patch }); return true },
+  }))
+  assert.equal(effortSelect().props.value, 'high')
+  renderer.change(modelSelect(), 'p\u001fn')
+  assert.equal(effortSelect(), null, 'effort selector is hidden for a model without efforts')
+  await renderer.click(renderer.button('保存设置'))
+  assert.deepEqual(JSON.parse(JSON.stringify(saved.at(-1).patch.summaryModel)), { provider: 'p', model: 'n' })
+})
+
+test('room settings expose the employee session threshold as a percentage, not fixed tokens', async () => {
+  const { renderer, client } = loadClient()
+  seedCatalog(client)
+  const saved = []
+  renderer.mount(renderer.React.createElement(client.RoomSettingsPanel, {
+    room: { ...room, sessionTokenPercent: 65 }, employees: [employee], projects: [], notify() {},
+    onSaveRoom: async (id, patch) => { saved.push({ id, patch }); return true },
+  }))
+  const input = renderer.input('员工会话换新阈值（百分比）')
+  assert.ok(input)
+  assert.equal(input.props.value, 65)
+  assert.equal(renderer.allHosts(n => n.props && /换新阈值（tokens）/.test(String(n.props['aria-label'] || ''))).length, 0)
+  renderer.change(input, '75')
+  await renderer.click(renderer.button('保存设置'))
+  assert.equal(saved.length, 1)
+  assert.equal(saved[0].patch.sessionTokenPercent, 75)
+  assert.equal(Object.prototype.hasOwnProperty.call(saved[0].patch, 'sessionTokenLimit'), false)
+  const text = renderer.textOf(renderer.root())
+  assert.match(text, /阈值 = 模型上下文长度 × 百分比/)
+  assert.match(text, /不同模型分别按自己的长度计算/)
+})
+
+test('member rail exposes one-click session rescue and wires it to the room handler', async () => {
+  const { renderer, client } = loadClient()
+  seedCatalog(client)
+  const calls = []
+  const state = { rooms: [room], employees: [employee], messages: [], tasks: [], activeRoomId: 'room-1' }
+  renderer.mount(renderer.React.createElement(client.RoomsView, {
+    state, projects: [], notify() {}, onSelectRoom() {}, onCreateRoom() {}, onSendMessage: async () => true,
+    onSaveTask: async () => true, onDeleteTask() {}, onSaveRoom: async () => true, onCancelRoom() {}, canCancel: false,
+    onOpenTrace() {}, pendingRequests: [], onAnswerHitl() {}, executionMode: 'demo', scriptedReplies: true,
+    onRescueEmployee: (roomId, emp) => calls.push([roomId, emp.id]),
+  }))
+  const button = renderer.find(n => n.type === 'button' && n.props['aria-label'] === '换新「甲」的会话')
+  assert.ok(button, 'member rail has a rescue button')
+  await renderer.click(button)
+  assert.deepEqual(calls, [['room-1', 'emp-1']])
+})
+
 test('new-room composeRequest is one-shot and does not replay when RoomsView remounts', async () => {
   const { renderer, client } = loadClient()
   seedCatalog(client)
@@ -369,4 +452,141 @@ test('a live sidebar event invalidates older pending room/project/new-room marke
   } finally {
     renderer.mount(R.createElement('div'))
   }
+})
+
+test('chat keeps the reader scroll position during live updates and follows again only at the bottom or after sending', async () => {
+  const { renderer, client } = loadClient()
+  seedCatalog(client)
+  const R = renderer.React
+  const sent = []
+  const status = {
+    id: 'st-live', roomId: 'room-1', type: 'status', senderId: 'emp-1', statusKind: 'thinking', minRank: 1, time: Date.now(),
+    liveLog: [{ kind: 'reasoning', text: '第一步：读取项目规则。' }],
+  }
+  let push
+  function Harness() {
+    const [messages, setMessages] = R.useState([status])
+    push = setMessages
+    return R.createElement(client.ChatRoom, {
+      room: { ...room, displayMode: 'detailed' }, employees: [employee], messages,
+      onSend: async (roomId, text) => { sent.push([roomId, text]); return true },
+      onNewTask() {}, onEditTask() {}, onCancel() {}, onOpenTrace() {}, pendingRequests: [], onAnswerHitl() {},
+      executionMode: 'demo', scriptedReplies: true, sideCollapsed: false, onToggleSide() {}, onOpenSettings() {},
+    })
+  }
+  renderer.mount(R.createElement(Harness))
+  const box = () => renderer.find(n => String(n.props.className || '').split(/\s+/).includes('crew-messages'))
+  let el = box()
+  assert.ok(el && typeof el.props.onScroll === 'function', 'the message list tracks user scrolling')
+  el.scrollHeight = 1200
+  el.clientHeight = 300
+  el.scrollTop = 900
+  renderer.rerender()
+  assert.equal(el.scrollTop, 900)
+
+  // The user scrolls up to read an older answer; new thinking deltas must not
+  // force the message list back to the bottom.
+  el.scrollTop = 200
+  el.props.onScroll({ currentTarget: el })
+  push(prev => [{ ...prev[0], liveLog: [...prev[0].liveLog, { kind: 'reasoning', text: '第二步：正在检查旧回答。' }] }])
+  el = box()
+  assert.equal(el.scrollTop, 200, 'live updates preserve the scrolled-up position')
+
+  // Returning to the bottom re-enables follow mode.
+  el.scrollTop = 900
+  el.props.onScroll({ currentTarget: el })
+  push(prev => [{ ...prev[0], liveLog: [...prev[0].liveLog, { kind: 'reasoning', text: '第三步：继续处理。' }] }])
+  el = box()
+  assert.equal(el.scrollTop, 1200, 'at the bottom, live updates follow the latest content')
+
+  // Sending a message explicitly opts back into following; after the new
+  // message reaches the list it jumps to the latest content.
+  el.scrollTop = 300
+  el.props.onScroll({ currentTarget: el })
+  const textarea = () => renderer.find(n => n.type === 'textarea' && n.props['aria-label'] === '群聊消息输入框')
+  renderer.change(textarea(), '请继续')
+  await renderer.click(renderer.find(n => n.type === 'button' && String(n.props.className || '').includes('crew-send')))
+  assert.deepEqual(sent, [['room-1', '请继续']])
+  push(prev => [...prev, { id: 'msg-user-new', roomId: 'room-1', type: 'user', content: '请继续', minRank: 0, time: Date.now() }])
+  el = box()
+  assert.equal(el.scrollTop, 1200, 'after sending, new messages scroll to the bottom again')
+})
+
+test('chat message rows support quote, like, mark-problem and branch actions wired to Host commands', async () => {
+  const { renderer, client } = loadClient()
+  seedCatalog(client)
+  const R = renderer.React
+  const assistantMsg = {
+    id: 'msg-answer', roomId: 'room-1', type: 'assistant', senderId: 'emp-1', content: '这是需要引用的旧回答。', minRank: 0, time: 1234567890,
+  }
+  const userMsg = { id: 'msg-user', roomId: 'room-1', type: 'user', content: '最初的问题', minRank: 0, time: 1234567800 }
+  const feedbackCalls = []
+  const branchCalls = []
+  const sent = []
+  let push
+  function view(messages, extra = {}) {
+    return R.createElement(client.ChatRoom, {
+      room, employees: [employee], messages,
+      onSend: async (roomId, text) => { sent.push([roomId, text]); return true },
+      onNewTask() {}, onEditTask() {}, onCancel() {}, onOpenTrace() {}, pendingRequests: [], onAnswerHitl() {},
+      executionMode: 'demo', scriptedReplies: true, sideCollapsed: false, onToggleSide() {}, onOpenSettings() {},
+      onFeedback: (roomId, target, feedback) => {
+        feedbackCalls.push([roomId, target.id, feedback])
+        push(prev => prev.map(m => {
+          if (m.id !== target.id) return m
+          if (feedback) return { ...m, feedback }
+          const { feedback: _discard, ...rest } = m
+          return rest
+        }))
+      },
+      onBranch: (roomId, target) => { branchCalls.push([roomId, target.id]) },
+      ...extra,
+    })
+  }
+  function Harness() {
+    const [messages, setMessages] = R.useState([assistantMsg])
+    push = setMessages
+    return view(messages)
+  }
+  renderer.mount(R.createElement(Harness))
+  const action = label => renderer.find(n => n.type === 'button'
+    && String(n.props.className || '').split(/\s+/).includes('crew-msg-action') && renderer.textOf(n) === label)
+  await renderer.click(action('点赞'))
+  assert.deepEqual(feedbackCalls.at(-1), ['room-1', 'msg-answer', 'up'])
+  assert.ok(action('已赞'), 'liked state is reflected on the button')
+  await renderer.click(action('已赞'))
+  assert.deepEqual(feedbackCalls.at(-1), ['room-1', 'msg-answer', null])
+  assert.equal((await action('点赞').props['aria-pressed']), false)
+  await renderer.click(action('有问题'))
+  assert.deepEqual(feedbackCalls.at(-1), ['room-1', 'msg-answer', 'down'])
+  assert.ok(action('已标记问题'))
+  await renderer.click(action('已标记问题'))
+  assert.deepEqual(feedbackCalls.at(-1), ['room-1', 'msg-answer', null])
+  await renderer.click(action('分支'))
+  assert.deepEqual(branchCalls, [['room-1', 'msg-answer']])
+
+  await renderer.click(action('引用'))
+  let preview = renderer.find(n => String(n.props.className || '').includes('crew-quote-reply'))
+  assert.ok(preview, 'quoting shows a preview above the composer')
+  assert.match(renderer.textOf(preview), /引用 甲/)
+  assert.match(renderer.textOf(preview), /这是需要引用的旧回答/)
+  const textarea = () => renderer.find(n => n.type === 'textarea' && n.props['aria-label'] === '群聊消息输入框')
+  renderer.change(textarea(), '隔了几条后继续问这个')
+  await renderer.click(renderer.find(n => n.type === 'button' && String(n.props.className || '').includes('crew-send')))
+  assert.equal(sent.length, 1)
+  assert.match(sent[0][1], /^> 引用 甲（[^）]+）：这是需要引用的旧回答。\n\n隔了几条后继续问这个$/)
+  assert.equal(renderer.find(n => String(n.props.className || '').includes('crew-quote-reply')), null, 'quote preview clears after sending')
+
+  // Both user and assistant rows expose the same action strip.
+  renderer.rerender()
+  push([userMsg, assistantMsg])
+  assert.equal(renderer.allHosts(n => String(n.props.className || '').split(/\s+/).includes('crew-msg-actions')).length, 2)
+  const index = readFileSync(join(rootDir, 'src', 'client', 'index.js'), 'utf8')
+  assert.match(index, /runHostAction\('message\.feedback', \{ roomId, messageId: msg\.id, feedback \}\)/)
+  assert.match(index, /runHostAction\('room\.branch', \{ roomId, messageId: msg\.id \}/)
+  assert.match(index, /onFeedback: setMessageFeedback, onBranchRoom: branchRoomFromMessage/)
+  const rooms = readFileSync(join(rootDir, 'src', 'client', 'rooms.js'), 'utf8')
+  assert.match(rooms, /onQuote: target => setReplyTarget\(/)
+  assert.match(rooms, /onFeedback: \(target, feedback\) => onFeedback && onFeedback\(room\.id, target, feedback\)/)
+  assert.match(rooms, /onBranch: target => onBranch && onBranch\(room\.id, target\)/)
 })

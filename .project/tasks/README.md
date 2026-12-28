@@ -1,6 +1,6 @@
 # tasks/ · 项目任务看板
 
-<!-- dsh-crew:folder-guide version=1 plugin=1.1.9 -->
+<!-- dsh-crew:folder-guide version=2 plugin=1.2.0 -->
 
 ## 目的
 

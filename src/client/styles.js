@@ -418,6 +418,9 @@ const CSS = `
 .crew-member-remove { position: absolute; top: -3px; right: -4px; z-index: 2; display: none; align-items: center; justify-content: center; width: 17px; height: 17px; padding: 0; border: 1px solid var(--dsw-alias-border-l2); border-radius: 50%; background: var(--dsw-alias-bg-base); color: var(--crew-macaron-pink); cursor: pointer; }
 .crew-member-rail-item:hover .crew-member-remove, .crew-member-rail-item:focus-within .crew-member-remove { display: inline-flex; }
 .crew-member-remove:hover { border-color: var(--crew-macaron-pink); background: color-mix(in srgb, var(--crew-macaron-pink) 22%, var(--dsw-alias-bg-base)); }
+.crew-member-rescue { position: absolute; left: -4px; bottom: -3px; z-index: 2; display: none; align-items: center; justify-content: center; width: 17px; height: 17px; padding: 0; border: 1px solid var(--dsw-alias-border-l2); border-radius: 50%; background: var(--dsw-alias-bg-base); color: var(--crew-macaron-blue); cursor: pointer; }
+.crew-member-rail-item:hover .crew-member-rescue, .crew-member-rail-item:focus-within .crew-member-rescue { display: inline-flex; }
+.crew-member-rescue:hover { border-color: var(--crew-macaron-blue); background: color-mix(in srgb, var(--crew-macaron-blue) 22%, var(--dsw-alias-bg-base)); }
 .crew-member-add-btn { flex: 0 0 38px; width: 38px; height: 38px; margin-top: 10px; display: inline-flex; align-items: center; justify-content: center; padding: 0; border: 1.5px dashed var(--crew-macaron-blue); border-radius: 50%; background: color-mix(in srgb, var(--crew-macaron-blue) 14%, var(--dsw-alias-bg-base)); color: var(--crew-macaron-blue); cursor: pointer; transition: background .15s, border-color .15s; }
 .crew-member-add-btn:hover { border-style: solid; background: color-mix(in srgb, var(--crew-macaron-blue) 25%, var(--dsw-alias-bg-base)); }
 @keyframes crew-member-breathe { 0%, 100% { box-shadow: 0 0 0 2px color-mix(in srgb, var(--crew-macaron-lavender) 24%, transparent); } 50% { box-shadow: 0 0 0 4px color-mix(in srgb, var(--crew-macaron-lavender) 42%, transparent); } }
@@ -758,4 +761,12 @@ a.crew-msg-role:hover { border-color: var(--crew-macaron-blue); color: var(--dsw
 .crew-organize-pre { margin: 0; padding: 11px 13px; border: 1px solid var(--dsw-alias-border-l1); border-radius: 9px; background: var(--dsw-alias-bg-base); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 230px; overflow: auto; font-size: 12px; line-height: 1.7; }
 .crew-organize-details { margin-top: 10px; }
 .crew-organize-details > summary { cursor: pointer; font-size: 12px; color: var(--dsw-alias-label-secondary); margin-bottom: 6px; }
+.crew-msg-actions { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 5px; padding-left: 2px; opacity: .72; }
+.crew-msg:hover .crew-msg-actions, .crew-msg:focus-within .crew-msg-actions { opacity: 1; }
+.crew-msg-action { border: 1px solid transparent; background: transparent; color: var(--dsw-alias-label-secondary); font-size: 11px; line-height: 1.4; padding: 2px 6px; border-radius: 6px; cursor: pointer; }
+.crew-msg-action:hover { color: var(--dsw-alias-label-primary); border-color: var(--dsw-alias-border-l1); background: var(--dsw-alias-bg-layer-1); }
+.crew-msg-action.active { color: var(--dsw-alias-brand-primary); border-color: color-mix(in srgb, var(--dsw-alias-brand-primary) 35%, var(--dsw-alias-border-l1)); background: color-mix(in srgb, var(--dsw-alias-brand-primary) 8%, var(--dsw-alias-bg-base)); }
+.crew-msg-action.warn.active { color: var(--dsw-alias-state-error-primary); border-color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 35%, var(--dsw-alias-border-l1)); background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 8%, var(--dsw-alias-bg-base)); }
+.crew-quote-reply { display: flex; align-items: center; gap: 8px; margin: 0 2px 6px; padding: 5px 9px; border-left: 3px solid var(--dsw-alias-brand-primary); border-radius: 6px; background: color-mix(in srgb, var(--dsw-alias-brand-primary) 7%, var(--dsw-alias-bg-base)); font-size: 12px; }
+.crew-quote-reply-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dsw-alias-label-secondary); }
 `;

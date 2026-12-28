@@ -13,7 +13,7 @@ const libDir = process.env.CREW_LIB_DIR ? resolve(process.env.CREW_LIB_DIR) : jo
 const client = readFileSync(join(libDir, 'client.js'), 'utf8')
 
 const CLIENT_FILES = ['avatars.generated.js', 'styles.js', 'api.js', 'core.js', 'sidebar.js', 'rooms.js', 'skills.js', 'persona-assist.js', 'employee-templates.js', 'project-tree.js', 'people.js', 'projects.js', 'projects-host.js', 'usage.js', 'conversation-project.js', 'index.js']
-const HOST_FILES = ['index.js', 'domain.js', 'store.js', 'seed.js', 'catalog.js', 'project-format.js', 'project-templates.js', 'project-ai.js', 'project.js', 'workspaces.js', 'demo-workspaces.js', 'skills.js', 'memory.js', 'handoff.js', 'context.js', 'hitl.js', 'employee-format.js', 'crew-agents.js', 'persona-ai.js', 'employee-session.js']
+const HOST_FILES = ['index.js', 'domain.js', 'store.js', 'seed.js', 'catalog.js', 'project-format.js', 'project-templates.js', 'project-ai.js', 'project.js', 'workspaces.js', 'demo-workspaces.js', 'skills.js', 'memory.js', 'handoff.js', 'context.js', 'hitl.js', 'employee-format.js', 'crew-agents.js', 'persona-ai.js', 'room-summary-ai.js', 'employee-session.js']
 
 test('manifest describes an installable DSH web bundle', () => {
   assert.equal(pkg.name, '@dvapy/dsh-crew')

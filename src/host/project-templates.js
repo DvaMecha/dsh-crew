@@ -3,8 +3,8 @@
 // which release introduced the current template. Folder README files are
 // system guides: hidden from project item lists/counts, but readable by tools.
 
-export const PROJECT_TEMPLATE_VERSION = 1
-export const PROJECT_TEMPLATE_PLUGIN_VERSION = '1.1.9'
+export const PROJECT_TEMPLATE_VERSION = 2
+export const PROJECT_TEMPLATE_PLUGIN_VERSION = '1.2.0'
 export const PROJECT_GUIDE_KINDS = ['features', 'issues', 'plans', 'decisions', 'tasks', 'docs']
 
 export const PROJECT_TEMPLATE_MARKER = `<!-- dsh-crew:project-template version=${PROJECT_TEMPLATE_VERSION} plugin=${PROJECT_TEMPLATE_PLUGIN_VERSION} -->`
@@ -29,6 +29,7 @@ export const PROJECT_README_TEMPLATE = [
   '├ plans/             方案与任务依赖拓扑；格式详见 plans/README.md',
   '├ decisions/         长期规则与决策；格式详见 decisions/README.md',
   '├ tasks/             项目任务看板；格式详见 tasks/README.md',
+  '├ summaries/         群聊阶段总结（AI 写、AI 读，用户可不感知；由 Crew 自动维护，不是业务条目）',
   '└ docs/              用户手写的需求、背景与资料；约定见 docs/README.md（只此目录内容显示在「文档」分类）',
   '```',
   '',
@@ -36,6 +37,7 @@ export const PROJECT_README_TEMPLATE = [
   '',
   '1. **写文档前必须先读对应目录的 README.md**：各目录的 README 是该类文档的完整格式规范（字段、枚举、示例、编辑与归档规则），本文件只提供目录定位和通用规则。',
   '2. 各目录 README.md 是系统规范，不是业务条目：不出现在问题/方案/任务/功能/文档列表与计数中；读取项目知识时可按需读取。',
+  '2.1 `summaries/` 保存 Crew 群聊的自动阶段总结，只供 AI 恢复群聊上下文；用户界面默认不展示。文件由 Crew 自动生成，不要当作用户资料或业务条目；需要时可用项目读取工具读取，最新摘要会由群聊运行逻辑提供给员工。',
   '3. 修改任何已有文档前先读该文档本身。旧文档与新模板不一致时 Host 会兼容读取；**编辑该文档时**按对应目录最新 README 升级为最新格式，其余旧文档和归档文档不做批量改写。',
   '4. 不得用普通写文件接口改写各目录 README.md；规范更新由项目界面的「整理文档」完成。',
   '',

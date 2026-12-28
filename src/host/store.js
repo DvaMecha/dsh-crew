@@ -8,7 +8,7 @@ import { mkdir, readdir, readFile, writeFile, rename, copyFile, stat, rm, open, 
 import { dirname, join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import { createHash, randomUUID } from 'node:crypto'
-import { applyCommand, CrewError } from './domain.js'
+import { applyCommand, CrewError, cleanSummaryInterval, cleanSummaryModel, cleanSessionTokenPercent } from './domain.js'
 import { DEFAULT_MEMORY_CAPACITY, MAX_MEMORY_CAPACITY, isValidMemoryEmployeeId, memoryCharCount, normalizeMemoryCapacity, normalizeMemoryText } from './memory.js'
 import { DEFAULT_HANDOFF_LIMIT, normalizeHandoffLimit } from './handoff.js'
 import { DEFAULT_HITL_TIMEOUT_SEC, cleanPermissionPreset, normalizeHitlTimeoutSec } from './hitl.js'
@@ -158,7 +158,25 @@ function normalizeLoaded(v) {
     handoffLimit: normalizeHandoffLimit(room.handoffLimit, DEFAULT_HANDOFF_LIMIT),
     hitlTimeoutSec: normalizeHitlTimeoutSec(room.hitlTimeoutSec, DEFAULT_HITL_TIMEOUT_SEC),
     permissionPreset: cleanPermissionPreset(room.permissionPreset),
+    summaryEnabled: room.summaryEnabled !== false,
+    summaryIntervalRounds: cleanSummaryInterval(room.summaryIntervalRounds),
+    summaryModel: cleanSummaryModel(room.summaryModel),
+    sessionTokenPercent: cleanSessionTokenPercent(room.sessionTokenPercent),
+    humanRounds: Math.max(0, Math.floor(Number(room.humanRounds) || 0)),
+    summaryAfterRound: Math.max(0, Math.floor(Number(room.summaryAfterRound) || 0)),
+    summaryLastMessageId: typeof room.summaryLastMessageId === 'string' ? room.summaryLastMessageId : '',
+    summaryLastPath: typeof room.summaryLastPath === 'string' ? room.summaryLastPath : '',
+    summaryLastTitle: typeof room.summaryLastTitle === 'string' ? room.summaryLastTitle : '',
+    summaryLastAt: Number(room.summaryLastAt) || 0,
   } : room)
+  // Fixed-token session thresholds are obsolete: thresholds are now a
+  // percentage of each employee's own model context window. Strip the legacy
+  // field so a stale value can never be mistaken for an active threshold.
+  v.rooms = v.rooms.map(room => {
+    if (!room || typeof room !== 'object') return room
+    const { sessionTokenLimit: _legacyTokenLimit, ...rest } = room
+    return rest
+  })
   const rawUsage = v.usage && typeof v.usage === 'object' ? v.usage : {}
   const byEmployee = {}
   for (const [id, bucket] of Object.entries(rawUsage.byEmployee && typeof rawUsage.byEmployee === 'object' ? rawUsage.byEmployee : {})) byEmployee[id] = normalizeUsageBucket(bucket)
@@ -418,20 +436,27 @@ export class CrewStore {
     }
   }
 
-  command(name, payload) {
-    const run = this.queue.then(() => this.#runCommand(name, payload))
+  command(name, payload, options = {}) {
+    const run = this.queue.then(() => this.#runCommand(name, payload, options && typeof options === 'object' ? options : {}))
     // Keep the queue alive after a rejected command.
     this.queue = run.then(() => undefined, () => undefined)
     return run
   }
 
-  async #runCommand(name, payload) {
+  async #runCommand(name, payload, options = {}) {
     await this.ensureInit()
     return withStateFileLock(this.file, async () => {
       // Always base the mutation on the latest committed file, not on this
       // process's possibly stale memory: two Hosts writing the same state.json
       // are serialized and each command sees the previous command's result.
       await this.#refreshFromDisk()
+      // Internal asynchronous maintenance tasks can be invalidated by a reset
+      // while they were waiting in the command queue. Re-check their epoch
+      // inside the state lock immediately before mutating anything.
+      if (typeof options.guard === 'function') {
+        const allowed = await options.guard({ name, state: this.state })
+        if (allowed === false) throw new CrewError('command_guard_failed', '命令执行条件已失效', 409)
+      }
       if (name === 'state.reset') {
         const next = this.createSeed()
         const nextRev = this.rev + 1

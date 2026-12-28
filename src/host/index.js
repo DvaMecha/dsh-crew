@@ -559,6 +559,19 @@ export function createApiHandler(store, { logger, projects, orchestrator, memory
         const command = body.command
         if (typeof command !== 'string' || !command) throw new CrewError('missing_command', '缺少 command')
         const payload = body.payload === undefined ? {} : body.payload
+        if (command === 'room.roundDone' || command === 'room.summaryDone') {
+          throw new CrewError('internal_command_forbidden', `内部维护命令 ${command} 不能通过通用命令接口直接调用`, 403)
+        }
+        if (command === 'employee.session.rescue') {
+          if (!orchestrator) return sendJson(res, 503, { ok: false, error: { code: 'agents_unavailable', message: '员工 Agent 服务不可用' } })
+          const result = await orchestrator.rescueEmployeeSession(payload.roomId, payload.employeeId)
+          const snap = await store.snapshot()
+          return sendJson(res, 200, {
+            ok: true, mode: 'host', command, rev: snap.rev, state: snap.state, result,
+            activeTurns: orchestrator.activeTurns(), pendingRequests: orchestrator.pendingRequests(),
+            execution: executionInfo(),
+          })
+        }
         if (command === 'agent.cancel') {
           if (!orchestrator) return sendJson(res, 503, { ok: false, error: { code: 'agents_unavailable', message: '员工 Agent 服务不可用' } })
           const result = orchestrator.cancel(payload.roomId, payload.employeeId)
@@ -643,6 +656,30 @@ export function createApiHandler(store, { logger, projects, orchestrator, memory
           if (!projects) return sendJson(res, 503, { ok: false, error: { code: 'projects_unavailable', message: '项目知识服务不可用' } })
           const out = await projects.execute(command, payload)
           return sendJson(res, 200, { ok: true, mode: 'host', command, result: out.result, project: out.project })
+        }
+        // A pinned room-summary model is a persistent routing choice. Validate
+        // it against the live DSH catalog before saving; string sanitization is
+        // not authorization to call an arbitrary upstream.
+        if ((command === 'room.create' || command === 'room.update') && orchestrator) {
+          const rawModel = command === 'room.update'
+            ? (payload && payload.patch && payload.patch.summaryModel)
+            : (payload && payload.draft && payload.draft.summaryModel)
+          if (rawModel && typeof rawModel === 'object' && (rawModel.provider || rawModel.model)) {
+            let listedModel = null
+            try {
+              const payloadModels = await orchestrator.getModelsPayload()
+              const groups = payloadModels && payloadModels.catalog && Array.isArray(payloadModels.catalog.groups) ? payloadModels.catalog.groups : []
+              const group = groups.find(g => g && String(g.id) === String(rawModel.provider))
+              listedModel = group && Array.isArray(group.models) ? group.models.find(m => m && String(m.id) === String(rawModel.model)) : null
+            } catch { listedModel = null }
+            if (!listedModel) throw new CrewError('summary_model_unavailable', `群聊总结模型不在当前 DSH 模型目录中：${String(rawModel.provider || '?')} / ${String(rawModel.model || '?')}`, 400)
+            const effort = String(rawModel.reasoningEffort || '').trim()
+            if (effort) {
+              const efforts = listedModel.reasoning && Array.isArray(listedModel.reasoning.efforts) ? listedModel.reasoning.efforts : []
+              const validEffort = /^[A-Za-z0-9._-]{1,40}$/.test(effort) && efforts.some(e => e && String(e.id) === effort)
+              if (!validEffort) throw new CrewError('summary_model_unavailable', `群聊总结模型不支持该推理强度：${effort}`, 400)
+            }
+          }
         }
         // R03: the Host is authoritative about project bindings. Changing or
         // creating a binding requires a working authoritative project service

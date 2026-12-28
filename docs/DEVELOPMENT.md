@@ -595,3 +595,64 @@ lib/                      构建产物（必须与 src 同步；npm test 会检�
 - **统一检测**：新增 `isLinkOrReparsePoint(abs)`（`lstat().isSymbolicLink()` + `readlink()` 探测，未知 readlink 错误 fail-closed，口径同 `scripts/fs-safety.mjs`）与 `sameCanonicalPath(realpath, 目标路径)` 复核。`#resolveSafe` 对每个路径段（含最终对象）拒绝所有 link；`#requireProjectDir` 对 `.project` 本身同时检查 link 与 canonical realpath（继续返回 `invalid_project_dir`）；`#resolveKindDirectory` 同样检查。`#scan` 在读取前预检 kind 目录与 `.backup`，walk 对每个可见条目做 link 检测与 realpath canonical 比较而不是跳过链接；`#allKindFiles` 拒绝条目中的任意 link；`#readFixedOptional` 拒绝最终链接；`setProjectNotes`/`setManifestName`/`#syncSummaryUnlocked` 目标路径均经安全解析。
 - **初始化与整理**：`ensureInit` 在写任何文件前预检 `.project`、`.backup`、全部 kind 目录、根 README/project.yaml/六个目录 README 和 SUMMARY，任一 junction/链接即返回 `symlink_not_allowed`；`applyOrganizedDocs` 的 `resolveTarget`、`.backup` 基目录/候选/备份路径与 rollback `remember` 统一拒绝所有 link。
 - **回归**：`tests/project-v119.test.mjs` 新增内部 junction 测试：`features` → 同项目 `docs` 时 overview/ensureInit/organize 预览均返回 `symlink_not_allowed` 且不调用 AI、不读写别名；`.backup` → 同项目 `docs` 时 overview/ensureInit/新 organize 预览/应用既有 preview 均拒绝，docs 内容与目录保持不变。该文件 **13/13 通过**；全量 `npm test` **225/225 通过**；`node scripts/build.mjs` 成功（版本 1.1.9，client bundle 569964 chars）。审查 issue 已追加修复记录并标为 `fixed`。
+
+## 30. v1.2.0：群聊阶段总结、员工 DSH 会话换新与 `summaries/` 归档（2026-12-28）
+
+- **触发口径**：一期一轮 = 一条人工消息 + 由此产生的全部 AI 回复/自动接棒直到群聊空闲。默认每 20 轮在群聊空闲时后台自动总结；用户消息包含“新任务/新的任务/新阶段/开始新的任务”等口径时触发新阶段；单个员工 DSH 会话估算上下文达到阈值时只换新该员工；任务阶段切换时全部员工换新。定期总结只更新阶段记忆，不立即打断员工会话。
+- **群聊设置**：`room.summaryEnabled`（默认 true）、`summaryIntervalRounds`（默认 20，1–1000）、`summaryModel`（null/跟随 DSH 默认模型，或固定 `{provider, model}`）、`sessionTokenLimit`（默认 0 = 自动取模型 `resolveModelInfo().context.contextWindow` 的 50%，兜底 400000；固定 tokens 阈值已在 §32 改为 `sessionTokenPercent` 百分比设置）、`humanRounds`/`summaryAfterRound`/`summaryLastMessageId`/`summaryLastPath`/`summaryLastTitle`/`summaryLastAt`。旧 state 在 store 加载时补默认值。房间设置新增「自动总结与员工会话换新」区域（开关、间隔轮数、群聊总结模型下拉及用途说明、换新阈值与说明）。
+- **总结 AI**：`room-summary-ai.js` 独立于员工人设/技能/工具，用 `ctx.llm.stream` 一次性生成结构化 JSON（标题、概况、用户要求原话、结论、进展、未完成事项、下一步、风险），写入 `.project/summaries/<roomId>-<时间>-r<轮>.md`。默认跟随 DSH 默认模型；固定模型不可用或默认模型不可用/超时/返回无效时抛受控错误，不静默换模型。AI 输出通过 `parseRoomSummary` 白名单字段校验后由 Host 渲染 Markdown。失败在群内提示一次并保留旧会话，不切换。
+- **会话换新**：`CrewOrchestrator.#afterHumanRound` 在 chain 完成后记录人工轮数并按设置判断；`#summarizeRoom` 只总结游标之后的新消息并把旧摘要带入提示；`#rotateRoomSessions` 释放并替换活跃 DSH 会话绑定为新会话，旧绑定 sessionId/cursor/room/employee 写入 `agent-bindings.json.archives` 保留只读轨迹；新绑定以 `handoffSummaryPath` 指向上次总结，首轮 prompt 注入摘要（并带最近未归档群消息），随后清除该标记。`getSessionTrace` 兼容归档 sessionId。历史 `agent-bindings.json` 无 archives 自动补空数组。
+- **归档目录**：`PROJECT_TEMPLATE_VERSION = 2`，根 README 目录表与规则新增 `summaries/`（AI 写、AI 读、用户不感知；不是业务条目/不进入文档列表）。`ensureInit` 安全创建 summaries 目录；`ProjectKnowledge.writeGroupSummary` 经安全解析/链接拒绝写入，`#scan` 校验但不把 summaries 暴露到 files/docs/counts；模板 v1 项目通过“整理文档”升级到 v2。
+- **测试**：新增 `tests/room-summary.test.mjs`（任务口径短语/严格 JSON/结构化渲染、默认与固定模型解析、项目 summaries 隐藏归档与模板说明、房间设置默认/更新/轮数与摘要游标）；`tests/agents.test.mjs` 新增端到端假 Agent 集成：1 条人工消息算 1 轮、周期总结归档隐藏文件、阈值换新员工会话并保留 archives、下一轮新 DSH 会话首轮收到交接摘要且消耗后清除标记。全量测试与构建通过。
+
+## 31. v1.2.0：群聊滚动跟随、消息操作与总结 AI 边界测试（2026-12-28）
+
+- **滚动跟随修复**：`ChatRoom` 用 `stickRef` 记录用户是否位于消息列表底部。滚动容器 `onScroll` 以 `scrollHeight - scrollTop - clientHeight <= 48` 更新；仅切换群聊的 `[room.id]` 效果强制回到最底部，实时内容变化 `[tick, mode]` 只有在 `stickRef.current` 为真时才滚动。用户向上翻阅旧思考/回复时，不论员工有多少次流式更新都不会被拉回底部；滚回底部或主动发送消息后恢复跟随。发送前临时开启跟随，发送失败则恢复原来的跟随状态，避免失败时也在后台抢占滚动；输入框 `style` 访问兼容无样式 DOM 的测试渲染器。
+- **消息操作**：`MessageRow` 对用户与 AI 消息统一渲染 `crew-msg-actions`（引用 / 点赞 / 有问题 / 分支），`system`、`receipt` 等消息不显示。ChatRoom 把点赞/有问题回调绑定到 App 的 `setMessageFeedback`，Host 新增 `message.feedback`（仅房间内 user/assistant 消息，支持 `up` / `down` / `null`，非法值按取消处理）；`MessageRow` 的按钮文案与 `aria-pressed` 反映当前状态。ChatRoom 的引用状态在输入框上方显示 `crew-quote-reply` 预览，发送时把原消息作者、时间、折叠空白后最多 500 字符的摘要写成 Markdown 引用块前缀（`> 引用 作者（时间）：摘要\n\n`）；发送成功或取消后清除，因此可以隔多条回答继续针对旧消息提问。分支按钮调用 App 的 `branchRoomFromMessage`，Host 新增 `room.branch`：校验消息属于当前群聊且可分支，新建群聊并继承名称、成员、工作区、项目、显示档位与阶段总结设置，重置轮次和总结游标，只复制目标消息及之前的非 `status` 记录并生成新消息 ID，追加“已创建分支”系统提示，最后切换 `activeRoomId` 并进入群聊视图；源群聊及其后续消息不变。`room.branch` 响应沿用通用 Host `state` 下发，客户端 `applyHostResult` 切换分支。本地演示模式没有持久化分支能力，点击时提示需要 Host 模式；演示模式的反馈仍写入本地 state。
+- **总结 AI 边界测试**：`tests/room-summary.test.mjs` 新增/扩展覆盖（1）默认模型目录没有可用模型、读取目录抛错返回 `ai_unavailable`；固定模型目录校验失败或 `resolveModelInfo` 抛错返回 `summary_model_unavailable`；（2）流超时通过 AbortSignal 取消返回 `ai_timeout`，流抛错、`finish.reason.kind=error`、`finish.reason.kind=aborted` 返回 `ai_failed`；（3）累计文本超过 30000 字符返回 `ai_response_too_long`；（4）fenced JSON 可解析，非法 JSON、`null` / 数组、缺失 title/summary、空 title、非字符串必填字段返回 `null`；非数组可选段落清空、数组内非字符串被丢弃；（5）Prompt 最多带入最近 120 条消息、单条消息最多 3000 字符、`previousSummary` 最多 12000 字符（均截断加省略号）；（6）DSH 默认模型的 `reasoningEffort` 会透传到 `llm.stream(options)`。超时下限调整为 20ms 仅用于让边界测试快速执行，默认仍是 90000ms。
+- **群聊操作测试**：新增 `tests/room-message-actions.test.mjs`，覆盖反馈点赞 / 点踩 / 取消 / 仅 user/assistant 可反馈；`room.branch` 只复制到目标消息、排除目标之后的回答、新房间继承与游标重置、新 ID、分支系统提示、源群聊不变、自定义分支名以及 system / 不存在消息拒绝。`tests/rooms-ui.test.mjs` 新增运行时 UI 回归：滚动容器在向上查看时收到 streaming 更新不改变 `scrollTop`，底部更新和发送新消息后恢复跟随；点击引用显示预览并发送带引用块的新消息；点赞与“有问题”的按钮状态和回调；分支回调；用户与 AI 消息均显示操作条；以及 App / RoomView / Host 命令的接线断言。
+- **版本与验证**：按用户指定版本保持 `1.2.0`（package、插件 README、DETAIL、模板编译标记）；项目模板仍为 v2，仓库自身 `.project` 重新整理并同步摘要。`node scripts/build.mjs` 成功（client 579156 chars），`npm test` **238/238 通过**。
+
+### v1.2.0 审核修复（2026-12-28 复核）
+
+- **内部 summary 命令授权**：Host `/dsh-crew/api/command` 直接拒绝 `room.roundDone` / `room.summaryDone`（403 `internal_command_forbidden`）；它们只能由 orchestrator 内部 `store.command` 调用。`roomSummaryDone` 校验轮次范围与单调性、消息属于当前房间、路径严格位于 `summaries/*.md` 且标题非空；`CrewStore.command` 新增内部 `guard`，在状态锁内、修改前复核 maintenance epoch，`roundDone` / `summaryDone` / 失败提示 / 轮换提示均使用。
+- **归档清理与失败 fence**：新增 `ProjectKnowledge.removeGroupSummary` 安全清理 API；`#summarizeRoom` 在 `pk.writeGroupSummary` 后 token 失效时删除刚写入的归档，`summaryDone` 因 reset 失败时同样清理；catch 中先确认 maintenance token，异常流不会向 reset 后的状态写失败提示。新增延迟写入 reset 与失败流 reset 集成回归。
+- **缺失游标进入 Prompt**：`buildRoomSummaryPrompt` / `generateRoomSummary` 支持 `cursorLost`，system 提醒较早记录缺失，payload 显式带 `cursorLost`；orchestrator 传入 `!summaryMessageStart(...).cursorFound`，并用生成请求单测验证。
+- **固定总结模型推理强度**：`cleanSummaryModel` 保留合法 `reasoningEffort`；Host 保存和 `resolveRoomSummaryModel` 均按 live catalog 的 `reasoning.efforts` 校验；selection 透传至 `llm.stream`；房间设置增加“群聊总结推理强度”下拉，切换固定模型时清空旧强度。
+- **范围澄清**：审核 issue `2026-12-28-T026-message-actions-incomplete` 声称的“撤回/编辑/复制”不在用户原话与 T-026 验收范围，已记录证据并显式列为非目标，不擅自扩 scope。
+- **验证**：新增 Host 403、领域 summaryDone 校验、Host 保存时固定模型 effort 目录校验、固定模型 effort 解析/透传/UI 保存、cursorLost prompt、延迟写入归档清理、失败流 fence 测试；`node scripts/build.mjs` 成功（client 581109 chars），`npm test` **242/242 通过**。
+
+### 提交失败归档补偿（2026-12-28 复核）
+
+- **孤儿归档修复**：`#summarizeRoom` 的 `summaryDone` 失败路径现在会读取最新 state；若房间的 `summaryLastPath` 未登记本次写入的 `saved.path`，则调用 `removeGroupSummary` 删除归档。该补偿不再依赖 token 是否失效，覆盖“写入成功但因轮次/状态/锁冲突提交失败”的情况；若 state 已登记该路径（成功但响应失败）则保留。token 失效仍静默返回，token 有效则清理后继续上报失败提示。
+- **回归**：新增“写入成功 → 模拟 `room.summaryDone` 抛错 → 无孤儿文件、游标不推进、群内提示失败”的集成测试。
+- **版本**：按用户修改后的 `package.json` 保持 **1.2.0**，同步插件 README、DETAIL、模板编译标记、仓库 `.project` 模板标记与构建产物。
+- **验证**：`node scripts/build.mjs` 成功（client 581109 chars，header `@dvapy/dsh-crew@1.2.0`）；`npm test` **243/243 通过**。
+
+## 32. v1.2.0：上下文超限自动救援与员工会话百分比阈值（2026-12-28）
+
+- **阈值改为百分比**：房间字段由固定 tokens 的 `sessionTokenLimit` 改为 `sessionTokenPercent`（默认 50，范围 10–95，非法返回 `invalid_session_token_percent`）。阈值不再写死：在群聊空闲维护时对每位员工调用 `llm.resolveModelInfo(employee.model)` 取得 `contextWindow`，按 `Math.floor(contextWindow × sessionTokenPercent / 100)` 计算；拿不到上下文窗口时使用 128000 兜底。旧 state 没有该字段时由 store 加载补默认 50，旧的固定 tokens 字段不再参与判断。
+  - 房间设置 UI 改为「员工会话换新阈值（%）」数字输入并提供按模型上下文长度计算的说明；保存时不再提交 `sessionTokenLimit`。
+  - 与自动总结/换新流程共用：轮数间隔仍由总结流程处理；达到百分比的员工在群聊空闲时成为换新目标。
+- **Host 侧上下文超限救援**：`#runTurn` 的 catch 识别 `context_length_exceeded`、`prompt is too long`、`exceeds the model's context window` 等错误后，不把用户请求再次发给旧 DSH 会话，而是调用内部救援流程：归档旧会话绑定与 sessionId（`agent-bindings.json.archives`，带 `reason: context_overflow`）、释放旧 handle、生成新绑定并把 `contextTokens` 置 0、清除员工故障并在群内提示。
+  - 自动救援仅对上下文超限错误生效；其他 400/401/模型错误仍走原有故障路径，避免误重置。
+  - 若错误轮次尚未调用任何工具且没有产生回复，Host 会在新会话上自动重试该任务一次（task 标记 `rescueRetried`）；已经执行工具或已有输出的轮次不自动重放，提示用户重新发送或继续，避免重复副作用。
+  - 旧会话仍保留为只读归档，可在回复轨迹中查看；不会把旧会话历史重新塞入新会话。
+- **有界救援交接**：`#buildRescueHandoff` 生成 `rescue-<room>-<time>-<emp>.md` 并交给新会话（桌面工作区未初始化 `.project` 或写入失败时使用绑定内联 `handoffInline`，重启后仍可恢复）。交接在 `#buildPrompt` 中仍受 12000 字符上限约束；交接本身总长截断到 11800 字符。
+  - 内容包含救援原因、旧阶段总结（若有）、`.project` 摘要（截断）、最近任务卡和最多最近 20 条群聊消息（每条 1200 字符），并明确提醒新会话先核对项目与任务状态、不要把旧会话未确认的操作当作已完成。
+  - 若群聊总结模型可用，先尝试用有界输入生成 AI 总结并追加确定性锚点；总结模型不可用/超时/返回无效时自动降级为确定性交接，绝不阻塞救援。
+- **手动换新入口**：新增 Host 命令 `employee.session.rescue`（公共命令路由显式处理，返回更新后的 state/rev），以及 orchestrator 公共方法 `rescueEmployeeSession(roomId, employeeId)`；员工正在执行时返回 409，员工不在群聊返回 400。群成员栏每位成员增加「换新会话」按钮（悬停/键盘聚焦显示，`aria-label` 为 `换新「姓名」的会话`），App 以 Host 操作接线；演示模式提示需要 Host。
+- **旧版未计量会话**：旧绑定没有 `contextTokens` 不会触发百分比阈值；这类会话在遇到上下文超限错误时由自动救援路径兜底，用户也可在成员栏手动换新。不遍历旧会话发模型探测，避免额外消耗。
+- **测试**：新增 `tests/agents.test.mjs` 上下文超限自动救援（旧会话归档、新会话建立、无工具轮次自动重试、交接写入、故障清除）、手动换新与下一次新会话；`tests/room-summary.test.mjs` Host `employee.session.rescue` 路由与 state/rev 返回、`sessionTokenPercent` 校验、旧固定 tokens 房间迁移为默认 50% 并移除旧字段；`tests/rooms-ui.test.mjs` 百分比输入保存与成员栏换新按钮接线。全量 `npm test` **249/249 通过**；`node scripts/build.mjs` 成功（client 582663 chars，版本 1.2.0）。
+
+## 33. v1.2.0：摘要提交补偿的 fail-safe 与持久清理队列（2026-12-28 审核修复）
+
+- **状态确认重试**：`summaryDone` 提交失败后，用 `#summaryRegistrationStatus` 最多 3 次读取 `store.snapshot()`（25ms/50ms 间隔）；只有 `known:true` 且房间 `summaryLastPath !== saved.path` 时执行“确认无登记”的清理。三次都失败即状态未知：**不删除文件**，只记录 `verify:true` 待核验清理项。
+- **持久清理队列**：`agent-bindings.json` 新增 `summaryCleanup` 数组（旧绑定文件缺失时自动补空），条目记录 `workspacePath/path/roomId/verify/attempts/lastError`。删除失败会进入该队列并安排延迟重试；每次群聊维护开始也先尝试重试。`verify:true` 条目在删除前重新读取 state，若任一房间 `summaryLastPath` 已登记该 path 则只移除队列项并保留文件。自动重试按 attempts 退避（最多 5 次），后续维护或重启继续尝试；`resetForNewState` 保留队列，`disposeAll` 清理定时器。
+- **回归**：`tests/agents.test.mjs` 新增“提交失败 + snapshot 连续失败时保留归档、队列 verify:true、恢复后延迟重试删除”和“删除失败持久化队列、后续重试成功”两项集成测试。全量 `npm test` **251/251 通过**，`node scripts/build.mjs` 成功（版本 1.2.0）。
+
+### 清理登记的工作区双重匹配（2026-12-28 复核）
+
+- **问题**：不同工作区可拥有相同相对路径的摘要（如 `summaries/shared.md`）。清理核验若只比较 `summaryLastPath === path`，B 工作区登记同名 path 会被误认为 A 工作区的待清理文件已登记，从而保留 A 的孤儿文件。
+- **修复**：`#summaryRegistrationStatus(roomId, path, workspacePath)` 的登记条件为 `summaryLastPath === path` 且 `workspaceKeyOf(room.workspacePath) === workspaceKeyOf(workspacePath)`；待清理队列 `verify` 阶段用条目自带 `workspacePath` 的 canonical key 做同样双重匹配。B 工作区登记保持不变，A 工作区同名文件仍会被清理。
+- **回归**：新增“两个工作区相同 `summaries/shared.md` 相对路径”集成测试，验证延迟核验后只删除 A 的孤儿文件并清空队列。`npm test` **252/252 通过**；`node scripts/build.mjs` 成功（版本 1.2.0），Host 构建产物同步更新。

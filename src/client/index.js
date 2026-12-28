@@ -573,6 +573,40 @@ function App({ mode = 'demo', initialState = null, initialRev = 0, capabilities 
     });
   };
 
+  const setMessageFeedback = (roomId, msg, feedback) => {
+    if (!msg || !msg.id) return;
+    if (isHost) {
+      runHostAction('message.feedback', { roomId, messageId: msg.id, feedback }).catch(() => {});
+      return;
+    }
+    setState(prev => ({
+      ...prev,
+      messages: prev.messages.map(m => m.id === msg.id ? { ...m, ...(feedback ? { feedback } : {}) } : m).map(m => {
+        if (m.id !== msg.id || feedback) return m;
+        const { feedback: _discard, ...rest } = m;
+        return rest;
+      }),
+    }));
+  };
+
+  const branchRoomFromMessage = (roomId, msg) => {
+    if (!msg || !msg.id) return;
+    if (isHost) {
+      runHostAction('room.branch', { roomId, messageId: msg.id }, '已从这条消息新建分支群聊').catch(() => {});
+      return;
+    }
+    notify('分支群聊需要 Host 模式（当前为本地演示模式）', 'info');
+  };
+
+  const rescueEmployeeSession = (roomId, emp) => {
+    if (!emp || !emp.id) return;
+    if (isHost) {
+      runHostAction('employee.session.rescue', { roomId, employeeId: emp.id }, `已为「${emp.name}」换新会话`).catch(() => {});
+      return;
+    }
+    notify('换新会话需要 Host 模式（当前为本地演示模式）', 'info');
+  };
+
   const taskMatchesDraft = (t, draft) => Boolean(t)
     && t.title === String(draft.title || '').trim()
     && (t.description || '') === String(draft.description || '').trim()
@@ -1007,6 +1041,8 @@ function App({ mode = 'demo', initialState = null, initialRev = 0, capabilities 
           projects: isHost ? (projectApi.available ? projectApi.list : []) : projectApi.list,
           projectsReady: !isHost || projectApi.available,
           onCancelRoom: cancelRoom, canCancel: realAgents, onOpenTrace: openTrace,
+          onFeedback: setMessageFeedback, onBranchRoom: branchRoomFromMessage,
+          onRescueEmployee: rescueEmployeeSession,
           executionMode: isHost ? executionMode : 'demo', scriptedReplies: isHost ? scriptedReplies : true,
     pendingRequests, onAnswerHitl: answerHitl, composeRequest,
     onComposeConsumed: () => setComposeRequest(null),

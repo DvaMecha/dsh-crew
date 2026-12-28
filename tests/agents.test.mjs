@@ -4,7 +4,7 @@
 // serialization, cancellation, session binding resume and DSH trace reading.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, writeFileSync, existsSync } from 'node:fs'
+import { mkdtempSync, readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { CrewStore } from '../src/host/store.js'
@@ -114,6 +114,11 @@ function makeHarness() {
             agent._finish()
             return
           }
+          if (behavior.startsWith('error:')) {
+            agent._emit('turn/end', { turn: 1, reason: { kind: 'error', error: { message: behavior.slice(6) } } })
+            agent._finish()
+            return
+          }
           const endMatch = behavior.match(/^(blocked|max-tokens|interrupted|no-end)(?::([\s\S]*))?$/)
           if (endMatch) {
             const kind = endMatch[1]
@@ -211,7 +216,7 @@ function makeHarness() {
     on(event, handler) { if (event === 'session/event') eventHandlers.push(handler); return () => {} },
   }
   function makeOrchestrator() { return new CrewOrchestrator({ ctx, store, pk, memory, dataDir, logger: { warn() {} } }) }
-  return { dir, store, pk, memory, dataDir, fake, makeOrchestrator }
+  return { dir, store, pk, memory, dataDir, fake, makeOrchestrator, ctx }
 }
 
 // Generous upper bounds only: these helpers poll until the async orchestration
@@ -1058,7 +1063,13 @@ test('R05 crew_memory_write appends are deltas merged in the store queue, never 
   assert.match(b, /已追加/)
   let snap = await h.store.snapshot()
   let mem = snap.state.employees.find(e => e.id === 'emp-eula').memory
-  assert.equal(mem, '基础记忆\nTOOL_A\nTOOL_B', 'both approved appends must survive exactly once')
+  // The two tool calls start concurrently and each awaits an asynchronous
+  // approval/snapshot before enqueuing its delta. Their arrival order in the
+  // store queue is therefore not part of the contract; both appends must
+  // survive exactly once without overwriting each other.
+  const lines = mem.split('\n')
+  assert.equal(lines[0], '基础记忆')
+  assert.deepEqual(lines.slice(1).sort(), ['TOOL_A', 'TOOL_B'], 'both approved appends must survive exactly once')
   assert.equal(mem.split('TOOL_A').length - 1, 1)
   assert.equal(mem.split('TOOL_B').length - 1, 1)
   assert.equal(h.memory.read('emp-eula').trim(), mem)
@@ -1705,4 +1716,455 @@ test('host routes Crew approval and question waterfalls ahead of native UI answe
   const source = readFileSync(new URL('../src/host/index.js', import.meta.url), 'utf8')
   assert.match(source, /ctx\.on\('approval\/request',[^\n]*\{ prepend: true \}\)/)
   assert.match(source, /ctx\.on\('user-questions\/request',[^\n]*\{ prepend: true \}\)/)
+})
+
+test('room stage summaries archive hidden project docs and roll DSH sessions with handoff while preserving archives', async () => {
+  const h = makeHarness()
+  const ws = join(h.dir, 'summary-workspace')
+  mkdirSync(ws, { recursive: true })
+  await h.pk.ensureInit(ws, { name: '群聊总结项目' })
+  const originalGet = h.ctx.get
+  let summaryCalls = 0
+  h.ctx.get = name => name === 'llm' ? {
+    async resolveModelInfo() { return { context: { contextWindow: 100 } } },
+    async *stream() {
+      summaryCalls += 1
+      yield { type: 'text-delta', text: JSON.stringify({ title: '阶段总结标题', summary: '阶段总结正文原话', requirements: ['用户要求保留'], decisions: ['决定保留'], progress: ['完成一部分'], openItems: ['继续推进'], nextSteps: ['下一步'], risks: [] }) }
+      yield { type: 'finish', reason: { kind: 'end' } }
+    },
+  } : originalGet(name)
+  const orch = h.makeOrchestrator()
+  await h.store.command('room.update', { roomId: 'room-general', patch: { workspacePath: ws, projectId: '', summaryEnabled: true, summaryIntervalRounds: 1, summaryModel: null, sessionTokenPercent: 50 } })
+
+  const text1 = '@优菈 请开始第一项任务'
+  const sent1 = await h.store.command('message.send', { roomId: 'room-general', text: text1, availabilityIds: ['emp-eula'] })
+  h.fake.behaviors.push('ok')
+  await orch.handleUserMessage('room-general', text1, sent1.result)
+  await waitIdle(orch)
+  await orch.waitForRoomMaintenance('room-general')
+  let snap = await h.store.snapshot()
+  let room = snap.state.rooms.find(r => r.id === 'room-general')
+  assert.equal(room.humanRounds, 1, 'one human message + all resulting AI handoffs counts as one round')
+  assert.equal(room.summaryAfterRound, 1)
+  assert.equal(summaryCalls, 1)
+  assert.ok(room.summaryLastPath && room.summaryLastPath.startsWith('summaries/'))
+  const ov = await h.pk.overview(ws)
+  assert.equal(ov.files.some(f => f.path.startsWith('summaries/')), false, 'archived summaries stay out of visible project files')
+  assert.match((await h.pk.readFile(ws, room.summaryLastPath)).content, /用户要求保留/)
+  const bindingBefore = JSON.parse(readFileSync(join(h.dataDir, 'agent-bindings.json'), 'utf8')).bindings['room-general:emp-eula']
+  assert.ok(bindingBefore.sessionId)
+  assert.equal(summaryCalls, 1, 'periodic summary alone does not rotate sessions')
+
+  // Lower the per-employee threshold to force a rollover on the next round.
+  await h.store.command('room.update', { roomId: 'room-general', patch: { summaryIntervalRounds: 100, sessionTokenPercent: 10 } })
+  const text2 = '@优菈 继续第二项任务'
+  const sent2 = await h.store.command('message.send', { roomId: 'room-general', text: text2, availabilityIds: ['emp-eula'] })
+  h.fake.behaviors.push('ok')
+  await orch.handleUserMessage('room-general', text2, sent2.result)
+  await waitIdle(orch)
+  await orch.waitForRoomMaintenance('room-general')
+  const bindings = JSON.parse(readFileSync(join(h.dataDir, 'agent-bindings.json'), 'utf8'))
+  const rotated = bindings.bindings['room-general:emp-eula']
+  assert.equal(rotated.sessionId, undefined, 'rotated binding has no active session until the next turn')
+  assert.ok(rotated.handoffSummaryPath, 'rotation keeps a handoff summary path')
+  assert.ok(Array.isArray(bindings.archives) && bindings.archives.some(a => a.sessionId === bindingBefore.sessionId && a.employeeId === 'emp-eula'), 'old DSH session is kept in archives')
+
+  // Keep the normal threshold for the following turn so it does not immediately
+  // rotate the freshly created session again.
+  await h.store.command('room.update', { roomId: 'room-general', patch: { sessionTokenPercent: 50, summaryEnabled: false } })
+  const text3 = '@优菈 请继续第三阶段的收尾工作'
+  const sent3 = await h.store.command('message.send', { roomId: 'room-general', text: text3, availabilityIds: ['emp-eula'] })
+  h.fake.behaviors.push('ok')
+  await orch.handleUserMessage('room-general', text3, sent3.result)
+  await waitIdle(orch)
+  await orch.waitForRoomMaintenance('room-general')
+  const newBinding = JSON.parse(readFileSync(join(h.dataDir, 'agent-bindings.json'), 'utf8')).bindings['room-general:emp-eula']
+  assert.ok(newBinding.sessionId && newBinding.sessionId !== bindingBefore.sessionId, 'next turn uses a fresh DSH session')
+  assert.equal(newBinding.handoffSummaryPath, null, 'handoff injection is consumed once')
+  const newSessionEvents = h.fake.logs.get(newBinding.sessionId) || []
+  const firstUserEvent = newSessionEvents.find(ev => ev.type === 'user/message')
+  assert.ok(firstUserEvent, 'fresh session received a prompt')
+  const promptText = JSON.stringify(firstUserEvent.data)
+  assert.match(promptText, /上一阶段交接摘要/)
+  assert.match(promptText, /阶段总结标题/)
+  snap = await h.store.snapshot()
+  room = snap.state.rooms.find(r => r.id === 'room-general')
+  assert.ok(room.summaryAfterRound >= 2, 'rollover summary records the covered rounds')
+})
+
+test('unmentioned "开始新任务" still summarizes and rotates members; reset fences an in-flight summary', async () => {
+  const h = makeHarness()
+  const ws = join(h.dir, 'new-task-workspace')
+  mkdirSync(ws, { recursive: true })
+  await h.pk.ensureInit(ws, { name: '新任务项目' })
+  const originalGet = h.ctx.get
+  let summaryCalls = 0
+  h.ctx.get = name => name === 'llm' ? {
+    async resolveModelInfo() { return { context: { contextWindow: 100000 } } },
+    async *stream() {
+      summaryCalls += 1
+      yield { type: 'text-delta', text: JSON.stringify({ title: '新任务阶段', summary: '新任务阶段总结', requirements: [], decisions: [], progress: [], openItems: [], nextSteps: [], risks: [] }) }
+      yield { type: 'finish', reason: { kind: 'end' } }
+    },
+  } : originalGet(name)
+  const orch = h.makeOrchestrator()
+  await h.store.command('room.update', { roomId: 'room-general', patch: { workspacePath: ws, projectId: '', summaryEnabled: true, summaryIntervalRounds: 100, summaryModel: null, sessionTokenPercent: 50 } })
+  const sent = await h.store.command('message.send', { roomId: 'room-general', text: '开始新任务', availabilityIds: ['emp-eula'] })
+  assert.deepEqual(sent.result.targets, [], 'the fixture message mentions nobody')
+  await orch.handleUserMessage('room-general', '开始新任务', sent.result)
+  await waitIdle(orch)
+  await orch.waitForRoomMaintenance('room-general')
+  let snap = await h.store.snapshot()
+  let room = snap.state.rooms.find(r => r.id === 'room-general')
+  assert.equal(summaryCalls, 1)
+  assert.equal(room.summaryAfterRound, room.humanRounds)
+  assert.ok(room.summaryLastPath && room.summaryLastPath.startsWith('summaries/'))
+  let bindings = JSON.parse(readFileSync(join(h.dataDir, 'agent-bindings.json'), 'utf8'))
+  for (const m of room.members) assert.ok(bindings.bindings[`room-general:${m.employeeId}`].handoffSummaryPath, 'all members receive handoff binding without an @ mention')
+
+  // Reset while a summary model stream is in flight: the old job must not mark
+  // the round summarized, rotate, or write archive after reset.
+  const h2 = makeHarness()
+  const ws2 = join(h2.dir, 'race-workspace')
+  mkdirSync(ws2, { recursive: true })
+  await h2.pk.ensureInit(ws2, { name: '竞态项目' })
+  const orig2 = h2.ctx.get
+  let releaseStream
+  let startedResolve
+  const started = new Promise(res => { startedResolve = res })
+  const gate = new Promise(res => { releaseStream = res })
+  h2.ctx.get = name => name === 'llm' ? {
+    async resolveModelInfo() { return { context: { contextWindow: 100000 } } },
+    async *stream() {
+      startedResolve()
+      await gate
+      yield { type: 'text-delta', text: JSON.stringify({ title: '旧任务总结', summary: '旧任务', requirements: [], decisions: [], progress: [], openItems: [], nextSteps: [], risks: [] }) }
+      yield { type: 'finish', reason: { kind: 'end' } }
+    },
+  } : orig2(name)
+  const orch2 = h2.makeOrchestrator()
+  await h2.store.command('room.update', { roomId: 'room-general', patch: { workspacePath: ws2, projectId: '', summaryEnabled: true, summaryIntervalRounds: 1, summaryModel: null, sessionTokenPercent: 50 } })
+  const sent2 = await h2.store.command('message.send', { roomId: 'room-general', text: '开始新任务', availabilityIds: ['emp-eula'] })
+  await orch2.handleUserMessage('room-general', '开始新任务', sent2.result)
+  await started
+  orch2.resetForNewState()
+  releaseStream()
+  await new Promise(r => setTimeout(r, 40))
+  await orch2.waitForRoomMaintenance('room-general')
+  const snap2 = await h2.store.snapshot()
+  const room2 = snap2.state.rooms.find(r => r.id === 'room-general')
+  assert.equal(Number(room2.summaryAfterRound) || 0, 0, 'reset invalidated the in-flight summary before it could commit')
+  assert.ok(!room2.summaryLastPath)
+  assert.equal(orch2.roomMaintenance.size, 0)
+  assert.equal(orch2.summaryFailureNotified.size, 0)
+  let hasSummary = false
+  try { hasSummary = (await h2.pk.overview(ws2)).files.some(f => f.path.startsWith('summaries/')) } catch { hasSummary = false }
+  assert.equal(hasSummary, false)
+})
+
+test('reset during a delayed summary file write removes the orphan archive; reset during a failed stream suppresses stale failure messages', async () => {
+  const h = makeHarness()
+  const ws = join(h.dir, 'delayed-write-workspace')
+  mkdirSync(ws, { recursive: true })
+  await h.pk.ensureInit(ws, { name: '延迟写入项目' })
+  const origGet = h.ctx.get
+  h.ctx.get = name => name === 'llm' ? {
+    async resolveModelInfo() { return { context: { contextWindow: 100000 } } },
+    async *stream() {
+      yield { type: 'text-delta', text: JSON.stringify({ title: '延迟写入', summary: '即将写入但会被重置', requirements: [], decisions: [], progress: [], openItems: [], nextSteps: [], risks: [] }) }
+      yield { type: 'finish', reason: { kind: 'end' } }
+    },
+  } : origGet(name)
+  let releaseWrite
+  let markWriteStarted
+  const writeStarted = new Promise(resolve => { markWriteStarted = resolve })
+  const gate = new Promise(resolve => { releaseWrite = resolve })
+  const originalWrite = h.pk.writeGroupSummary.bind(h.pk)
+  let writeCalls = 0
+  h.pk.writeGroupSummary = async (...args) => {
+    writeCalls += 1
+    markWriteStarted()
+    await gate
+    return originalWrite(...args)
+  }
+  let markCleanup
+  const cleanupDone = new Promise(resolve => { markCleanup = resolve })
+  let cleanupCalls = 0
+  const originalRemove = h.pk.removeGroupSummary.bind(h.pk)
+  h.pk.removeGroupSummary = async (...args) => {
+    const out = await originalRemove(...args)
+    cleanupCalls += 1
+    markCleanup()
+    return out
+  }
+  const orch = h.makeOrchestrator()
+  await h.store.command('room.update', { roomId: 'room-general', patch: { workspacePath: ws, projectId: '', summaryEnabled: true, summaryIntervalRounds: 1, summaryModel: null, sessionTokenPercent: 50 } })
+  const sent = await h.store.command('message.send', { roomId: 'room-general', text: '开始新任务', availabilityIds: ['emp-eula'] })
+  await orch.handleUserMessage('room-general', '开始新任务', sent.result)
+  await writeStarted
+  assert.equal(writeCalls, 1)
+  orch.resetForNewState()
+  releaseWrite()
+  await Promise.race([cleanupDone, new Promise(resolve => setTimeout(resolve, 5000))])
+  assert.equal(cleanupCalls, 1, 'the archive created after reset is removed through the safe cleanup API')
+  assert.deepEqual(readdirSync(join(ws, '.project', 'summaries')), [], 'no orphan summary file remains after reset')
+  const snap = await h.store.snapshot()
+  assert.equal(Number(snap.state.rooms.find(r => r.id === 'room-general').summaryAfterRound) || 0, 0)
+
+  const h2 = makeHarness()
+  const ws2 = join(h2.dir, 'failure-race-workspace')
+  mkdirSync(ws2, { recursive: true })
+  await h2.pk.ensureInit(ws2, { name: '失败竞态项目' })
+  const orig2 = h2.ctx.get
+  let releaseError
+  let markStreamStarted
+  const streamStarted = new Promise(resolve => { markStreamStarted = resolve })
+  const errorGate = new Promise(resolve => { releaseError = resolve })
+  h2.ctx.get = name => name === 'llm' ? {
+    async resolveModelInfo() { return { context: { contextWindow: 100000 } } },
+    async *stream() {
+      markStreamStarted()
+      await errorGate
+      throw new Error('late summary failure after reset')
+    },
+  } : orig2(name)
+  const orch2 = h2.makeOrchestrator()
+  await h2.store.command('room.update', { roomId: 'room-general', patch: { workspacePath: ws2, projectId: '', summaryEnabled: true, summaryIntervalRounds: 1, summaryModel: null, sessionTokenPercent: 50 } })
+  const sent2 = await h2.store.command('message.send', { roomId: 'room-general', text: '开始新任务', availabilityIds: ['emp-eula'] })
+  await orch2.handleUserMessage('room-general', '开始新任务', sent2.result)
+  await streamStarted
+  orch2.resetForNewState()
+  releaseError()
+  await new Promise(resolve => setTimeout(resolve, 250))
+  const snap2 = await h2.store.snapshot()
+  assert.equal(snap2.state.messages.some(m => String(m.content || '').includes('群聊自动总结失败')), false, 'a stale failure must not add a system message after reset')
+  assert.equal(orch2.summaryFailureNotified.size, 0)
+  assert.equal(Number(snap2.state.rooms.find(r => r.id === 'room-general').summaryAfterRound) || 0, 0)
+})
+
+test('a failed room.summaryDone commit with an active maintenance token removes the just-written archive and reports failure', async () => {
+  const h = makeHarness()
+  const ws = join(h.dir, 'commit-failure-workspace')
+  mkdirSync(ws, { recursive: true })
+  await h.pk.ensureInit(ws, { name: '提交失败项目' })
+  const origGet = h.ctx.get
+  h.ctx.get = name => name === 'llm' ? {
+    async resolveModelInfo() { return { context: { contextWindow: 100000 } } },
+    async *stream() {
+      yield { type: 'text-delta', text: JSON.stringify({ title: '不会登记的总结', summary: '提交失败后应清理', requirements: [], decisions: [], progress: [], openItems: [], nextSteps: [], risks: [] }) }
+      yield { type: 'finish', reason: { kind: 'end' } }
+    },
+  } : origGet(name)
+  const orch = h.makeOrchestrator()
+  await h.store.command('room.update', { roomId: 'room-general', patch: { workspacePath: ws, projectId: '', summaryEnabled: true, summaryIntervalRounds: 1, summaryModel: null, sessionTokenPercent: 50 } })
+  const originalCommand = h.store.command.bind(h.store)
+  let commitAttempts = 0
+  h.store.command = async (name, payload, options) => {
+    if (name === 'room.summaryDone') {
+      commitAttempts += 1
+      throw new Error('simulated summaryDone commit failure')
+    }
+    return originalCommand(name, payload, options)
+  }
+  const sent = await h.store.command('message.send', { roomId: 'room-general', text: '开始新任务', availabilityIds: ['emp-eula'] })
+  await orch.handleUserMessage('room-general', '开始新任务', sent.result)
+  await orch.waitForRoomMaintenance('room-general')
+  assert.equal(commitAttempts, 1)
+  assert.deepEqual(readdirSync(join(ws, '.project', 'summaries')), [], 'failed summaryDone must not leave an orphan archive even while the maintenance token is active')
+  const snap = await h.store.snapshot()
+  const room = snap.state.rooms.find(r => r.id === 'room-general')
+  assert.ok(!room.summaryLastPath)
+  assert.equal(Number(room.summaryAfterRound) || 0, 0)
+  assert.equal(snap.state.messages.some(m => String(m.content || '').includes('群聊自动总结失败')), true, 'the active failure is still reported in the room')
+})
+
+test('context overflow auto-rescues an employee to a fresh session with bounded handoff and one retry', async () => {
+  const h = makeHarness()
+  const ws = join(h.dir, 'overflow-rescue-workspace')
+  mkdirSync(ws, { recursive: true })
+  await h.pk.ensureInit(ws, { name: '上下文救援项目' })
+  await h.store.command('room.update', { roomId: 'room-general', patch: { workspacePath: ws, projectId: '', summaryEnabled: true, summaryIntervalRounds: 100, sessionTokenPercent: 50 } })
+  const orch = h.makeOrchestrator()
+  h.fake.behaviors.push('error:400 {"code":"context_length_exceeded","message":"prompt is too long: your prompt exceeds the model\'s context window"}', 'ok')
+  orch.enqueueTurn({ roomId: 'room-general', employeeId: 'emp-eula', userText: '请清理并继续当前任务' })
+  await waitIdle(orch)
+  const snap = await h.store.snapshot()
+  const systemNotices = snap.state.messages.filter(m => m.type === 'system').map(m => m.content).join('\n')
+  assert.match(systemNotices, /上下文超限，已换新会话/)
+  assert.match(systemNotices, /将自动在新会话重试当前任务/)
+  assert.ok(snap.state.messages.some(m => m.type === 'assistant' && String(m.content || '').includes('假回复：ok')), 'the fresh session completes the retried turn')
+  assert.equal(snap.state.runtimeFaults && snap.state.runtimeFaults['emp-eula'], undefined, 'rescue clears the old overflow fault')
+  const bindings = JSON.parse(readFileSync(join(h.dataDir, 'agent-bindings.json'), 'utf8'))
+  const binding = bindings.bindings['room-general:emp-eula']
+  const archived = (bindings.archives || []).find(a => a.employeeId === 'emp-eula' && a.reason === 'context_overflow')
+  assert.ok(archived && archived.sessionId, 'the overfull DSH session is archived')
+  assert.ok(binding.sessionId && binding.sessionId !== archived.sessionId, 'the retried turn uses a brand-new DSH session')
+  const handoffFiles = readdirSync(join(ws, '.project', 'summaries'))
+  assert.ok(handoffFiles.some(f => f.startsWith('rescue-')), 'a rescue handoff was written inside the project summaries folder')
+  const promptText = JSON.stringify((h.fake.logs.get(binding.sessionId) || []).find(ev => ev.type === 'user/message'))
+  assert.match(promptText, /会话救援交接/, 'the new session receives the bounded rescue handoff')
+  assert.match(promptText, /当前任务卡/, 'the handoff includes project/system anchors')
+})
+
+test('manual session rescue rotates a healthy or stuck employee, archives the old session, and the next turn uses a fresh session', async () => {
+  const h = makeHarness()
+  const ws = join(h.dir, 'manual-rescue-workspace')
+  mkdirSync(ws, { recursive: true })
+  await h.pk.ensureInit(ws, { name: '手动救援项目' })
+  await h.store.command('room.update', { roomId: 'room-general', patch: { workspacePath: ws, projectId: '', summaryEnabled: false, summaryIntervalRounds: 100, sessionTokenPercent: 50 } })
+  const orch = h.makeOrchestrator()
+  h.fake.behaviors.push('ok')
+  orch.enqueueTurn({ roomId: 'room-general', employeeId: 'emp-eula', userText: '先做一轮' })
+  await waitIdle(orch)
+  const before = (await h.store.snapshot()).state
+  const oldBindings = JSON.parse(readFileSync(join(h.dataDir, 'agent-bindings.json'), 'utf8'))
+  const oldBinding = oldBindings.bindings['room-general:emp-eula']
+  assert.ok(oldBinding.sessionId)
+  const result = await orch.rescueEmployeeSession('room-general', 'emp-eula')
+  assert.equal(result.ok, true)
+  assert.equal(result.archivedSessionId, oldBinding.sessionId)
+  let bindings = JSON.parse(readFileSync(join(h.dataDir, 'agent-bindings.json'), 'utf8'))
+  let binding = bindings.bindings['room-general:emp-eula']
+  assert.equal(binding.sessionId, undefined, 'rescue removes the old active session')
+  assert.ok(binding.handoffSummaryPath, 'manual rescue produces a handoff')
+  assert.ok(bindings.archives.some(a => a.sessionId === oldBinding.sessionId && a.reason === 'manual'))
+  const after = await h.store.snapshot()
+  assert.ok(after.state.messages.some(m => m.type === 'system' && String(m.content || '').includes('换新 DSH 会话')))
+  assert.equal(after.state.runtimeFaults && after.state.runtimeFaults['emp-eula'], undefined)
+  h.fake.behaviors.push('ok')
+  orch.enqueueTurn({ roomId: 'room-general', employeeId: 'emp-eula', userText: '换新后继续' })
+  await waitIdle(orch)
+  bindings = JSON.parse(readFileSync(join(h.dataDir, 'agent-bindings.json'), 'utf8'))
+  binding = bindings.bindings['room-general:emp-eula']
+  assert.ok(binding.sessionId && binding.sessionId !== oldBinding.sessionId, 'the next turn creates a fresh session')
+  assert.equal(binding.handoffSummaryPath, null, 'the handoff is consumed by the first fresh-session turn')
+  assert.equal(before.employees.find(e => e.id === 'emp-eula').name, '优菈')
+})
+
+test('summary commit compensation preserves an archive when state verification fails, then verifies and cleans it later', async () => {
+  const h = makeHarness()
+  const ws = join(h.dir, 'uncertain-state-workspace')
+  mkdirSync(ws, { recursive: true })
+  await h.pk.ensureInit(ws, { name: '状态未知补偿项目' })
+  const origGet = h.ctx.get
+  h.ctx.get = name => name === 'llm' ? {
+    async resolveModelInfo() { return { context: { contextWindow: 100000 } } },
+    async *stream() {
+      yield { type: 'text-delta', text: JSON.stringify({ title: '状态未知总结', summary: '尚未确认是否已登记', requirements: [], decisions: [], progress: [], openItems: [], nextSteps: [], risks: [] }) }
+      yield { type: 'finish', reason: { kind: 'end' } }
+    },
+  } : origGet(name)
+  const orch = h.makeOrchestrator()
+  await h.store.command('room.update', { roomId: 'room-general', patch: { workspacePath: ws, projectId: '', summaryEnabled: true, summaryIntervalRounds: 1, summaryModel: null, sessionTokenPercent: 50 } })
+  const originalSnapshot = h.store.snapshot.bind(h.store)
+  let snapshotUnavailable = false
+  h.store.snapshot = async (...args) => {
+    if (snapshotUnavailable) throw new Error('simulated snapshot IO failure')
+    return originalSnapshot(...args)
+  }
+  const originalCommand = h.store.command.bind(h.store)
+  h.store.command = async (name, payload, options) => {
+    if (name === 'room.summaryDone') {
+      snapshotUnavailable = true
+      throw new Error('simulated summaryDone commit failure')
+    }
+    return originalCommand(name, payload, options)
+  }
+  const sent = await h.store.command('message.send', { roomId: 'room-general', text: '开始新任务', availabilityIds: ['emp-eula'] })
+  await orch.handleUserMessage('room-general', '开始新任务', sent.result)
+  await orch.waitForRoomMaintenance('room-general')
+  let bindings = JSON.parse(readFileSync(join(h.dataDir, 'agent-bindings.json'), 'utf8'))
+  const queued = (bindings.summaryCleanup || []).find(e => e.roomId === 'room-general')
+  assert.ok(queued && queued.verify === true, 'unknown registration state queues a verify-before-delete entry')
+  assert.equal(readdirSync(join(ws, '.project', 'summaries')).length, 1, 'the archive is preserved while its registration is unknown')
+
+  snapshotUnavailable = false
+  let cleaned = false
+  for (let i = 0; i < 50; i++) {
+    await new Promise(resolve => setTimeout(resolve, 100))
+    bindings = JSON.parse(readFileSync(join(h.dataDir, 'agent-bindings.json'), 'utf8'))
+    if (!(bindings.summaryCleanup || []).length) { cleaned = true; break }
+  }
+  assert.equal(cleaned, true, 'delayed verification retries and clears the cleanup queue')
+  assert.deepEqual(readdirSync(join(ws, '.project', 'summaries')), [], 'the unregistered archive is deleted only after state can be verified')
+})
+
+test('failed orphan-summary deletion is persisted in the cleanup queue and retried successfully', async () => {
+  const h = makeHarness()
+  const ws = join(h.dir, 'cleanup-retry-workspace')
+  mkdirSync(ws, { recursive: true })
+  await h.pk.ensureInit(ws, { name: '删除重试项目' })
+  const origGet = h.ctx.get
+  h.ctx.get = name => name === 'llm' ? {
+    async resolveModelInfo() { return { context: { contextWindow: 100000 } } },
+    async *stream() {
+      yield { type: 'text-delta', text: JSON.stringify({ title: '删除重试总结', summary: '删除失败后重试', requirements: [], decisions: [], progress: [], openItems: [], nextSteps: [], risks: [] }) }
+      yield { type: 'finish', reason: { kind: 'end' } }
+    },
+  } : origGet(name)
+  const orch = h.makeOrchestrator()
+  await h.store.command('room.update', { roomId: 'room-general', patch: { workspacePath: ws, projectId: '', summaryEnabled: true, summaryIntervalRounds: 1, summaryModel: null, sessionTokenPercent: 50 } })
+  const originalCommand = h.store.command.bind(h.store)
+  h.store.command = async (name, payload, options) => {
+    if (name === 'room.summaryDone') throw new Error('simulated summaryDone commit failure')
+    return originalCommand(name, payload, options)
+  }
+  const originalRemove = h.pk.removeGroupSummary.bind(h.pk)
+  let removeAttempts = 0
+  h.pk.removeGroupSummary = async (...args) => {
+    removeAttempts += 1
+    if (removeAttempts === 1) throw new Error('simulated remove failure')
+    return originalRemove(...args)
+  }
+  const sent = await h.store.command('message.send', { roomId: 'room-general', text: '开始新任务', availabilityIds: ['emp-eula'] })
+  await orch.handleUserMessage('room-general', '开始新任务', sent.result)
+  await orch.waitForRoomMaintenance('room-general')
+  let bindings = JSON.parse(readFileSync(join(h.dataDir, 'agent-bindings.json'), 'utf8'))
+  const queued = (bindings.summaryCleanup || []).find(e => e.roomId === 'room-general')
+  assert.ok(queued && queued.verify === false, 'a failed deletion is queued after registration has been confirmed absent')
+  assert.equal(readdirSync(join(ws, '.project', 'summaries')).length, 1)
+  let cleaned = false
+  for (let i = 0; i < 50; i++) {
+    await new Promise(resolve => setTimeout(resolve, 100))
+    bindings = JSON.parse(readFileSync(join(h.dataDir, 'agent-bindings.json'), 'utf8'))
+    if (!(bindings.summaryCleanup || []).length) { cleaned = true; break }
+  }
+  assert.equal(cleaned, true)
+  assert.ok(removeAttempts >= 2, 'the pending cleanup retries deletion')
+  assert.deepEqual(readdirSync(join(ws, '.project', 'summaries')), [])
+})
+
+test('pending summary cleanup matches both workspace and relative path, not path alone across workspaces', async () => {
+  const h = makeHarness()
+  const wsA = join(h.dir, 'cleanup-workspace-a')
+  const wsB = join(h.dir, 'cleanup-workspace-b')
+  mkdirSync(wsA, { recursive: true })
+  mkdirSync(wsB, { recursive: true })
+  await h.pk.ensureInit(wsA, { name: '清理工作区 A' })
+  await h.pk.ensureInit(wsB, { name: '清理工作区 B' })
+  await h.store.command('room.update', { roomId: 'room-general', patch: { workspacePath: wsB, projectId: '', summaryEnabled: false, summaryIntervalRounds: 100, sessionTokenPercent: 50 } })
+  await h.store.command('message.send', { roomId: 'room-general', text: '记录一条消息', availabilityIds: [] })
+  await h.store.command('room.roundDone', { roomId: 'room-general' })
+  const snap = await h.store.snapshot()
+  const userMessage = snap.state.messages.filter(m => m.roomId === 'room-general' && m.type === 'user').at(-1)
+  await h.store.command('room.summaryDone', { roomId: 'room-general', round: 1, messageId: userMessage.id, path: 'summaries/shared.md', title: 'B 项目同名摘要' })
+  await h.pk.writeGroupSummary(wsA, { filename: 'shared.md', content: '# A 工作区待清理的孤儿摘要' })
+  const bindingsFile = join(h.dataDir, 'agent-bindings.json')
+  const bindings = existsSync(bindingsFile) ? JSON.parse(readFileSync(bindingsFile, 'utf8')) : { version: 1, bindings: {}, archives: [] }
+  bindings.summaryCleanup = [{ workspacePath: wsA, path: 'summaries/shared.md', roomId: 'room-general', verify: true, attempts: 0, createdAt: Date.now() }]
+  writeFileSync(bindingsFile, JSON.stringify(bindings, null, 2))
+  const orch = h.makeOrchestrator()
+  const fileA = join(wsA, '.project', 'summaries', 'shared.md')
+  let cleaned = false
+  for (let i = 0; i < 50; i++) {
+    await new Promise(resolve => setTimeout(resolve, 100))
+    const current = JSON.parse(readFileSync(bindingsFile, 'utf8'))
+    if (!(current.summaryCleanup || []).length) { cleaned = true; break }
+  }
+  orch.disposeAll()
+  assert.equal(cleaned, true)
+  assert.equal(existsSync(fileA), false, 'B workspace registering the same relative path must not protect A workspace orphan file')
+  const after = await h.store.snapshot()
+  const room = after.state.rooms.find(r => r.id === 'room-general')
+  assert.equal(room.summaryLastPath, 'summaries/shared.md', 'B workspace registration remains intact')
 })
