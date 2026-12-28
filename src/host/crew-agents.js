@@ -171,17 +171,18 @@ export class CrewOrchestrator {
     this.logger = logger
     this.dataDir = dataDir
     this.bindingsFile = join(dataDir, 'agent-bindings.json')
-    this.bindings = { version: 1, bindings: {}, archives: [], summaryCleanup: [] }
+    this.bindings = { version: 1, bindings: {}, archives: [], summaryCleanup: [], statusCleanup: [] }
     this.roomMaintenance = new Map()
     this.summaryFailureNotified = new Set()
     this.summaryCleanupTimer = null
+    this.statusRemoveRetries = new Map()
     this.maintenanceEpoch = 0
     this.handles = new Map() // key -> { handle, fingerprint, sessionId }
     this.queues = new Map() // key -> pending tasks
     this.loops = new Map() // key -> drain promise
     this.active = new Map() // key -> current run
     this.runsBySession = new Map() // sessionId -> run
-    this.chains = new Map() // E6: chainId -> { id, roomId, limit, turns, visited, active, createdAt }
+    this.chains = new Map() // E6/R12: chainId -> { id, roomId, limit, handoffs, active, human, ... }
     this.pendingHitl = new Map() // E6.5: requestId -> pending approval/question entry (process-local)
     this.disposed = false
     // R07: reset/unload advances the epoch; queued/running turns from an older
@@ -189,6 +190,7 @@ export class CrewOrchestrator {
     this.epoch = 0
     this.#loadBindings()
     if (Array.isArray(this.bindings.summaryCleanup) && this.bindings.summaryCleanup.length) this.#scheduleSummaryCleanupRetry()
+    this.#restoreStatusCleanupRetries()
   }
 
   #warn(text) {
@@ -204,6 +206,7 @@ export class CrewOrchestrator {
           version: 1, bindings: parsed.bindings,
           archives: Array.isArray(parsed.archives) ? parsed.archives : [],
           summaryCleanup: Array.isArray(parsed.summaryCleanup) ? parsed.summaryCleanup : [],
+          statusCleanup: Array.isArray(parsed.statusCleanup) ? parsed.statusCleanup : [],
         }
       }
     } catch (err) { this.#warn(`bindings load failed: ${formatError(err)}`) }
@@ -549,6 +552,7 @@ export class CrewOrchestrator {
     this.disposed = true
     this.epoch += 1
     this.maintenanceEpoch += 1
+    this.#clearStatusRemoveRetries()
     if (this.summaryCleanupTimer) { try { clearTimeout(this.summaryCleanupTimer) } catch { /* ignore */ } this.summaryCleanupTimer = null }
     this.roomMaintenance.clear()
     this.summaryFailureNotified.clear()
@@ -579,6 +583,7 @@ export class CrewOrchestrator {
   resetForNewState() {
     this.epoch += 1
     this.maintenanceEpoch += 1
+    this.#clearStatusRemoveRetries()
     this.roomMaintenance.clear()
     this.summaryFailureNotified.clear()
     for (const list of this.queues.values()) for (const task of list) this.#releaseChain(task)
@@ -598,8 +603,10 @@ export class CrewOrchestrator {
     this.handles.clear()
     this.runsBySession.clear()
     const pendingSummaryCleanup = Array.isArray(this.bindings.summaryCleanup) ? this.bindings.summaryCleanup : []
-    this.bindings = { version: 1, bindings: {}, archives: [], summaryCleanup: pendingSummaryCleanup }
+    const pendingStatusCleanup = Array.isArray(this.bindings.statusCleanup) ? this.bindings.statusCleanup : []
+    this.bindings = { version: 1, bindings: {}, archives: [], summaryCleanup: pendingSummaryCleanup, statusCleanup: pendingStatusCleanup }
     this.#saveBindings()
+    this.#restoreStatusCleanupRetries()
     return { epoch: this.epoch }
   }
 
@@ -823,14 +830,15 @@ export class CrewOrchestrator {
       try { preset = String(pp.current(agent.session) || '').trim() } catch { /* fall through */ }
     }
     if (!preset) return false
-    if (preset === 'danger-full-access') return true
-    if (pp && typeof pp.resolve === 'function') {
-      try {
-        const spec = pp.resolve(preset)
-        if (spec && spec.sandbox === 'danger-full-access') return true
-      } catch { /* unknown/custom preset: keep approval required */ }
-    }
-    return false
+    // Full access is exactly sandbox=danger-full-access + approval=never.
+    // A custom preset may use the danger sandbox but still require approval
+    // (ask/required); skipping HITL there would bypass DSH policy. Unknown or
+    // unresolvable presets are fail-closed (keep approval required).
+    if (!pp || typeof pp.resolve !== 'function') return false
+    try {
+      const spec = pp.resolve(preset)
+      return Boolean(spec && spec.sandbox === 'danger-full-access' && spec.approval === 'never')
+    } catch { return false }
   }
 
   async #requireCrewApproval(exec, toolName, reason, room) {
@@ -954,7 +962,7 @@ export class CrewOrchestrator {
       const sessionId = agent && agent.session && agent.session.id
       if (!sessionId) return
       const run = this.runsBySession.get(sessionId)
-      if (!run || run.finished || run.turnEnded || this.#isObsolete(run)) return
+      if (!run || run.finished || this.#isObsolete(run)) return
       if (!frame || frame.type !== 'chunk') return
       this.#appendLiveChunk(run, frame.chunk)
     } catch (err) { this.#warn(`assistant stream handling failed: ${formatError(err)}`) }
@@ -1030,12 +1038,7 @@ export class CrewOrchestrator {
     try {
       const run = this.runsBySession.get(session.id)
       if (!run || run.finished || this.#isObsolete(run)) return
-      // Only the Crew-started turn belongs to the room. Any later turn in the
-      // same DSH session (for example a user message typed in the native
-      // conversation after the reply) must never overwrite what is reported
-      // back to the group chat.
-      if (event.type === 'turn/end') { run.turnEnded = true; return }
-      if (run.turnEnded) return
+      if (event.type === 'turn/end') return
       if (event.type === 'assistant/chunk' || event.type === 'assistant/live-chunk') {
         this.#appendLiveChunk(run, event.data && event.data.chunk)
       } else if (event.type === 'tool/call') {
@@ -1080,6 +1083,28 @@ export class CrewOrchestrator {
     this.store.command('message.status.patch', { id: run.statusId, patch }).catch(() => {})
   }
 
+  #noteWaitingForChildren(run) {
+    const text = '已委派子代理/后台任务，保持值守等待完成；收到结果后会继续汇总回复。'
+    if (!run || run.finished || run.liveLog.some(entry => entry && entry.kind === 'note' && entry.text === text)) return
+    run.liveLog.push({ kind: 'note', text })
+    this.#trimLiveLog(run)
+    this.#scheduleStatusPatch(run, { statusKind: 'thinking', liveLog: this.#liveLogSnapshot(run) }, 0)
+  }
+
+  #activeOwnedJobs(sessionId) {
+    try {
+      const jobs = this.ctx.get('jobs')
+      if (!jobs || typeof jobs.list !== 'function') return []
+      const list = jobs.list(sessionId)
+      return Array.isArray(list)
+        ? list.filter(job => job && job.owner === sessionId && (job.status === 'running' || job.status === 'stopping'))
+        : []
+    } catch (err) {
+      this.#warn(`list owned jobs failed: ${formatError(err)}`)
+      return []
+    }
+  }
+
   async #addSystem(roomId, content, tone = 'danger', minRank = 0, options = undefined) {
     await this.store.command('message.system.add', { roomId, content, tone, minRank }, options).catch(err => this.#warn(`system message failed: ${formatError(err)}`))
   }
@@ -1087,8 +1112,95 @@ export class CrewOrchestrator {
   async #removeStatus(run) {
     if (!run.statusId) return
     const id = run.statusId
-    run.statusId = null
-    await this.store.command('message.status.remove', { id }).catch(() => {})
+    try {
+      await this.store.command('message.status.remove', { id })
+      if (run.statusId === id) run.statusId = null
+      this.#dropStatusCleanup(id)
+      const pending = this.statusRemoveRetries.get(id)
+      if (pending && pending.timer) { try { clearTimeout(pending.timer) } catch { /* ignore */ } }
+      this.statusRemoveRetries.delete(id)
+    } catch (err) {
+      // Keep statusId so the UI row can still be removed later; a transient
+      // persistence failure must not strand a permanent "thinking" status.
+      this.#warn(`status remove failed, will retry: ${formatError(err)}`)
+      let pending = this.statusRemoveRetries.get(id)
+      if (!pending) {
+        pending = { id, attempts: 0, timer: null, run }
+        this.statusRemoveRetries.set(id, pending)
+      }
+      pending.run = run
+      this.#queueStatusCleanup(id)
+      this.#scheduleStatusRemoveRetry(pending)
+    }
+  }
+
+  #queueStatusCleanup(id) {
+    const list = Array.isArray(this.bindings.statusCleanup) ? this.bindings.statusCleanup : []
+    if (!list.includes(id)) {
+      list.push(id)
+      this.bindings.statusCleanup = list
+      this.#saveBindings()
+    }
+  }
+
+  #dropStatusCleanup(id) {
+    const list = Array.isArray(this.bindings.statusCleanup) ? this.bindings.statusCleanup : []
+    const next = list.filter(value => value !== id)
+    if (next.length !== list.length) {
+      this.bindings.statusCleanup = next
+      this.#saveBindings()
+    }
+  }
+
+  // Durable compensation for status rows whose remove command failed. IDs are
+  // persisted even after the per-process attempt budget is exhausted; startup,
+  // state reset and the next room maintenance re-arm them (status rows are
+  // transient, so a missing row in a fresh process is an idempotent no-op).
+  #restoreStatusCleanupRetries(resetExhausted = false) {
+    const ids = Array.isArray(this.bindings.statusCleanup) ? this.bindings.statusCleanup : []
+    for (const id of ids) {
+      if (typeof id !== 'string' || !id) continue
+      let pending = this.statusRemoveRetries.get(id)
+      if (!pending) {
+        pending = { id, attempts: 0, timer: null, run: null }
+        this.statusRemoveRetries.set(id, pending)
+      } else if (resetExhausted && !pending.timer && pending.attempts >= 5) {
+        pending.attempts = 0
+      }
+      if (!pending.timer) this.#scheduleStatusRemoveRetry(pending)
+    }
+  }
+
+  #scheduleStatusRemoveRetry(pending) {
+    if (this.disposed || !pending || pending.timer) return
+    if (pending.attempts >= 5) {
+      this.#warn(`status remove retries paused for ${pending.id}; retained for maintenance/startup cleanup`)
+      return
+    }
+    pending.attempts += 1
+    const delay = Math.min(1000, 50 * (2 ** (pending.attempts - 1)))
+    pending.timer = setTimeout(async () => {
+      pending.timer = null
+      if (this.disposed) return
+      try {
+        await this.store.command('message.status.remove', { id: pending.id })
+        if (pending.run && pending.run.statusId === pending.id) pending.run.statusId = null
+        this.#dropStatusCleanup(pending.id)
+        if (this.statusRemoveRetries.get(pending.id) === pending) this.statusRemoveRetries.delete(pending.id)
+      } catch (err) {
+        this.#warn(`status remove retry failed: ${formatError(err)}`)
+        this.#queueStatusCleanup(pending.id)
+        if (this.statusRemoveRetries.get(pending.id) === pending) this.#scheduleStatusRemoveRetry(pending)
+      }
+    }, delay)
+    if (typeof pending.timer.unref === 'function') pending.timer.unref()
+  }
+
+  #clearStatusRemoveRetries() {
+    for (const pending of this.statusRemoveRetries.values()) {
+      if (pending && pending.timer) { try { clearTimeout(pending.timer) } catch { /* ignore */ } pending.timer = null }
+    }
+    this.statusRemoveRetries.clear()
   }
 
   // ── one agent turn ────────────────────────────────────────────────────────
@@ -1191,7 +1303,63 @@ export class CrewOrchestrator {
       runReachedModel = true
       handle.agent.followup(userMessage)
       if (lastMessageId) this.#setBinding(key, { ...(this.#getBinding(key) || {}), cursorMessageId: lastMessageId, updatedAt: Date.now(), handoffSummaryPath: null, handoffInline: null })
-      await handle.agent.whenIdle()
+      // DSH subagents and background jobs are asynchronous: the employee's
+      // first turn ends after starting them, and the runtime later wakes the
+      // idle agent with a follow-up turn carrying their completion notice.
+      // Keep the Crew run active while any subagent tree work / owned job is
+      // still pending, and collect all those turns as one employee reply.
+      const subagents = this.ctx.get('subagents')
+      let multiTurn = false
+      let sawActiveJobs = false
+      let waitFailures = 0
+      let lastWaitError = null
+      for (;;) {
+        await handle.agent.whenIdle()
+        if (this.#isObsolete(run)) return
+        const idleSeq = handle.agent.session.seq
+        let beforeChildren = 0
+        try {
+          if (subagents && typeof subagents.capacityOf === 'function') beforeChildren = Number(subagents.capacityOf(handle.agent)?.running) || 0
+        } catch { /* capacity is advisory */ }
+        if ((beforeChildren > 0 || this.#activeOwnedJobs(handle.agent.session.id).length > 0) && !multiTurn) {
+          this.#noteWaitingForChildren(run)
+          multiTurn = true
+        }
+        let treeWork = false
+        if (subagents && typeof subagents.waitForTreeWork === 'function') {
+          try {
+            treeWork = await subagents.waitForTreeWork(handle.agent)
+            waitFailures = 0
+            lastWaitError = null
+          } catch (err) {
+            // A failed probe is unknown state, never "settled". Retry with a
+            // delay; after repeated failures fail the run explicitly instead
+            // of finalizing a half-delegated reply.
+            waitFailures += 1
+            lastWaitError = err
+            this.#warn(`waitForTreeWork failed (${waitFailures}/5): ${formatError(err)}`)
+          }
+        }
+        if (this.#isObsolete(run)) return
+        if (waitFailures >= 5) throw new CrewError('delegation_wait_failed', `等待子代理/后台任务完成失败：${formatError(lastWaitError)}`, 503)
+        const activeJobs = this.#activeOwnedJobs(handle.agent.session.id)
+        if (activeJobs.length) sawActiveJobs = true
+        const changed = Boolean(treeWork) || waitFailures > 0 || activeJobs.length > 0 || handle.agent.status !== 'idle' || handle.agent.session.seq !== idleSeq
+        if (!changed) {
+          if (sawActiveJobs) {
+            // Give a settled background job a brief chance to wake the agent
+            // via its completion notice before concluding the turn.
+            sawActiveJobs = false
+            await new Promise(resolveWait => setTimeout(resolveWait, 250))
+            if (this.#isObsolete(run)) return
+            if (handle.agent.status !== 'idle' || handle.agent.session.seq !== idleSeq) continue
+          }
+          break
+        }
+        if (!multiTurn) this.#noteWaitingForChildren(run)
+        multiTurn = true
+        if (!treeWork) await new Promise(resolveWait => setTimeout(resolveWait, (activeJobs.length || waitFailures > 0) ? 250 : 0))
+      }
       if (this.#isObsolete(run)) return
       run.finished = true
 
@@ -1202,11 +1370,14 @@ export class CrewOrchestrator {
         this.#warn(`readEvents failed: ${readError}`)
       }
       if (this.#isObsolete(run)) return
-      // Cut the event slice at the first turn/end: that is the turn Crew
-      // started. Later turns triggered by a human typing inside the attached
-      // DSH session are not part of this room reply.
-      const firstEnd = events.findIndex(ev => ev && ev.type === 'turn/end')
-      if (firstEnd >= 0) events = events.slice(0, firstEnd + 1)
+      // If no child work was joined, keep the historical boundary: only the
+      // Crew-started turn belongs to this reply. If we actually waited on
+      // subagents/jobs, the follow-up turns they triggered are part of it; the
+      // last assistant message becomes the employee's final room reply.
+      if (!multiTurn) {
+        const firstEnd = events.findIndex(ev => ev && ev.type === 'turn/end')
+        if (firstEnd >= 0) events = events.slice(0, firstEnd + 1)
+      }
       let lastText = ''
       let reason = null
       let errorText = ''
@@ -1239,7 +1410,11 @@ export class CrewOrchestrator {
       if (readError) throw new Error(`读取本轮会话事件失败：${readError}；本轮未完成，未清除故障，也未自动接棒`)
       const endLabel = labelForEndReason(reason)
       const completed = Boolean(reason && reason.kind === 'completed')
-      const observedText = lastText || run.lastText || ''
+      // The room reply must come only from the event slice accepted for this
+      // run. run.lastText is a live mirror and can include a later native turn
+      // (especially when the Crew turn itself produced no text), so never use
+      // it as a fallback here.
+      const observedText = lastText
       if (!completed) {
         // R14: non-completed turns (blocked/max-tokens/interrupted/missing end/
         // read failure) never clear faults and never trigger auto handoff.
@@ -1284,6 +1459,7 @@ export class CrewOrchestrator {
       if (canFinalize) {
         await this.store.command('agent.fault.clear', { employeeId: emp.id }).catch(() => {})
         try { await this.#scheduleHandoff({ run, room, emp, text: lastText }) } catch (err) { this.#warn(`auto handoff failed: ${formatError(err)}`) }
+        try { await this.#maybeScheduleDelegationReturn(run) } catch (err) { this.#warn(`delegation return failed: ${formatError(err)}`) }
       } else {
         await this.#addSystem(room.id, `⚠ ${emp.name} 的本轮工作未产生可确认的最终正文；未清除故障，也未自动接棒。`, 'info', 1)
       }
@@ -1350,9 +1526,14 @@ export class CrewOrchestrator {
     if (this.#isObsolete(run) || this.chains.get(run.chainId) !== chain) return
     const state = snap.state
     const room = state.rooms.find(r => r.id === run.roomId)
-    if (!room || !roomAutoHandoff(room)) return
     const mentioned = parseHandoffMentions(text, room, state.employees).filter(x => x.id !== emp.id)
     if (mentioned.length === 0) return
+    if (!room || !roomAutoHandoff(room)) {
+      if (room) {
+        await this.#addSystem(room.id, `自动接棒已关闭：${emp.name} 在回复中提到了 ${mentioned.map(x => `@${x.name}`).join('、')}，但未自动唤醒。如需他们接手，请在群设置开启自动接棒，或手动 @ 他们。`, 'info')
+      }
+      return
+    }
     const nextDepth = (run.depth || 0) + 1
     // Resolve the async catalog BEFORE the reservation block. Everything below
     // has no awaits, so parallel replies cannot oversubscribe the handoff
@@ -1378,16 +1559,47 @@ export class CrewOrchestrator {
     if (eligible.length) {
       // One AI reply mentioning one or several colleagues is one handoff.
       chain.handoffs += 1
+      if (chain.human && !chain.returnTo) chain.returnTo = { employeeId: emp.id, employeeName: emp.name }
+      if (chain.returnTo && eligible.some(target => target.id === chain.returnTo.employeeId)) chain.returnDone = true
       for (const target of eligible) {
         this.enqueueTurn({
           roomId: room.id, employeeId: target.id, employeeName: target.name,
-          userText: `自动接棒：${emp.name} 在回复中提到了你（@${target.name}），请阅读房间上下文并接手下一步。`,
+          userText: `自动接棒：${emp.name} 在回复中提到了你（@${target.name}），请阅读房间上下文并接手下一步。若本次接棒涉及任务卡，请先用 crew_task_list 核对，接手时把负责人改为自己并将状态设为进行中，完成后更新为已完成。`,
           userMessageId: run.userMessageId, depth: nextDepth, via: 'handoff', fromEmployeeId: emp.id,
         }, chain)
         pushNotice(`自动接棒：${emp.name} → ${target.name}（第 ${chain.handoffs}/${chain.limit} 次，深度 ${nextDepth}）`)
       }
     }
     if (notices.length && !this.#isObsolete(run) && this.chains.get(run.chainId) === chain) await this.#addSystem(room.id, notices.join('；'), 'info')
+  }
+
+  // When work was delegated via auto-handoff and the original employee still
+  // owns unfinished task cards, wake that employee once after the relay chain
+  // settles so they can verify the result and update task status. This does
+  // not consume the handoff budget and never triggers for rooms without an
+  // open task assigned to the delegator.
+  async #maybeScheduleDelegationReturn(run) {
+    const chain = this.chains.get(run.chainId)
+    if (!chain || !chain.human || !chain.returnTo || chain.returnDone) return
+    if (chain.active !== 1) return
+    if (chain.returnTo.employeeId === run.employeeId) { chain.returnDone = true; return }
+    const snap = await this.store.snapshot()
+    if (this.chains.get(run.chainId) !== chain || this.#isObsolete(run)) return
+    const room = snap.state.rooms.find(r => r.id === run.roomId)
+    const target = snap.state.employees.find(e => e.id === chain.returnTo.employeeId)
+    if (!room || !target || !(room.members || []).some(m => m.employeeId === target.id)) return
+    const openTasks = (snap.state.tasks || []).filter(t => t && t.roomId === run.roomId
+      && String(t.status || '') !== 'done' && (t.assignee === target.id || t.assignee === target.name))
+    if (!openTasks.length) return
+    chain.returnDone = true
+    const worker = snap.state.employees.find(e => e.id === run.employeeId)
+    const workerName = (worker && worker.name) || run.employeeName || '同事'
+    this.enqueueTurn({
+      roomId: run.roomId, employeeId: target.id, employeeName: target.name,
+      userText: `自动回执：${workerName} 已结束你委托的这一轮工作。请阅读最新群聊和你负责的任务卡，核对同事已完成或未完成的内容，然后更新任务卡状态（已完成、进行中或阻塞），必要时继续推进或向用户说明。不要重复已经完成的工作。`,
+      userMessageId: run.userMessageId, depth: (run.depth || 0) + 1, via: 'return', fromEmployeeId: run.employeeId,
+    }, chain)
+    await this.#addSystem(run.roomId, `自动回执：${workerName} → ${target.name}（原任务负责人被唤醒，核对结果并更新任务状态）`, 'info')
   }
 
   // ── prompt assembly ───────────────────────────────────────────────────────
@@ -1417,6 +1629,14 @@ export class CrewOrchestrator {
     })()
     const deltaContext = buildRoomDeltaContext({ delta, state })
     const deltaText = deltaContext.text
+    const taskStatusLabels = { todo: '待办', doing: '进行中', blocked: '阻塞', done: '已完成' }
+    const openTaskLines = (state.tasks || [])
+      .filter(t => t && t.roomId === room.id && String(t.status || '') !== 'done')
+      .slice(-12)
+      .map(t => {
+        const owner = t.assignee === 'you' ? '用户' : (((state.employees || []).find(e => e.id === t.assignee) || {}).name || t.assignee || '未分配')
+        return `- ${t.id || 'task'} · ${t.title || '未命名任务'} · ${taskStatusLabels[t.status] || t.status || '待办'} · 负责人：${owner}`
+      })
     const autoOn = roomAutoHandoff(room)
     const handoffLimit = normalizeHandoffLimit(room.handoffLimit, DEFAULT_HANDOFF_LIMIT)
     const handoffLine = autoOn
@@ -1436,6 +1656,8 @@ export class CrewOrchestrator {
       '你可以使用工具：crew_list_project / crew_read_project 按需读取项目知识；crew_update_project_status / crew_create_issue / crew_update_issue / crew_record_issue_fix / crew_resolve_issue_test / crew_append_decision / crew_update_decision / crew_create_plan / crew_update_plan / crew_upsert_project_task / crew_save_feature / crew_delete_project_item / crew_init_project 维护 .project/；crew_task_list / crew_task_create / crew_task_update 维护本群任务卡；crew_skill 加载分配给你的技能；crew_memory_read / crew_memory_write 读取和维护你的个人长期记忆文件；crew_ask_user 在确实需要用户拍板、澄清方向或缺少关键信息时向用户提问（等待时间受群设置“人工响应等待”限制，超时会返回未回答错误；不要假设用户已同意）。对项目文件与任务卡的修改会自动同步到房间记录，并遵守 .project/README.md、各目录 README.md 的格式规范与 .project/decisions/ 中生效的决策。**写任何类型文档前，先用 crew_read_project 读取对应目录的 README.md**（features/README.md、issues/README.md、plans/README.md、decisions/README.md、tasks/README.md、docs/README.md）：各目录 README 是系统规范，不要写入或修改它们；旧格式兼容读取，编辑旧文档时按最新目录 README 更新该文档，归档/历史文档不批量改写。issue 修复必须逐轮记录摘要，送测未通过退回待修复；代码审核先看 issue 状态，未开始本轮修改的不要重复审核；方案用 tasks/dependsOn 关联任务；docs/ 是人写的资料，先读 docs、用户需求与生效决策再形成方案/任务；功能块用 crew_save_feature 记录版本、模块、摘要、涉及文件、功能描述、实现方法、关联内容与处理说明，新版本用 supersedes 标记并自动归档旧版本。**项目决策是项目规则**：工作前先读下方「项目生效决策」并按其执行力度遵守；严格执行必须遵守，规范默认遵守且偏离需说明并获用户同意，建议可自行权衡；AI 可以新增决策（crew_append_decision）；不能删除决策（删除只能由用户在界面手动操作）；不能主动修改已有决策，只有用户在当前对话中明确要求修改某条决策时，才可调用 crew_update_decision 并经 DSH 审批获得用户明确授权；摘要由工具生成；写入类 Crew 工具会按 DSH 审批策略向你请求一次人工授权，被拒绝时不要绕过，向用户说明即可。',
       `项目知识摘要（由工具根据 .project 生成，细节请按需读取）：\n${summary}`,
       `项目生效决策（规则；严格执行必须遵守，规范默认遵守且偏离需说明并获同意，建议可自行权衡；AI 可以新增决策，不能删除决策；不能主动修改已有决策，修改必须由用户在当前对话中明确要求并经 DSH 审批授权，删除只能由用户在界面手动操作）：\n${decisionText}`,
+      `本群未完成任务卡（最近 12 张，请经常核对）：\n${openTaskLines.length ? openTaskLines.join('\n') : '（无）'}`,
+      '任务与接棒规则：开始处理你负责的任务时，用 crew_task_update 把状态改为 doing；完成并验证后改为 done；阻塞改为 blocked，并在最终回复说明结果、未完成项和下一步。不要把任务更新责任留给没有被唤醒的人。需要同事接手时，必须在最终回复正文里明确 @ 对方；若自动接棒关闭、对方模型不可用或已达接棒上限，系统不会唤醒对方，不要宣称已经委托成功。如果委派后你的任务卡仍未完成，同事阶段结束后系统会自动唤醒你回执，请核对结果并更新任务卡状态；接棒同事若接手任务卡，应把负责人改为自己并更新状态，完成后改为 done。',
       handoffLine,
       ...(handoffSummary && handoffSummary.trim()
         ? [`上一阶段交接摘要（来自项目 .project/summaries/；仅用于恢复阶段上下文，权威信息仍以项目文件与原始任务为准，不确定时请先读项目资料）：\n${truncate(handoffSummary.trim(), 12000)}`]
@@ -1618,6 +1840,7 @@ export class CrewOrchestrator {
   async #afterHumanRound(chain, token) {
     if (!this.#maintenanceActive(token)) return
     const roomId = chain.roomId
+    this.#restoreStatusCleanupRetries(true)
     await this.#retryPendingSummaryCleanup().catch(err => this.#warn(`pending summary cleanup failed: ${formatError(err)}`))
     if (!this.#maintenanceActive(token)) return
     try { await this.store.command('room.roundDone', { roomId }, { guard: this.#maintenanceGuard(token) }) } catch (err) { this.#warn(`record human round failed: ${formatError(err)}`); return }

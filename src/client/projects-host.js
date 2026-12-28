@@ -1016,10 +1016,16 @@ function HostProjectsView({ state = {}, projects, onProjectsChanged, notify, foc
       title: '查看项目规则 README.md（只读）', 'aria-label': '查看项目 README.md（只读）',
       onClick: openReadme,
     }, h(Icon, { name: 'file', size: 12 }), 'README');
-    const withReadme = (hint, body) => h('div', { className: 'crew-structured-view' },
+    const topologyButton = h('button', {
+      type: 'button', className: 'crew-btn crew-btn-sm crew-btn-ghost crew-view-topology-btn',
+      title: '在独立窗口中放大查看方案拓扑', 'aria-label': '独立窗口查看方案拓扑',
+      disabled: !plans.length && !tasks.length,
+      onClick: () => openModal('planTopology'),
+    }, h(Icon, { name: 'expand', size: 12 }), '独立窗口查看');
+    const withReadme = (hint, body, actions = null) => h('div', { className: 'crew-structured-view' },
       h('div', { className: 'crew-view-hint-row' },
         h('div', { className: 'crew-view-hint' }, hint),
-        readmeButton,
+        h('div', { className: 'crew-view-actions' }, actions, readmeButton),
       ),
       body,
     );
@@ -1038,7 +1044,7 @@ function HostProjectsView({ state = {}, projects, onProjectsChanged, notify, foc
       return withReadme(`决策规则 · ${decisions.length} 条。决策分全局规则与针对特定功能的规则，执行力度分「严格执行 / 规范 / 建议」；用户可手动编辑或删除；AI 可以新增决策，不能删除，也不能主动修改（修改需用户明确授权）。`, renderDecisionList());
     }
     if (activeKind === 'plans') {
-      return withReadme(`方案拓扑 · ${plans.length} 个方案 / ${tasks.length} 个任务。方案节点连线到关联任务，任务节点展示完成情况；点击节点查看详情。`, renderPlanTopology());
+      return withReadme(`方案拓扑 · ${plans.length} 个方案 / ${tasks.length} 个任务。方案节点连线到关联任务，任务节点展示完成情况；点击节点查看详情。`, renderPlanTopology(), topologyButton);
     }
     return withReadme(`任务看板 · ${tasks.length} 个任务。泳道：未开始 / 开发中 / 测试中 / 已完成；测试中发现问题可在卡片上直接新建关联问题。`, renderTaskBoard());
   };
@@ -1331,8 +1337,24 @@ function HostProjectsView({ state = {}, projects, onProjectsChanged, notify, foc
     );
   };
 
+  const renderPlanTopologyModal = () => h(Modal, {
+    title: '方案拓扑 · 独立窗口',
+    subtitle: `方案 ${plans.length} 个 / 任务 ${tasks.length} 个 · 放大查看完整拓扑，点击节点查看详情`,
+    onClose: () => setModal(null), width: 1280,
+    footer: h(React.Fragment, null,
+      h('span', { className: 'crew-helper' }, '窗口内可滚动查看完整拓扑；点击方案或任务节点查看详情。'),
+      h('span', { className: 'crew-spacer' }),
+      h('button', { type: 'button', className: 'crew-btn crew-btn-primary', onClick: () => setModal(null) }, '关闭'),
+    ),
+  },
+    plans.length || tasks.length
+      ? h('div', { className: 'crew-topology-window' }, renderPlanTopology())
+      : h(EmptyState, { icon: 'sparkle', title: '暂无方案与任务' }, '当前项目还没有可展示的方案或任务节点。'),
+  );
+
   const renderCreateModal = () => {
     if (!modal) return null;
+    if (modal === 'planTopology') return renderPlanTopologyModal();
     if (modal === 'issueDetail') return renderIssueDetailModal();
     if (modal === 'decisionDetail') return renderDecisionDetailModal();
     if (modal === 'planDetail') return renderPlanDetailModal();

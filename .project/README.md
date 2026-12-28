@@ -1,8 +1,8 @@
 # .project 项目知识规范
 
-<!-- dsh-crew:project-template version=2 plugin=1.2.0 -->
+<!-- dsh-crew:project-template version=2 plugin=1.2.1 -->
 
-本目录是项目的唯一知识真相源。当前系统模板版本：**2**（引入版本 1.2.0）。`project.yaml` 中的 `templateVersion` 必须与当前规范版本一致。
+本目录是项目的唯一知识真相源。当前系统模板版本：**2**（引入版本 1.2.1）。`project.yaml` 中的 `templateVersion` 必须与当前规范版本一致。
 
 ## 目录与定位
 

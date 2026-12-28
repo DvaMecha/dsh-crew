@@ -157,6 +157,22 @@ test('structured project views render issues list, topology graph, task lanes an
   const planNodes = renderer.allHosts(n => n.props && String(n.props.className || '').includes('crew-topology-node'))
   assert.ok(planNodes.length >= 2, 'both plan and task nodes render in topology')
   assert.ok(renderer.allHosts(n => n.type === 'svg' && String(n.props.className || '').includes('crew-topology-edges')).length === 1)
+  const hintActions = renderer.find(n => n.props && n.props.className === 'crew-view-actions')
+  assert.ok(hintActions && renderer.textOf(hintActions).includes('独立窗口查看'), 'independent topology button sits on the right side of the hint bar')
+  const topologyButton = renderer.button('独立窗口查看')
+  assert.ok(topologyButton)
+  await renderer.click(topologyButton)
+  text = renderer.textOf(renderer.root())
+  assert.match(text, /方案拓扑 · 独立窗口/)
+  assert.match(text, /方案 1 个 \/ 任务 1 个/)
+  const topologyWindow = renderer.find(n => n.props && n.props.className === 'crew-topology-window')
+  assert.ok(topologyWindow, 'independent topology window renders the full topology')
+  const topologyModal = renderer.find(n => n.props && String(n.props.className || '').split(/\s+/).includes('crew-modal'))
+  assert.ok(topologyModal)
+  assert.equal(topologyModal.props.style['--crew-modal-w'], '1280px', 'topology window uses a wide independent modal')
+  assert.ok(renderer.allHosts(n => n.props && String(n.props.className || '').includes('crew-topology-node')).length >= 4, 'topology nodes exist both in the page and the independent window')
+  await renderer.click(renderer.button('关闭'))
+  assert.equal(renderer.find(n => n.props && n.props.className === 'crew-topology-window'), null)
 
   // Tasks tab: four swimlanes and testing-task issue creation entry.
   const taskTab = renderer.allHosts(n => n.type === 'button' && renderer.textOf(n).includes('(task)'))[0]

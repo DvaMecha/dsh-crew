@@ -657,6 +657,7 @@ const ICONS = {
   chevronLeft: ['m15 18-6-6 6-6'],
   chevronDown: ['m6 9 6 6 6-6'],
   folderOpen: ['M2 8h7l2 2h11l-2 9H4L2 8z', 'M2 8l1-3h7l2 2'],
+  expand: ['M8 3H3v5', 'M16 3h5v5', 'M21 16v5h-5', 'M3 16v5h5'],
 };
 
 function Icon({ name, size = 16, strokeWidth = 1.8, className = '' }) {

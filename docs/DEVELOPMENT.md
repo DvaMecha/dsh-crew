@@ -656,3 +656,44 @@ lib/                      构建产物（必须与 src 同步；npm test 会检�
 - **问题**：不同工作区可拥有相同相对路径的摘要（如 `summaries/shared.md`）。清理核验若只比较 `summaryLastPath === path`，B 工作区登记同名 path 会被误认为 A 工作区的待清理文件已登记，从而保留 A 的孤儿文件。
 - **修复**：`#summaryRegistrationStatus(roomId, path, workspacePath)` 的登记条件为 `summaryLastPath === path` 且 `workspaceKeyOf(room.workspacePath) === workspaceKeyOf(workspacePath)`；待清理队列 `verify` 阶段用条目自带 `workspacePath` 的 canonical key 做同样双重匹配。B 工作区登记保持不变，A 工作区同名文件仍会被清理。
 - **回归**：新增“两个工作区相同 `summaries/shared.md` 相对路径”集成测试，验证延迟核验后只删除 A 的孤儿文件并清空队列。`npm test` **252/252 通过**；`node scripts/build.mjs` 成功（版本 1.2.0），Host 构建产物同步更新。
+
+## 34. 版本号调整为 1.2.1（2026-12-28）
+
+- 按用户要求将插件版本从 `1.2.0` 调整为 `1.2.1`：同步 `package.json`、插件 README 版本标识、`docs/DETAIL.md`、模板编译标记和构建产物；项目知识模板结构仍为 v2，仓库 `.project` 通过整理文档刷新 `plugin=1.2.1` 标记并同步摘要。
+
+## 35. v1.2.1：方案拓扑独立窗口查看（2026-12-28）
+
+- **说明栏入口**：方案分类的 `withReadme` 说明栏右侧按钮组新增 `独立窗口查看`（`.crew-view-topology-btn`，`aria-label` 为「独立窗口查看方案拓扑」），与 README 按钮并排；没有方案和任务时按钮禁用。新增通用 `expand` 图标。
+- **独立窗口**：`openModal('planTopology')` 打开宽幅 `Modal`（1280px，标题「方案拓扑 · 独立窗口」），复用 `renderPlanTopology()` 渲染同一份 `buildPlanTopology(plans, tasks)` 结果，节点点击仍打开方案/任务详情。新增 `.crew-topology-window .crew-topology-scroll` 把可滚动区域放宽到 `calc(100vh - 270px)`（最小 360px），`.crew-view-actions` 承载说明栏右侧按钮组。
+- **测试**：`tests/project-view-render.test.mjs` 扩展方案拓扑用例，断言按钮位于说明栏右侧按钮组、点击后打开 1280px 独立窗口、窗口内包含完整拓扑节点并能关闭。构建成功（client 584153 chars，版本 1.2.1）；全量 `npm test` **252/252 通过**。
+
+## 36. v1.2.1：群聊总结解析稳健化与委托回执（2026-12-28）
+
+- **总结输出预算与约束**：`generateRoomSummary` 的 `maxTokens` 从 3500 提升到 8192；基础 system prompt 增加精简要求（title ≤ 30 字、summary ≤ 500 字、每个数组 ≤ 8 条、每条 ≤ 120 字），降低模型展开过多导致输出截断/不可解析的概率。
+- **JSON 提取容错**：`parseRoomSummary` 支持任意位置的 fenced JSON、JSON 前后说明、balanced-object 扫描（字符串内的花括号/转义正确处理）、对象/数组尾随逗号容错；仍严格校验 `title`/`summary` 为字符串且非空。JSON 前后有带花括号的无关文本也能选取正确对象。
+- **一次修复重试与诊断**：首次返回不可解析时，带“上一次输出不是可解析 JSON”的补充指令重试一次；`ai_timeout`/`ai_failed`/`ai_response_too_long` 仍立即失败。两次均不可解析才返回 `ai_invalid_response`，日志会记录 attempt、finish kind、字符数和响应前 200 字，便于定位真实模型输出问题。
+- **委托可见性与回执**：`#scheduleHandoff` 先解析提及；`autoHandoff` 关闭但回复直接点名同事时写入群系统消息「自动接棒已关闭…未自动唤醒」，不再静默；模型可用且成功入队接棒时把原发起人记录为 `chain.returnTo`。`#maybeScheduleDelegationReturn` 在当前链最后一轮成功结束、发起人不是当前执行人且发起人名下存在未完成任务卡时，向发起人入队一次自动回执（`via:'return'`，`returnDone` 防重复，不占接棒额度）；提示原负责人核对结果并更新任务状态，系统提示「自动回执：X → Y」。若中途已显式 @ 发起人则不再重复回执。
+- **任务卡提示**：`#buildPrompt` 增加最近 12 张未完成任务卡（id/title/状态/负责人），并要求开始 doing、完成 done、阻塞 blocked；接棒人接手任务卡时改负责人/状态；原负责人委托后不能把更新责任留给未被唤醒的人。E6 测试无任务卡时不会触发自动回执，既有接棒次数/深度/预算语义不变。
+- **回归**：`tests/room-summary.test.mjs` 增加非 JSON 响应二次重试成功、8192 token 与精简 Prompt 断言、前导说明+尾随逗号 JSON 解析；`tests/agents.test.mjs` 增加 autoHandoff 关闭直接点名提示、带未完成任务卡的委托完成自动回执（只叫醒原负责人一次并带更新任务状态提示）。全量 `npm test` **255/255 通过**；构建成功（client 584153 chars，版本 1.2.1）。
+
+## 37. v1.2.1：DSH 子代理/后台任务值守与后续 turn 回收（2026-12-28）
+
+- **真实根因（用户澄清）**：问题不是群聊自动接棒，也不是让旧会话自救；员工在自己的 DSH 会话里调用了异步 `subagent`（或后台 job）。DSH 的委派工具立即返回 `started subagent <name>`，父 Agent 的第一个 turn 随即 `turn/end`；子代理完成后 DSH 给空闲父会话注入完成通知，并**自动开启一个新的 turn**。原 Crew `#runTurn` 在第一次 `agent.whenIdle()` 后就结束 run、在第一个 `turn/end` 截断事件，因此把“已委派”回复当成最终回复，忽略了子代理完成后的最终汇总。
+- **值守等待**：`#runTurn` 在 `followup` 后按 DSH headless 宿主模式循环：`await agent.whenIdle()` → 检查 `subagents.capacityOf(agent)`（值守可见性）→ `await subagents.waitForTreeWork(agent)` → 检查 `ctx.jobs.list(sessionId)` 中 `owner===sessionId` 且 `running/stopping` 的后台 job；只要子代理树/后台 job 仍有工作或 agent 又进入运行/turn 序号变化，就继续等待。后台 job 结算后保留 250ms 唤醒观察窗口，避免完成通知尚未起新 turn 就提前结束；不支持 `subagents` 或 `jobs` 的测试/旧运行时保持原有行为。等待期间 status row 保持运行，并向 liveLog 写入“已委派子代理/后台任务，保持值守等待完成……”提示。
+- **多 turn 回收**：只有实际等待过子代理/后台任务（`multiTurn`）时才不截断事件，`readEvents(fromSeq)` 汇总全部后续 turn 的 usage/tool/assistant 事件，最终以最后一条 assistant 文本作为群聊回复；没有等待时仍按第一个 `turn/end` 截断，保留“原生会话人工后续轮次不泄漏”的旧边界。`onSessionEvent`/`onAssistantStream` 不再在首个 `turn/end` 后永久停止，等待期间后续 turn 的实时推理/工具/文本继续驱动 liveLog。
+- **回归**：`tests/agents.test.mjs` 新增 fake subagent 集成：员工第一 turn 只返回“已启动子任务，等待完成”，fake `subagents.capacityOf/waitForTreeWork` 在等待中投递子代理完成通知并开启第二 turn；断言群聊只发出一条最终回复（含“子任务已经完成”），不含第一 turn 的“已启动子任务”，且 Crew 确实等待了树工作。原有 `two-turns` 原生后续轮次隔离测试保持通过。全量 `npm test` **256/256 通过**；构建成功（client 584153 chars，版本 1.2.1）。
+
+## 38. v1.2.1：审核修复——审批语义、后续轮次隔离、状态清理、summaryDone 幂等、等待探测 fail-closed（2026-12-28）
+
+- **自定义 danger preset 审批越权**：`#roomHasFullAccess` 删除 preset 名称直接放行；必须经 `permissionPresets.resolve(preset)` 且同时 `sandbox==='danger-full-access'`、`approval==='never'` 才跳过 Crew HITL approval；缺失 resolve/未知/抛错/approval ask 均 fail-closed。测试 fake 补 `resolve` 语义，并新增自定义 danger+ask（仍需审批、拒绝不落盘）与 danger+never（直接写）回归。
+- **原生后续人工轮次泄漏**：最终 `observedText` 只取 `readEvents` 中本次接受的事件切片计算的 `lastText`，不再回退 live 镜像 `run.lastText`；无子代理/后台等待时仍截断在首个 `turn/end`。新增 fake `no-text-native-followup`：首轮无 assistant 文本、后续原生人工 turn 有文本时，群聊只得到“本轮没有生成可显示的文字回复”占位，不泄漏后续文本，也不混入其 usage。
+- **状态消息删除失败**：`#removeStatus` 仅在 `message.status.remove` 成功后清空 `run.statusId`；失败时保留 id，`statusRemoveRetries` Map 保存 run/timer，250ms 起步指数退避（上限 5s）最多自动重试 5 次，成功/重置/销毁清理；新增单次失败注入测试，状态行先保留后由重试移除。
+- **summaryDone 同轮覆盖**：`round === summaryAfterRound` 且当前轮次>0 时，messageId/path/规范化 title 全一致幂等返回原游标与 `summaryLastAt`；任一不同抛 409 `summary_already_recorded` 且不改状态。新增同轮幂等与冲突拒绝回归。
+- **等待探测异常 fail-closed**：等待循环记录 `waitFailures/lastWaitError`，`waitForTreeWork` 失败时计入 changed、延迟 250ms 重试并保留值守/multiTurn；连续 5 次失败抛 `delegation_wait_failed` 进入失败路径，绝不当作 settled 发布半截成功回复；成功探测重置计数。原 fake subagent 回归改为首次探测抛错、下一次投递完成通知并汇总，断言等待被重试且只发布最后回复。
+- **验证**：`node scripts/build.mjs` 成功（client 584153 chars，版本 1.2.1）；全量 `npm test` **259/259 通过**。
+
+## 39. v1.2.1：审核修复——stale 诊断字段与 status cleanup 持久补偿（2026-12-28）
+
+- **R12 诊断字段**：`tests/agents.test.mjs` 的 `waitIdle` 超时诊断不再读取已移除的 `chain.turns/visited`，改为输出当前 `id/roomId/handoffs/active/limit/human`；R12 的等待上限由 5000ms 放宽到 12000ms，避免并行测试负载下误触发诊断。原 R12 接棒预算断言保持。
+- **status cleanup 持久化**：`agent-bindings.json` 新增 `statusCleanup` 字符串数组（旧绑定文件加载补空）；`#removeStatus` 删除失败/重试失败时持久化 id，删除成功从持久队列和内存 `statusRemoveRetries` 移除。重试为最多 5 次、50ms 起步指数退避上限 1s；耗尽后不再丢弃，保留持久标记并等待下次维护/重启补偿。构造器、`resetForNewState` 与每次 `#afterHumanRound` 开始都会恢复并重排清理；`disposeAll` 只清定时器不清持久队列。新进程中若 transient status 已不存在，`message.status.remove` 幂等成功并清除队列。
+- **回归**：新增 `exhausted status-removal retries are persisted and cleaned by a new orchestrator`：注入 6 次删除失败，验证状态行与 statusCleanup 标记均保留；再用新 orchestrator 加载绑定文件并成功清理。全量 `npm test` **260/260 通过**；`node scripts/build.mjs` 成功（client 584153 chars，版本 1.2.1）。

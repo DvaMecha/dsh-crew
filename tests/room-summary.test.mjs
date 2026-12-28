@@ -100,6 +100,11 @@ test('room summary settings default in old/new state, update persists and round/
   assert.equal(done.state.rooms[0].summaryLastPath, 'summaries/x.md')
   assert.equal(done.state.rooms[0].summaryLastTitle, '阶段标题')
   assert.ok(done.state.rooms[0].summaryLastAt > 0)
+  const sameRoundAgain = applyCommand(done.state, 'room.summaryDone', { roomId: room.id, round: 2, messageId: 'msg-last', path: 'summaries/x.md', title: '阶段标题' })
+  assert.equal(sameRoundAgain.state.rooms[0].summaryLastPath, 'summaries/x.md')
+  assert.equal(sameRoundAgain.state.rooms[0].summaryLastAt, done.state.rooms[0].summaryLastAt, 'identical same-round metadata is idempotent')
+  assert.throws(() => applyCommand(done.state, 'room.summaryDone', { roomId: room.id, round: 2, messageId: 'msg-last', path: 'summaries/other.md', title: '阶段标题' }), err => err.code === 'summary_already_recorded')
+  assert.equal(done.state.rooms[0].summaryLastPath, 'summaries/x.md', 'a conflicting same-round commit must not overwrite the cursor')
   const invalid = { ...seed, rooms: [{ ...room, summaryIntervalRounds: 0 }] }
   assert.throws(() => applyCommand(invalid, 'room.update', { roomId: room.id, patch: { summaryIntervalRounds: 0 } }), err => err.code === 'invalid_summary_interval')
   assert.throws(() => applyCommand(updated.state, 'room.update', { roomId: room.id, patch: { sessionTokenPercent: 0 } }), err => err.code === 'invalid_session_token_percent')
@@ -264,6 +269,38 @@ test('room summary accepts fenced JSON and rejects invalid JSON or missing requi
     title: '标题', summary: '概况', requirements: [], decisions: [], progress: [], openItems: [], nextSteps: [], risks: [],
   })
   assert.deepEqual(parseRoomSummary('{"title":"标题","summary":"概况","decisions":["ok",3,null]}').decisions, ['ok'])
+  assert.deepEqual(parseRoomSummary('下面是总结：\n```json\n{"title":"标题","summary":"概况","decisions":["保留",],}\n```\n结尾 {不影响解析}'), {
+    title: '标题', summary: '概况', requirements: [], decisions: ['保留'], progress: [], openItems: [], nextSteps: [], risks: [],
+  })
+})
+
+test('room summary retries once with a compact repair instruction when the first response is not valid JSON', async () => {
+  const calls = []
+  const ctx = {
+    get(name) {
+      if (name === 'modelController') return { catalog: async () => ({ groups: [{ id: 'p', models: [{ id: 'm' }] }], default: { provider: 'p', model: 'm' } }) }
+      if (name === 'llm') return {
+        resolveModelInfo: async () => ({}),
+        async *stream(options) {
+          calls.push(options)
+          if (calls.length === 1) {
+            yield { type: 'text-delta', text: '下面是总结，但不是 JSON。' }
+            yield { type: 'finish', reason: { kind: 'end' } }
+            return
+          }
+          yield { type: 'text-delta', text: JSON.stringify({ title: '重试后的总结', summary: '重试成功', requirements: [], decisions: [], progress: [], openItems: [], nextSteps: [], risks: [] }) }
+          yield { type: 'finish', reason: { kind: 'end' } }
+        },
+      }
+      return null
+    },
+  }
+  const out = await generateRoomSummary({ ctx, room: { name: '群' }, messages: [{ id: 'm1', type: 'user', content: '原话' }] })
+  assert.equal(calls.length, 2)
+  assert.equal(out.section.title, '重试后的总结')
+  assert.equal(calls[0].maxTokens, 8192)
+  assert.match(calls[0].system, /每个数组最多 8 条/)
+  assert.match(calls[1].system, /上一次输出不是可解析的总结 JSON/)
 })
 
 test('room summary prompt limits messages, clips each message and previous summary', () => {

@@ -560,6 +560,7 @@ a.crew-msg-role:hover { border-color: var(--crew-macaron-blue); color: var(--dsw
 .crew-view-hint { font-size: 13px; line-height: 1.65; color: var(--dsw-alias-label-secondary); padding: 8px 11px; border-radius: 9px; background: var(--dsw-alias-bg-base); border: 1px solid var(--dsw-alias-border-l1); }
 .crew-view-hint-row { display: flex; align-items: flex-start; gap: 10px; }
 .crew-view-hint-row .crew-view-hint { flex: 1; min-width: 0; }
+.crew-view-actions { display: flex; align-items: center; justify-content: flex-end; gap: 6px; flex: none; flex-wrap: wrap; }
 .crew-view-readme-btn { flex: none; margin-top: 5px; }
 .crew-readme-pre { margin: 0; padding: 14px 16px; border: 1px solid var(--dsw-alias-border-l1); border-radius: 10px; background: var(--dsw-alias-bg-base); font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 12px; line-height: 1.75; white-space: pre-wrap; word-break: break-word; color: var(--dsw-alias-label-primary); }
 .crew-issue-list { display: flex; flex-direction: column; gap: 9px; }
@@ -596,6 +597,7 @@ a.crew-msg-role:hover { border-color: var(--crew-macaron-blue); color: var(--dsw
 .crew-problem-severity.sev-low { background: #fef9c3; color: #854d0e; border-color: #fde047; }
 
 .crew-topology-scroll { overflow: auto; max-height: 560px; border: 1px solid var(--dsw-alias-border-l1); border-radius: 12px; background-color: var(--dsw-alias-bg-base); background-image: radial-gradient(color-mix(in srgb, var(--dsw-alias-border-l2) 55%, transparent) 1px, transparent 1px); background-size: 16px 16px; }
+.crew-topology-window .crew-topology-scroll { max-height: calc(100vh - 270px); min-height: 360px; }
 .crew-topology { position: relative; min-width: 100%; }
 .crew-topology-edges { position: absolute; inset: 0; pointer-events: none; overflow: visible; }
 .crew-topology-edge { fill: none; stroke: color-mix(in srgb, var(--dsw-alias-brand-primary) 55%, var(--dsw-alias-border-l2)); stroke-width: 1.6; }

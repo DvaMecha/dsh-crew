@@ -1,6 +1,6 @@
 # docs/ · 用户手写资料
 
-<!-- dsh-crew:folder-guide version=2 plugin=1.2.0 -->
+<!-- dsh-crew:folder-guide version=2 plugin=1.2.1 -->
 
 ## 目的
 

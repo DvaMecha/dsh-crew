@@ -34,6 +34,7 @@ function makeHarness() {
   const fake = {
     behaviors: [], created: 0, resumed: 0, handles: new Map(), createdOptions: [], resumedOptions: [], lastAgentCtx: null,
     logs: new Map(), approvalEnabled: false, approvalOutcome: 'allowed-once', approvalRequests: [], permissionSets: [], userQuestionRequests: [],
+    permissionPresetSpecs: {},
     permissionSetError: null, restrictError: null, registerError: null, resumeFail: false, createFail: false,
     followupFail: false, readEventsFail: false, attachCalls: [], detachCalls: [], deletedWorkspaces: [], workspaces: [], skillLookups: [],
   }
@@ -111,6 +112,26 @@ function makeHarness() {
           }
           if (behavior === 'fail') {
             agent._emit('turn/end', { turn: 1, reason: { kind: 'error', error: { message: '模拟模型故障' } } })
+            agent._finish()
+            return
+          }
+          if (behavior === 'subagent-delegate') {
+            agent._emit('assistant/message', {
+              turn: 1, step: 1, usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+              message: { role: 'assistant', content: [{ type: 'text', text: '已启动子任务，等待完成。' }] },
+            })
+            agent._emit('turn/end', { turn: 1, reason: { kind: 'completed' } })
+            agent._finish()
+            return
+          }
+          if (behavior === 'no-text-native-followup') {
+            agent._emit('turn/end', { turn: 1, reason: { kind: 'completed' } })
+            agent._emit('user/message', { id: 'late-native-user', role: 'user', content: [{ type: 'text', text: '原生会话里后来追加的人工消息' }], source: { kind: 'user' } })
+            agent._emit('assistant/message', {
+              turn: 2, step: 1, usage: { inputTokens: 99, outputTokens: 99, totalTokens: 198 },
+              message: { role: 'assistant', content: [{ type: 'text', text: '原生人工后续回复' }] },
+            })
+            agent._emit('turn/end', { turn: 2, reason: { kind: 'completed' } })
             agent._finish()
             return
           }
@@ -192,6 +213,15 @@ function makeHarness() {
             { value: 'danger-full-access', name: 'Full access', description: 'full access + approval never' },
           ], defaultPreset: 'workspace-write' }
         },
+        resolve(name) {
+          const specs = {
+            'workspace-write': { sandbox: 'workspace-write', approval: 'ask' },
+            'danger-full-access': { sandbox: 'danger-full-access', approval: 'never' },
+            ...fake.permissionPresetSpecs,
+          }
+          if (!Object.prototype.hasOwnProperty.call(specs, name)) throw new Error(`unknown permission preset: ${name}`)
+          return specs[name]
+        },
         set(session, name) { if (fake.permissionSetError) throw fake.permissionSetError; fake.permissionSets.push({ sessionId: session.id, name }) },
       }
       if (name === 'userQuestions') return {
@@ -231,7 +261,7 @@ async function waitIdle(orch, ms = 8000) {
   const snap = await orch.store.snapshot()
   throw new Error('orchestrator did not become idle: ' + JSON.stringify({
     active: [...orch.active.keys()], loops: [...orch.loops.keys()], queues: [...orch.queues.entries()].map(([k, v]) => [k, v.length]),
-    chains: [...orch.chains.values()].map(c => ({ turns: c.turns, active: c.active, limit: c.limit, visited: [...c.visited] })),
+    chains: [...orch.chains.values()].map(c => ({ id: c.id, roomId: c.roomId, handoffs: c.handoffs, active: c.active, limit: c.limit, human: c.human })),
     messages: snap.state.messages.slice(-8).map(m => ({ type: m.type, sender: m.senderId, content: String(m.content || '').slice(0, 110) })),
   }))
 }
@@ -661,6 +691,85 @@ test('E6 auto handoff respects room switch, room handoff limit, quotes and @all 
   assert.ok(snap.state.messages.some(m => m.type === 'system' && m.content.includes('自动接棒：乙 → 丙') && m.content.includes('第 5/12 次') && m.content.includes('深度 5')))
   assert.ok(!snap.state.messages.some(m => m.type === 'system' && m.content.includes('深度上限')))
   assert.equal(snap.state.messages.filter(m => m.type === 'assistant' && !m.demo && m.senderId === extraIds[2]).length, 1)
+  assert.equal(orch.chains.size, 0)
+})
+
+test('a direct mention while auto-handoff is off reports that the colleague was not woken', async () => {
+  const h = makeHarness()
+  const orch = h.makeOrchestrator()
+  await h.store.command('room.update', { roomId: 'room-general', patch: { autoHandoff: false, handoffLimit: 4 } })
+  h.fake.behaviors.push('text:这部分交给 @阿澈 处理。')
+  await orch.handleUserMessage('room-general', '@优菈 开始', { targets: [{ id: 'emp-eula', name: '优菈' }], messageId: 'human-off-direct' })
+  await waitIdle(orch)
+  const snap = await h.store.snapshot()
+  assert.deepEqual(snap.state.messages.filter(m => m.type === 'assistant' && !m.demo).map(m => m.senderId), ['emp-eula'])
+  const systemText = snap.state.messages.filter(m => m.type === 'system').map(m => m.content).join('\n')
+  assert.match(systemText, /自动接棒已关闭：优菈 在回复中提到了 @阿澈，但未自动唤醒/)
+  assert.equal(orch.chains.size, 0)
+})
+
+test('delegated handoff wakes the original employee once to update an open task card', async () => {
+  const h = makeHarness()
+  const orch = h.makeOrchestrator()
+  await h.store.command('task.save', { roomId: 'room-general', draft: { title: '实现接力任务', assignee: 'emp-eula', status: 'doing', priority: 'high' }, operator: 'you' })
+  h.fake.behaviors.push(
+    'text:我先处理了一部分，@阿澈 请接手继续。',
+    'text:已接手并完成技术部分。',
+    'text:收到回执，任务已完成并更新状态。',
+  )
+  await orch.handleUserMessage('room-general', '@优菈 开始推进', { targets: [{ id: 'emp-eula', name: '优菈' }], messageId: 'human-delegation-return' })
+  await waitIdle(orch)
+  const snap = await h.store.snapshot()
+  const replies = snap.state.messages.filter(m => m.type === 'assistant' && !m.demo)
+  assert.deepEqual(replies.map(m => m.senderId), ['emp-eula', 'emp-test-arch', 'emp-eula'], 'the original owner receives one return follow-up after the delegate finishes')
+  const systemText = snap.state.messages.filter(m => m.type === 'system').map(m => m.content).join('\n')
+  assert.match(systemText, /自动回执：阿澈 → 优菈（原任务负责人被唤醒，核对结果并更新任务状态）/)
+  const returnPrompt = h.fake.logs.get(replies[0].sessionId).filter(e => e.type === 'user/message')
+    .map(e => (e.data.content || []).map(c => c.text || '').join('')).find(text => text.includes('自动回执：阿澈 已结束'))
+  assert.ok(returnPrompt, 'the original employee is woken with a return receipt prompt')
+  assert.match(returnPrompt, /更新任务卡状态/)
+  assert.match(returnPrompt, /不要重复已经完成的工作/)
+  assert.equal(h.fake.behaviors.length, 0)
+  assert.equal(orch.chains.size, 0)
+})
+
+test('employee run stays on duty while subagents work and only posts the final follow-up reply', async () => {
+  const h = makeHarness()
+  const orch = h.makeOrchestrator()
+  const originalGet = h.ctx.get
+  let waits = 0
+  let delivered = false
+  h.ctx.get = name => {
+    if (name === 'subagents') return {
+      capacityOf() { return { running: delivered ? 0 : 1, limit: 8 } },
+      async waitForTreeWork(agent) {
+        waits += 1
+        if (waits === 1) throw new Error('simulated transient wait probe failure')
+        if (delivered) return false
+        delivered = true
+        await new Promise(resolve => setTimeout(resolve, 20))
+        agent.status = 'running'
+        agent._emit('user/message', { role: 'user', content: [{ type: 'text', text: '[子代理完成通知]' }], source: { kind: 'system' } })
+        agent._emit('assistant/message', {
+          turn: 2, step: 1, usage: { inputTokens: 20, outputTokens: 10, totalTokens: 30 },
+          message: { role: 'assistant', content: [{ type: 'text', text: '子任务已经完成，我核对并汇总了最终结果。' }] },
+        })
+        agent._emit('turn/end', { turn: 2, reason: { kind: 'completed' } })
+        agent._finish()
+        return true
+      },
+    }
+    return originalGet(name)
+  }
+  h.fake.behaviors.push('subagent-delegate')
+  orch.enqueueTurn({ roomId: 'room-general', employeeId: 'emp-eula', userText: '请委派子任务并等待结果' })
+  await waitIdle(orch)
+  const snap = await h.store.snapshot()
+  const replies = snap.state.messages.filter(m => m.type === 'assistant' && !m.demo)
+  assert.equal(replies.length, 1, 'only the final follow-up reply is posted to the room')
+  assert.match(replies[0].content, /子任务已经完成/)
+  assert.doesNotMatch(replies[0].content, /已启动子任务/)
+  assert.ok(waits >= 3, 'Crew retries a failed wait probe instead of finalizing early, then waits for the subagent tree')
   assert.equal(orch.chains.size, 0)
 })
 
@@ -1366,7 +1475,7 @@ test('R12 parallel handoff replies cannot exceed the room handoff budget (initia
   const writer = snap.state.employees.find(e => e.id === 'emp-test-writer')
   h.fake.behaviors.push('text:@阿澈 请接手', 'text:@阿澈 请接手', 'text:阿澈接手完成')
   await orch.handleUserMessage('room-general', '@优菈 @小满 一起把任务交给阿澈', { targets: [eula, writer], messageId: 'human-r12' })
-  await waitIdle(orch, 5000)
+  await waitIdle(orch, 12000)
   const finalSnap = await h.store.snapshot()
   const agents = [...h.fake.handles.values()].map(r => r.agent).filter(Boolean)
   const totalFollowups = agents.reduce((n, a) => n + followupCountOf(a), 0)
@@ -1638,6 +1747,20 @@ test('a later native turn in the same DSH session does not leak into the group c
   assert.doesNotMatch(replies[0].content, /私聊后续回复/)
   assert.ok(!snap.state.messages.some(m => /私聊后续回复/.test(m.content || '')), 'second-turn text never appears in the room')
   assert.equal(replies[0].trace.usage.inputTokens, 10, 'only the Crew turn usage is recorded')
+})
+
+test('a first Crew turn with no text does not fall back to a later native follow-up turn', async () => {
+  const h = makeHarness()
+  const orch = h.makeOrchestrator()
+  h.fake.behaviors.push('no-text-native-followup')
+  orch.enqueueTurn({ roomId: 'room-general', employeeId: 'emp-eula', userText: '首轮不输出文字' })
+  await waitIdle(orch)
+  const snap = await h.store.snapshot()
+  const replies = snap.state.messages.filter(m => m.type === 'assistant' && !m.demo && m.senderId === 'emp-eula')
+  assert.equal(replies.length, 1)
+  assert.match(replies[0].content, /本轮没有生成可显示的文字回复/)
+  assert.ok(!snap.state.messages.some(m => String(m.content || '').includes('原生人工后续回复')), 'later native human turn text must not leak into the room')
+  assert.equal(replies[0].trace.usage.inputTokens, 0, 'usage from the native follow-up turn is not mixed into the Crew turn trace')
 })
 
 test('legacy attached Crew sessions are detached from native workspaces; user sessions are preserved', async () => {
@@ -2167,4 +2290,107 @@ test('pending summary cleanup matches both workspace and relative path, not path
   const after = await h.store.snapshot()
   const room = after.state.rooms.find(r => r.id === 'room-general')
   assert.equal(room.summaryLastPath, 'summaries/shared.md', 'B workspace registration remains intact')
+})
+
+test('custom danger-full-access sandbox with approval ask still requires Crew HITL approval, while approval never is recognized as full access', async () => {
+  const h = makeHarness()
+  h.fake.permissionPresetSpecs['custom-danger-ask'] = { sandbox: 'danger-full-access', approval: 'ask' }
+  h.fake.permissionPresetSpecs['custom-danger-never'] = { sandbox: 'danger-full-access', approval: 'never' }
+  const orch = h.makeOrchestrator()
+  await h.store.command('room.update', { roomId: 'room-general', patch: { permissionPreset: 'custom-danger-ask' } })
+  h.fake.approvalOutcome = 'allowed-once'
+  h.fake.behaviors.push('ok')
+  orch.enqueueTurn({ roomId: 'room-general', employeeId: 'emp-eula', userText: '自定义危险沙箱' })
+  await waitIdle(orch)
+  let rec = h.fake.lastAgentCtx
+  let tools = new Map(rec.registered.map(t => [t.name, t]))
+  let before = h.fake.approvalRequests.length
+  const created = await tools.get('crew_task_create').execute({ title: '自定义危险沙箱需要审批' }, { agent: rec.agent })
+  assert.match(created, /已创建任务卡/)
+  assert.equal(h.fake.approvalRequests.length, before + 1, 'danger sandbox with approval ask must still request HITL approval')
+  h.fake.approvalOutcome = 'rejected'
+  await assert.rejects(() => tools.get('crew_task_create').execute({ title: '不应创建' }, { agent: rec.agent }), /权限请求未通过/)
+
+  await h.store.command('room.update', { roomId: 'room-general', patch: { permissionPreset: 'custom-danger-never' } })
+  h.fake.approvalOutcome = 'rejected'
+  h.fake.behaviors.push('ok')
+  orch.enqueueTurn({ roomId: 'room-general', employeeId: 'emp-eula', userText: '自定义全权限' })
+  await waitIdle(orch)
+  rec = h.fake.lastAgentCtx
+  tools = new Map(rec.registered.map(t => [t.name, t]))
+  before = h.fake.approvalRequests.length
+  const direct = await tools.get('crew_task_create').execute({ title: '自定义全权限直接写入' }, { agent: rec.agent })
+  assert.match(direct, /已创建任务卡/)
+  assert.equal(h.fake.approvalRequests.length, before, 'same danger sandbox with approval never skips Crew approval')
+})
+
+test('status removal failure keeps the status row for retry and removes it after the store recovers', async () => {
+  const h = makeHarness()
+  const orch = h.makeOrchestrator()
+  const originalCommand = h.store.command.bind(h.store)
+  let failOnce = true
+  h.store.command = async (name, payload, options) => {
+    if (name === 'message.status.remove' && failOnce) {
+      failOnce = false
+      throw new Error('simulated status remove failure')
+    }
+    return originalCommand(name, payload, options)
+  }
+  h.fake.behaviors.push('fail')
+  orch.enqueueTurn({ roomId: 'room-general', employeeId: 'emp-eula', userText: '触发状态清理失败' })
+  await waitIdle(orch)
+  let snap = await h.store.snapshot()
+  assert.ok(snap.state.messages.some(m => m.type === 'status' && m.senderId === 'emp-eula'), 'a failed removal must not drop the only status id')
+  assert.equal(orch.statusRemoveRetries.size, 1)
+  let removed = false
+  for (let i = 0; i < 50; i++) {
+    await new Promise(resolve => setTimeout(resolve, 100))
+    snap = await h.store.snapshot()
+    if (!snap.state.messages.some(m => m.type === 'status' && m.senderId === 'emp-eula')) { removed = true; break }
+  }
+  assert.equal(removed, true, 'the retained status row is removed by the retry timer')
+  assert.equal(orch.statusRemoveRetries.size, 0)
+})
+
+test('exhausted status-removal retries are persisted and cleaned by a new orchestrator', async () => {
+  const h = makeHarness()
+  let orch = h.makeOrchestrator()
+  const originalCommand = h.store.command.bind(h.store)
+  let remainingFailures = 6
+  h.store.command = async (name, payload, options) => {
+    if (name === 'message.status.remove' && remainingFailures > 0) {
+      remainingFailures -= 1
+      throw new Error('simulated persistent status remove failure')
+    }
+    return originalCommand(name, payload, options)
+  }
+  h.fake.behaviors.push('fail')
+  orch.enqueueTurn({ roomId: 'room-general', employeeId: 'emp-eula', userText: '触发状态清理持续失败' })
+  await waitIdle(orch)
+  let exhausted = false
+  for (let i = 0; i < 80; i++) {
+    if ([...orch.statusRemoveRetries.values()].some(p => p.attempts >= 5 && !p.timer)) { exhausted = true; break }
+    await new Promise(resolve => setTimeout(resolve, 50))
+  }
+  assert.equal(exhausted, true, 'retry budget exhaustion leaves a persistent marker instead of silently dropping it')
+  const snap = await h.store.snapshot()
+  const status = snap.state.messages.find(m => m.type === 'status' && m.senderId === 'emp-eula')
+  assert.ok(status, 'the status row is still retained while cleanup is exhausted')
+  let bindings = JSON.parse(readFileSync(join(h.dataDir, 'agent-bindings.json'), 'utf8'))
+  assert.ok(Array.isArray(bindings.statusCleanup) && bindings.statusCleanup.includes(status.id), 'status cleanup id is persisted in agent-bindings.json')
+  remainingFailures = 0
+  orch.disposeAll()
+  orch = h.makeOrchestrator()
+  let cleaned = false
+  for (let i = 0; i < 80; i++) {
+    await new Promise(resolve => setTimeout(resolve, 50))
+    const current = await h.store.snapshot()
+    bindings = JSON.parse(readFileSync(join(h.dataDir, 'agent-bindings.json'), 'utf8'))
+    if (!current.state.messages.some(m => m.type === 'status' && m.id === status.id) && !(bindings.statusCleanup || []).includes(status.id)) {
+      cleaned = true
+      break
+    }
+  }
+  assert.equal(cleaned, true, 'a fresh orchestrator restores the persisted status cleanup and removes the row')
+  orch.disposeAll()
 })
